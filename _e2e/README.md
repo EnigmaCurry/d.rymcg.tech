@@ -40,7 +40,9 @@ user (see below). The sections below describe the `full` suite.
    "sworkstation" (`lib/remote_bootstrap.sh`). The workstation files
    (repo clone, `~/.config`, `~/.ssh`, docker CLI config) live under an
    unprivileged **`admin`** user (in the `sudo` and `docker` groups,
-   created by cloud-init with your SSH key). It installs the
+   created by cloud-init with your SSH key). `_drtctl` uploads this same
+   `lib/remote_bootstrap.sh` when it bootstraps a long-lived server
+   ([_drtctl/README.md](../_drtctl/README.md)). The script installs the
    workstation packages and uv, creates an SSH Docker context that
    logs in as **root@localhost** (so host-side operations like
    `make traefik traefik-user` can create system users), adds bash

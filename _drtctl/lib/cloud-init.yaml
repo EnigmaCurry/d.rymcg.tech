@@ -1,0 +1,43 @@
+#cloud-config
+## drtctl cloud-init (adapted from d.rymcg.tech _e2e/user_data_docker_debian.yaml).
+## Rendered by drtctl up-infra: the admin user name is substituted and the
+## SSH-pubkeys placeholder below becomes one "- <key>" line per public key
+## (the bot's key and the operator's own key).
+##  * Installs Docker.
+##  * Creates the unprivileged sworkstation user (sudo + docker groups,
+##    passwordless sudo) with both SSH keys.
+##  * Key-only SSH (no passwords), port 22 open in the DO firewall.
+##  * Disables OpenSSH 10's PerSourcePenalties (the bot reconnects often and
+##    the sworkstation ssh's to localhost on every docker call).
+users:
+  - default
+  - name: __ADMIN_USER__
+    groups: [sudo]
+    shell: /bin/bash
+    sudo: ['ALL=(ALL) NOPASSWD:ALL']
+    ssh_authorized_keys:
+      __SSH_PUBKEYS__
+ssh_pwauth: false
+write_files:
+  - path: /etc/ssh/sshd_config.d/99-drtctl.conf
+    permissions: '0644'
+    content: |
+      ## Installed by drtctl cloud-init.
+      PerSourcePenalties no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+package_update: true
+packages:
+  - ca-certificates
+  - curl
+runcmd:
+  - systemctl restart ssh || systemctl restart sshd || true
+  - install -m 0755 -d /etc/apt/keyrings
+  - curl -fsSL https://download.docker.com/linux/$(. /etc/os-release && echo "$ID")/gpg -o /etc/apt/keyrings/docker.asc
+  - chmod a+r /etc/apt/keyrings/docker.asc
+  - echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$(. /etc/os-release && echo "$ID") $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list
+  - apt-get update
+  - apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  - systemctl enable --now docker
+  - groupadd -f docker
+  - usermod -aG docker __ADMIN_USER__

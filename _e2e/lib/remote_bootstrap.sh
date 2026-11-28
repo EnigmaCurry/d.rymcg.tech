@@ -6,8 +6,8 @@
 ## `make traefik traefik-user` can create system users, and docker-over-ssh's
 ## `dial-stdio` runs as root on root's default unix-socket context).
 ##
-## This script is streamed to the droplet by _e2e/e2e.sh and executed as the
-## admin user. System changes go through passwordless sudo.
+## This script is streamed to the droplet by _e2e/e2e.sh and by _drtctl/drtctl,
+## then executed as the admin user. System changes go through passwordless sudo.
 ##
 ## It is adapted from _scripts/bootstrap_sworkstation.sh, with these differences:
 ##  * Runs unprivileged (admin + sudo) instead of as root.
@@ -24,6 +24,7 @@
 ##   WORKSTATION_ONLY = true to set up only the workstation CLI tooling: no
 ##                      docker server, no ssh self-context, no docker context
 ##                      (default false)
+##   CONTEXT_DESCRIPTION = docker context description (default: the e2e text)
 
 set -eo pipefail
 
@@ -32,6 +33,7 @@ CONTEXT_SSH_USER="${CONTEXT_SSH_USER:-root}"
 GIT_URL="${GIT_URL:-https://github.com/EnigmaCurry/d.rymcg.tech.git}"
 GIT_REF="${GIT_REF:-master}"
 WORKSTATION_ONLY="${WORKSTATION_ONLY:-false}"
+CONTEXT_DESCRIPTION="${CONTEXT_DESCRIPTION:-Created by d.rymcg.tech e2e bootstrap}"
 REPO_DIR="${HOME}/git/vendor/enigmacurry/d.rymcg.tech"
 
 if [ ! -f /etc/debian_version ]; then
@@ -198,7 +200,7 @@ echo "## [bootstrap] ssh ${CONTEXT} -> $(ssh -n -o BatchMode=yes "${CONTEXT}" wh
 echo "## [bootstrap] Creating Docker context '${CONTEXT}' (ssh://${CONTEXT_SSH_USER}@localhost) ..."
 if ! docker context inspect "${CONTEXT}" >/dev/null 2>&1; then
     docker context create "${CONTEXT}" \
-        --description "Created by d.rymcg.tech e2e bootstrap" \
+        --description "${CONTEXT_DESCRIPTION}" \
         --docker "host=ssh://${CONTEXT}"
 fi
 ## Keep this user's ambient context on 'default' (admin's local unix socket).
