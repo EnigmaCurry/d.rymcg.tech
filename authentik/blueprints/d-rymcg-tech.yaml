@@ -144,9 +144,10 @@ entries:
       meta_launch_url: !Env AUTHENTIK_FORGEJO_URL
       policy_engine_mode: any
 
-  # Only forgejo-users may open the Forgejo application. forgejo-admins
-  # is created for a later Forgejo OIDC client (--admin-group) and is
-  # not an authentik superuser group.
+  # forgejo-users and forgejo-admins may open the Forgejo application
+  # (policy_engine_mode any: either group is enough). forgejo-admins is
+  # not an authentik superuser group; a later Forgejo OIDC client uses
+  # it as --admin-group.
   - model: authentik_policies.policybinding
     identifiers:
       target: !KeyOf forgejo-app
@@ -154,4 +155,12 @@ entries:
     attrs:
       order: 0
       group: !KeyOf forgejo-users
+      enabled: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf forgejo-app
+      order: 1
+    attrs:
+      order: 1
+      group: !KeyOf forgejo-admins
       enabled: true
