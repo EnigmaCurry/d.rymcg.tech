@@ -195,7 +195,6 @@ Install these applications at your preference:
 * [ArchiveBox](archivebox#readme) - a website archiving tool
 * [Aria2](aria2#readme) - a multi-protocol downloader tool
 * [Audiobookshelf](audiobookshelf#readme) - an audiobook and podcast server
-* [Authentik](authentik#readme) - an OIDC identity provider (one instance per server)
 * [Autoheal](autoheal#readme) - a Docker container healthcheck monitor with auto-restart service
 * [Backrest](backrest#readme) - a backup tool based on restic
 * [Backup-Volume](backup-volume#readme) - a Docker volume backup tool

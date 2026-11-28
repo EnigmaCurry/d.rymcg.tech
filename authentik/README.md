@@ -114,8 +114,10 @@ how a key is retired.
 
 * Groups `forgejo-users` and `forgejo-admins` (names are the
   `AUTHENTIK_FORGEJO_*_GROUP` settings).
-* An OAuth client `oauth2-proxy` with no group binding. Per-app access
-  stays in each app's headauth middleware.
+* An OAuth client `oauth2-proxy` with no group binding. Anyone who
+  can sign in to Authentik can complete that client's login.
+  Per-app allow and deny stays in each app's headauth middleware
+  (`X-Auth-Request-Groups`), which is unchanged in this pull request.
 * An OAuth client `forgejo`, bound to `forgejo-users` and
   `forgejo-admins` (`policy_engine_mode: any`, so either group can
   open it). The redirect is

@@ -43,14 +43,23 @@ one_instance() {
     if [[ "${instance}" != "default" ]]; then
         fault "Authentik allows only one instance per Docker context. Refusing instance '${instance}'."
     fi
-    local dir extra base
+    local dir extra base rest
     dir="$(dirname "${ENV_FILE}")"
     shopt -s nullglob
     for extra in "${dir}/.env_${DOCKER_CONTEXT}_"*; do
         base="$(basename "${extra}")"
-        if [[ "${base}" != ".env_${DOCKER_CONTEXT}_default" ]]; then
-            fault "Authentik allows only one instance per Docker context. Refusing because ${extra} exists."
-        fi
+        # reconfigure keeps a .bak beside the env file.
+        [[ "${base}" == *.bak ]] && continue
+        rest="${base#.env_${DOCKER_CONTEXT}_}"
+        [[ "${rest}" == "default" ]] && continue
+        # Context "stage" must not treat .env_stage_prod_default as a
+        # second instance: that file belongs to context stage_prod.
+        # A remainder with an underscore is that longer-context shape
+        # (or an instance name containing an underscore, which config
+        # still refuses before a file is written).
+        [[ "${rest}" == *_* ]] && continue
+        [[ "${rest}" == *.* ]] && continue
+        fault "Authentik allows only one instance per Docker context. Refusing because ${extra} exists."
     done
     shopt -u nullglob
 }
