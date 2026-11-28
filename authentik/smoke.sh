@@ -130,27 +130,30 @@ fi
 groups="$(ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
     bash ./bootstrap.sh api "/api/v3/core/groups/?page_size=50")"
 if ! printf '%s' "${groups}" | jq -e '
-    (.results | map(.name)) as $have
+    (if type == "array" then . else (.results // []) end | map(.name)) as $have
     | (["forgejo-users", "forgejo-admins"] | all(. as $want | $have | index($want) != null))
 ' >/dev/null; then
-    echo "# group names: $(printf '%s' "${groups}" | jq -r '[.results[]?.name] | join(" ")')" >&2
+    echo "# group names: $(printf '%s' "${groups}" | jq -r '(if type == "array" then . else (.results // []) end | map(.name) | join(" "))')" >&2
     fault "forgejo-users and forgejo-admins were not both created"
 fi
 scopes="$(ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
     bash ./bootstrap.sh api "/api/v3/propertymappings/provider/scope/?page_size=50")"
 printf '%s' "${scopes}" | jq -e '
-    [.results[] | select(.name == "d-rymcg-tech email") | .expression] | .[0] | contains("email_verified") and contains("True")
+    [((if type == "array" then . else (.results // []) end)
+      | .[] | select(.name == "d-rymcg-tech email") | .expression)]
+    | .[0] | contains("email_verified") and contains("True")
 ' >/dev/null
 providers="$(ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
     bash ./bootstrap.sh api "/api/v3/providers/oauth2/?page_size=50")"
 printf '%s' "${providers}" | jq -e '
-    [.results[] | select(.name == "oauth2-proxy")] | .[0].signing_key != null
-    and ([.results[] | select(.name == "forgejo")] | .[0].signing_key != null)
+    (if type == "array" then . else (.results // []) end) as $rows
+    | ([$rows[] | select(.name == "oauth2-proxy")] | .[0].signing_key != null)
+      and ([$rows[] | select(.name == "forgejo")] | .[0].signing_key != null)
 ' >/dev/null
 stages="$(ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
     bash ./bootstrap.sh api "/api/v3/stages/authenticator/validate/?page_size=20")"
 printf '%s' "${stages}" | jq -e '
-    any(.results[];
+    any((if type == "array" then . else (.results // []) end)[];
         .name == "default-authentication-mfa-validation"
         and .not_configured_action == "configure"
         and ((.device_classes // []) | index("totp") != null)
