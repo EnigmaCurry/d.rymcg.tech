@@ -1,7 +1,7 @@
 #!/bin/bash
 ## api.sh PATH
-## GET an authentik API path using the bootstrap token, from inside the
-## server container (no wget/curl in the image). Example:
+## GET an authentik API path using AUTHENTIK_BOOTSTRAP_TOKEN from the
+## env file (passed into the server container for this call). Example:
 ##   ./api.sh /api/v3/core/applications/
 
 cd "$(dirname "${BASH_SOURCE[0]}")"

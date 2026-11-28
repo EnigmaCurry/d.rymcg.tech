@@ -92,8 +92,23 @@ make recovery-link user=NAME minutes=60
 that argument in minutes. The link signs in as that user and skips the
 password and the MFA stage, so treat it as a secret and keep it short.
 
-`./api.sh /api/v3/core/users/` calls the API with the bootstrap token
-from inside the server container.
+`./api.sh /api/v3/core/users/` calls the API with
+`AUTHENTIK_BOOTSTRAP_TOKEN` from the env file. That token is the
+first-start akadmin token (`authentik-bootstrap-token`): it is a
+full admin credential, and it is also in the container environment
+until you rotate it.
+
+```
+make rotate-token
+```
+
+This sets a new key, writes it to the env file (it is not printed),
+and recreates the server and worker so `docker inspect` drops the old
+key. The previous key stops working. `./api.sh` reads the new key
+from the env file. `make` blueprint apply uses `ak apply_blueprint`
+inside the worker and does not use the token. Do not blank
+`AUTHENTIK_BOOTSTRAP_TOKEN` if you still want `./api.sh`; rotation is
+how a key is retired.
 
 ## What the blueprint creates
 

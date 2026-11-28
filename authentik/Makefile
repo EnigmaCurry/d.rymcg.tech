@@ -60,6 +60,10 @@ install-hook:
 	@if [[ -n "$$(${BIN}/dotenv -f ${ENV_FILE} get AUTHENTIK_BOOTSTRAP_PASSWORD)" ]]; then ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} bash ./bootstrap.sh warn-plaintext; fi
 	@echo
 
+.PHONY: rotate-token # Replace the akadmin API token and recreate server and worker
+rotate-token:
+	@ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} DOCKER_CONTEXT=${DOCKER_CONTEXT} PROJECT_NAME=${PROJECT_NAME} bash ./bootstrap.sh rotate-token
+
 .PHONY: clear-bootstrap-password # Remove a plaintext akadmin password from .env and the containers
 clear-bootstrap-password:
 	@ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} DOCKER_CONTEXT=${DOCKER_CONTEXT} PROJECT_NAME=${PROJECT_NAME} bash ./bootstrap.sh clear-bootstrap-password

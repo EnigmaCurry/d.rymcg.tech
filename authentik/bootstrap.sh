@@ -268,9 +268,20 @@ signing_key_present() {
     ' >/dev/null
 }
 
+api_token() {
+    local token
+    token="$(${BIN}/dotenv -f "${ENV_FILE}" get AUTHENTIK_BOOTSTRAP_TOKEN || true)"
+    [[ -n "${token}" ]] || fault "AUTHENTIK_BOOTSTRAP_TOKEN is empty. Authentik must be up; then run: make rotate-token"
+    printf '%s' "${token}"
+}
+
 api_get() {
-    local path="$1"
-    compose exec -T server python -c '
+    local path="$1" token
+    token="$(api_token)"
+    # Pass the key from the env file, not the copy baked into the
+    # container at start, so api.sh works as soon as rotate-token
+    # writes the new key.
+    compose exec -T -e "AUTHENTIK_BOOTSTRAP_TOKEN=${token}" server python -c '
 import os, sys, urllib.request
 path = sys.argv[1]
 token = os.environ.get("AUTHENTIK_BOOTSTRAP_TOKEN", "")
@@ -280,6 +291,47 @@ req = urllib.request.Request(
 )
 print(urllib.request.urlopen(req, timeout=30).read().decode())
 ' "${path}"
+}
+
+rotate_token() {
+    local current new status
+    current="$(api_token)"
+    new="$(gen_password 40)"
+    # Replaces the key of the first-start token (identifier
+    # authentik-bootstrap-token). The old key stops working. Blueprint
+    # apply uses `ak apply_blueprint` and does not need this token.
+    set +e
+    compose exec -T \
+        -e "AUTHENTIK_BOOTSTRAP_TOKEN=${current}" \
+        -e "AUTHENTIK_NEW_TOKEN=${new}" \
+        server python -c '
+import json, os, urllib.error, urllib.request
+req = urllib.request.Request(
+    "http://127.0.0.1:9000/api/v3/core/tokens/authentik-bootstrap-token/set_key/",
+    data=json.dumps({"key": os.environ["AUTHENTIK_NEW_TOKEN"]}).encode(),
+    method="POST",
+    headers={
+        "Authorization": "Bearer " + os.environ["AUTHENTIK_BOOTSTRAP_TOKEN"],
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    },
+)
+try:
+    resp = urllib.request.urlopen(req, timeout=30)
+except urllib.error.HTTPError as exc:
+    raise SystemExit("set_key failed: HTTP %s %s" % (exc.code, exc.read().decode()))
+if resp.status not in (200, 204):
+    raise SystemExit("set_key failed: HTTP %s" % resp.status)
+'
+    status=$?
+    set -e
+    [[ "${status}" -eq 0 ]] || fault "Could not rotate the Authentik API token."
+    ${BIN}/dotenv -f "${ENV_FILE}" set "AUTHENTIK_BOOTSTRAP_TOKEN=${new}"
+    echo "# Rotated authentik-bootstrap-token. The previous key no longer works."
+    echo "# The new key is AUTHENTIK_BOOTSTRAP_TOKEN in ${ENV_FILE}. It is not printed."
+    echo "# Recreating server and worker so docker inspect drops the old key."
+    compose up -d --no-deps --force-recreate server worker
+    echo "# api.sh reads the key from the env file. make apply does not use it."
 }
 
 recovery_link() {
@@ -312,11 +364,12 @@ case "${1:-}" in
         [[ -n "${2:-}" ]] || fault "Usage: bootstrap.sh api /api/v3/..."
         api_get "$2"
         ;;
+    rotate-token) rotate_token ;;
     compose)
         shift
         compose "$@"
         ;;
     *)
-        fault "Usage: bootstrap.sh one-instance|sync|ensure-secrets|ensure-password|clear-bootstrap-password|warn-plaintext|apply|recovery-link|api|compose"
+        fault "Usage: bootstrap.sh one-instance|sync|ensure-secrets|ensure-password|clear-bootstrap-password|warn-plaintext|rotate-token|apply|recovery-link|api|compose"
         ;;
 esac
