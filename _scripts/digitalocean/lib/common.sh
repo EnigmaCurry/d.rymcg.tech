@@ -1,6 +1,6 @@
 #!/bin/bash
 ## drtctl common helpers: logging, inventory, dry-run wrappers, doctl, ssh.
-## Sourced by _drtctl/drtctl. Adapted from d.rymcg.tech _e2e/e2e.sh.
+## Sourced by _scripts/digitalocean/drtctl. Adapted from d.rymcg.tech _e2e/e2e.sh.
 ##
 ## Tool files live in the checkout (DRTCTL_HOME). Per-server state lives in
 ## DRTCTL_STATE_DIR, outside the repo, so a checkout never holds a domain,
@@ -9,7 +9,8 @@
 # shellcheck disable=SC2034  # many globals are used by the sourcing script
 
 DRTCTL_HOME="${DRTCTL_HOME:-$(readlink -f "$(dirname "${BASH_SOURCE[0]}")/..")}"
-REPO_ROOT=$(readlink -f "${DRTCTL_HOME}/..")
+## drtctl lives in _scripts/digitalocean, so the checkout root is two levels up.
+REPO_ROOT=$(readlink -f "${DRTCTL_HOME}/../..")
 ## Shared with the e2e suite; drtctl does not vendor a copy.
 E2E_BOOTSTRAP="${REPO_ROOT}/_e2e/lib/remote_bootstrap.sh"
 STATE_DIR="${DRTCTL_STATE_DIR:-${XDG_DATA_HOME:-${HOME}/.local/share}/drtctl}"

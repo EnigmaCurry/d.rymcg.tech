@@ -10,7 +10,7 @@ Note: this doc leaves out a lot of important bits. Read the main
 
 Gumdrop keeps configuration on the workstation. For a server where the
 d.rymcg.tech checkout and every `.env` file live on the droplet, use
-[_drtctl](_drtctl/README.md) instead.
+[drtctl](_scripts/digitalocean/README.md) instead.
 
 ## Prerequisites
 

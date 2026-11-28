@@ -6,8 +6,9 @@
 ## `make traefik traefik-user` can create system users, and docker-over-ssh's
 ## `dial-stdio` runs as root on root's default unix-socket context).
 ##
-## This script is streamed to the droplet by _e2e/e2e.sh and by _drtctl/drtctl,
-## then executed as the admin user. System changes go through passwordless sudo.
+## This script is streamed to the droplet by _e2e/e2e.sh and by
+## _scripts/digitalocean/drtctl, then executed as the admin user.
+## System changes go through passwordless sudo.
 ##
 ## It is adapted from _scripts/bootstrap_sworkstation.sh, with these differences:
 ##  * Runs unprivileged (admin + sudo) instead of as root.

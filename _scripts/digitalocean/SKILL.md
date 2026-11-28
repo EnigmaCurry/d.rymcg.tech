@@ -2,7 +2,7 @@
 
 Use this when the user wants a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) server built, changed, upgraded, backed up, or torn down on a DigitalOcean droplet, with the checkout and the `.env` files living on that droplet.
 
-The tool is `_drtctl/drtctl` in a checkout of this repository (`drtctl --help` lists the verbs). Human details and troubleshooting are in `_drtctl/README.md`. Follow the repo `AGENTS.md` as well: never overwrite an existing `.env_*`, and do not drive `make config`.
+The tool is `_scripts/digitalocean/drtctl` in a checkout of this repository (`drtctl --help` lists the verbs). Human details and troubleshooting are in `_scripts/digitalocean/README.md`. Follow the repo `AGENTS.md` as well: never overwrite an existing `.env_*`, and do not drive `make config`.
 
 ## Model
 

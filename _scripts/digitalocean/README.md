@@ -1,34 +1,36 @@
 # drtctl
 
-Non-interactive helper for a [d.rymcg.tech](../README.md) server on a
+Non-interactive helper for a [d.rymcg.tech](../../README.md) server on a
 DigitalOcean droplet.
 
 The droplet is a self-contained **sworkstation**, the same model as
-[`_e2e`](../_e2e/README.md). The git checkout and every `.env` file live
+[`_e2e`](../../_e2e/README.md). The git checkout and every `.env` file live
 on the droplet, under an unprivileged admin user. The machine you run
 `drtctl` from holds an SSH key and a small non-secret inventory. It does
 not hold the server's `.env` files.
 
-This is separate from [gumdrop](../DIGITALOCEAN.md) (`d droplet`).
+This is separate from [gumdrop](../../DIGITALOCEAN.md) (`d droplet`).
 Gumdrop keeps configuration on the workstation and only the containers
 on the droplet. `drtctl` is for the case where the workstation *is* the
 droplet.
 
-## Why this directory
+## Where this lives
 
-`_drtctl` sits next to `_e2e` because it is an operator CLI you run
-directly, and because bootstrap is the e2e script
-`_e2e/lib/remote_bootstrap.sh` (uploaded as-is; there is no second
-copy). Directories whose names start with `_` are not Compose projects
-(`d.rymcg.tech list` skips them). `_scripts` is the other way around:
-those files are called from Makefiles, not run on their own.
+The CLI is `_scripts/digitalocean/drtctl`. Bootstrap is not copied: the
+`bootstrap` verb uploads `_e2e/lib/remote_bootstrap.sh` from this
+checkout.
+
+This folder has no Makefile. Project Makefiles include named fragments
+in `_scripts` (`Makefile.projects` and the others), not this directory,
+and `d.rymcg.tech list` only considers top-level directories whose names
+do not start with `_`. `make` does not build or install `drtctl`.
 
 | Path | What |
 |---|---|
-| `_drtctl/drtctl` | The CLI. `drtctl --help` lists the verbs. |
-| `_drtctl/lib/common.sh` | Inventory, dry-run, doctl, and SSH helpers. |
-| `_drtctl/lib/cloud-init.yaml` | Droplet cloud-init: Docker, the admin user, both SSH keys, key-only sshd. |
-| `_drtctl/SKILL.md` | Short instructions for an assistant driving this tool. |
+| `_scripts/digitalocean/drtctl` | The CLI. `drtctl --help` lists the verbs. |
+| `_scripts/digitalocean/lib/common.sh` | Inventory, dry-run, doctl, and SSH helpers. |
+| `_scripts/digitalocean/lib/cloud-init.yaml` | Droplet cloud-init: Docker, the admin user, both SSH keys, key-only sshd. |
+| `_scripts/digitalocean/SKILL.md` | Short instructions for an assistant driving this tool. |
 | `_e2e/lib/remote_bootstrap.sh` | Sworkstation bootstrap. Shared with the e2e suite. |
 
 ## State (not in this repo)
@@ -67,11 +69,11 @@ registrar's nameservers must be DigitalOcean's. `up-infra` checks both.
 Run it from a checkout of this repository:
 
 ```bash
-_drtctl/drtctl --help
-_drtctl/drtctl list
-_drtctl/drtctl init myserver --domain example.com --subdomain lab \
+_scripts/digitalocean/drtctl --help
+_scripts/digitalocean/drtctl list
+_scripts/digitalocean/drtctl init myserver --domain example.com --subdomain lab \
   --user-pubkey ~/.ssh/id_ed25519.pub
-_drtctl/drtctl plan myserver
+_scripts/digitalocean/drtctl plan myserver
 ```
 
 `init` writes the inventory and creates the bot key. Re-run it to change
@@ -171,14 +173,14 @@ the DigitalOcean firewall. Apps that do their own ACME stay open
 ```bash
 export DRTCTL_STATE_DIR=/tmp/drtctl-dry
 export DRTCTL_DRY_RUN=1
-_drtctl/drtctl init demo --domain example.com --subdomain lab \
+_scripts/digitalocean/drtctl init demo --domain example.com --subdomain lab \
   --user-pubkey ~/.ssh/id_ed25519.pub
 # use the fingerprint init prints:
-_drtctl/drtctl confirm-user-key demo --fingerprint 'SHA256:...'
-_drtctl/drtctl plan demo
-_drtctl/drtctl up-infra demo --yes
-_drtctl/drtctl bootstrap demo
-_drtctl/drtctl destroy demo --confirm-name demo
+_scripts/digitalocean/drtctl confirm-user-key demo --fingerprint 'SHA256:...'
+_scripts/digitalocean/drtctl plan demo
+_scripts/digitalocean/drtctl up-infra demo --yes
+_scripts/digitalocean/drtctl bootstrap demo
+_scripts/digitalocean/drtctl destroy demo --confirm-name demo
 ```
 
 No DigitalOcean token is required. `up-infra` and `destroy` in this mode
