@@ -96,9 +96,13 @@ ${BIN}/dotenv -f "${ENV_FILE}" set "AUTHENTIK_INSTANCE=default"
 echo "# make install (build, hash akadmin, boot, apply blueprints)"
 TIMEOUT=600 make --no-print-directory install
 
-echo "# traefik admin router"
-grep -q 'PathPrefix(`/if/admin`)' "${OVERRIDE}"
-grep -q 'PathPrefix(`/api`)' "${OVERRIDE}"
+echo "# traefik admin router (rendered labels, not a live Traefik request)"
+admin_rule="$(grep 'admin.rule=' "${OVERRIDE}")"
+printf '%s\n' "${admin_rule}" | grep -q 'PathPrefix(`/if/admin`)'
+printf '%s\n' "${admin_rule}" | grep -q 'PathPrefix(`/api/v3/admin`)'
+if printf '%s\n' "${admin_rule}" | grep -Eq 'PathPrefix\(`/api(/v3)?/?`\)'; then
+    fault "admin router matches all of /api; login uses /api/v3/flows/executor/"
+fi
 grep -q 'server-admin-ipallowlist' "${OVERRIDE}"
 # No sentry middleware on this app.
 if grep -q 'basicauth\|forward-auth@docker\|oauth2-errors\|step_ca_mTLS' "${OVERRIDE}"; then

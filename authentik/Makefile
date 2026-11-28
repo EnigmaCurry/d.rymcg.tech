@@ -15,7 +15,7 @@ config-hook:
 	@${BIN}/reconfigure_ask ${ENV_FILE} AUTHENTIK_OAUTH2_PROXY_HOST "Enter the oauth2-proxy auth domain (redirect target)" auth.${ROOT_DOMAIN}
 	@${BIN}/reconfigure_ask ${ENV_FILE} AUTHENTIK_FORGEJO_HOST "Enter the Forgejo domain (OIDC redirect target)" git.${ROOT_DOMAIN}
 	@${BIN}/reconfigure_choose ${ENV_FILE} AUTHENTIK_REQUIRE_MFA "Require every user to enroll WebAuthn or TOTP?" "false" "true"
-	@${BIN}/reconfigure_ask ${ENV_FILE} AUTHENTIK_ADMIN_IP_SOURCERANGE "CIDR allowlist for /if/admin and /api (in addition to the main allowlist)" "0.0.0.0/0"
+	@${BIN}/reconfigure_ask ${ENV_FILE} AUTHENTIK_ADMIN_IP_SOURCERANGE "CIDR allowlist for /if/admin and /api/v3/admin (in addition to the main allowlist)" "0.0.0.0/0"
 	@ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} bash ./bootstrap.sh ensure-secrets
 	@ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} DOCKER_CONTEXT=${DOCKER_CONTEXT} bash ./bootstrap.sh sync
 	@echo

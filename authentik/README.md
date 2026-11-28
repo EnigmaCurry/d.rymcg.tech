@@ -26,7 +26,7 @@ make config
 This asks for the domain (default `id.${ROOT_DOMAIN}`), the akadmin
 email, the oauth2-proxy and Forgejo hostnames used as OAuth redirect
 targets, whether every user must enroll WebAuthn or TOTP, and the extra
-CIDR allowlist for `/if/admin` and `/api`. It writes
+CIDR allowlist for `/if/admin` and `/api/v3/admin`. It writes
 `.env_${DOCKER_CONTEXT}_default` and generates the signing key, database
 password, bootstrap API token, and the two OAuth client id/secret pairs.
 
@@ -36,8 +36,12 @@ enrollment. `false` leaves Authentik's default (a user with no device
 continues).
 
 The admin allowlist is in addition to `AUTHENTIK_IP_SOURCERANGE`. A
-client must match both. `0.0.0.0/0` adds no further restriction. Login
-flows (`/if/flow`) and OIDC (`/application`) stay on the broader list.
+client must match both. `0.0.0.0/0` adds no further restriction. It
+applies only to `/if/admin` and `/api/v3/admin`. Login
+(`/api/v3/flows/executor/`), `/api/v3/root/config/`,
+`/api/v3/core/brands/current/`, the user interface (`/if/user/`), and
+OIDC (`/application`) stay on the shared allowlist. `make smoke` checks
+the rendered Traefik rule. It does not send a request through Traefik.
 
 ## Install
 
