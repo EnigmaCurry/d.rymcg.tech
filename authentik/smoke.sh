@@ -113,12 +113,27 @@ printf '%s' "${discovery}" | jq -e '.issuer | test("/application/o/oauth2-proxy/
 echo "# issuer $(printf '%s' "${discovery}" | jq -r .issuer)"
 
 echo "# blueprint objects"
+# jq's contains() on an array is order-sensitive, so membership is
+# index(...) != null. A bare index() cannot be the left side of `and`:
+# index 0 is false.
 apps="$(ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
     bash ./bootstrap.sh api "/api/v3/core/applications/?page_size=50")"
-printf '%s' "${apps}" | jq -e '[.results[].slug] | contains(["oauth2-proxy", "forgejo"])' >/dev/null
+if ! printf '%s' "${apps}" | jq -e '
+    (.results | map(.slug)) as $have
+    | (["oauth2-proxy", "forgejo"] | all(. as $want | $have | index($want) != null))
+' >/dev/null; then
+    echo "# application slugs: $(printf '%s' "${apps}" | jq -r '[.results[]?.slug] | join(" ")')" >&2
+    fault "oauth2-proxy and forgejo applications were not both created"
+fi
 groups="$(ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
     bash ./bootstrap.sh api "/api/v3/core/groups/?page_size=50")"
-printf '%s' "${groups}" | jq -e '[.results[].name] | contains(["forgejo-users", "forgejo-admins"])' >/dev/null
+if ! printf '%s' "${groups}" | jq -e '
+    (.results | map(.name)) as $have
+    | (["forgejo-users", "forgejo-admins"] | all(. as $want | $have | index($want) != null))
+' >/dev/null; then
+    echo "# group names: $(printf '%s' "${groups}" | jq -r '[.results[]?.name] | join(" ")')" >&2
+    fault "forgejo-users and forgejo-admins were not both created"
+fi
 scopes="$(ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
     bash ./bootstrap.sh api "/api/v3/propertymappings/provider/scope/?page_size=50")"
 printf '%s' "${scopes}" | jq -e '
