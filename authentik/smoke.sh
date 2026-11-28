@@ -19,6 +19,7 @@ ENV_FILE=".env_${CONTEXT}_default"
 OVERRIDE="docker-compose.override_${CONTEXT}_default.yaml"
 created_root=0
 created_env=0
+install_log=""
 
 cleanup() {
     local status=$?
@@ -37,6 +38,7 @@ cleanup() {
     if [[ "${created_root}" -eq 1 ]]; then
         rm -f "${ROOT_ENV}" "${ROOT_ENV}.bak"
     fi
+    [[ -n "${install_log}" ]] && rm -f "${install_log}"
     exit "${status}"
 }
 trap cleanup EXIT
@@ -94,7 +96,12 @@ ${BIN}/dotenv -f "${ENV_FILE}" set "AUTHENTIK_ADMIN_IP_SOURCERANGE=10.0.0.0/8"
 ${BIN}/dotenv -f "${ENV_FILE}" set "AUTHENTIK_INSTANCE=default"
 
 echo "# make install (build, hash akadmin, boot, apply blueprints)"
-TIMEOUT=600 make --no-print-directory install
+install_log="$(mktemp)"
+TIMEOUT=600 make --no-print-directory install 2>&1 | tee "${install_log}"
+password="$(awk '/^##   Password: / { print $3 }' "${install_log}" | tail -n 1)"
+rm -f "${install_log}"
+install_log=""
+[[ -n "${password}" ]] || fault "install did not print an akadmin password"
 
 echo "# traefik admin router (rendered labels, not a live Traefik request)"
 admin_rule="$(grep 'admin.rule=' "${OVERRIDE}")"
@@ -176,4 +183,60 @@ if [[ -z "$(${BIN}/dotenv -f "${ENV_FILE}" get AUTHENTIK_BOOTSTRAP_PASSWORD_HASH
     mode="plaintext-fallback"
 fi
 echo "# akadmin credential stored as ${mode}"
+
+# Flow executor: identification, then password. Prints only the component name.
+login_component() {
+    ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
+        bash ./bootstrap.sh compose exec -T -e "AUTHENTIK_SMOKE_PASSWORD=${password}" server python -c '
+import json, os, http.cookiejar, urllib.request
+base = "http://127.0.0.1:9000/api/v3/flows/executor/default-authentication-flow/"
+jar = http.cookiejar.CookieJar()
+opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+
+def call(method, payload=None):
+    data = None if payload is None else json.dumps(payload).encode()
+    req = urllib.request.Request(base, data=data, method=method)
+    req.add_header("Accept", "application/json")
+    if payload is not None:
+        req.add_header("Content-Type", "application/json")
+    with opener.open(req, timeout=30) as resp:
+        return json.loads(resp.read().decode())
+
+state = call("GET")
+if state.get("component") == "ak-stage-identification":
+    state = call("POST", {"uid_field": "akadmin"})
+if state.get("component") == "ak-stage-password":
+    state = call("POST", {"password": os.environ["AUTHENTIK_SMOKE_PASSWORD"]})
+print(state.get("component", ""))
+if state.get("response_errors"):
+    raise SystemExit("login rejected")
+'
+}
+
+echo "# login with MFA required"
+component="$(login_component)"
+echo "# login component (mfa required): ${component}"
+case "${component}" in
+    ak-stage-password|ak-stage-identification|ak-stage-access-denied|ak-stage-flow-error|"")
+        fault "akadmin password was not accepted (component: ${component})"
+        ;;
+esac
+
+echo "# second pass with AUTHENTIK_REQUIRE_MFA=false"
+${BIN}/dotenv -f "${ENV_FILE}" set "AUTHENTIK_REQUIRE_MFA=false"
+ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
+    bash ./bootstrap.sh sync
+ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
+    bash ./bootstrap.sh compose up -d --no-deps --force-recreate server worker
+# The MFA flag is read from the worker environment when the blueprint is applied.
+for _i in $(seq 1 30); do
+    st="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' authentik-server-1 2>/dev/null || true)"
+    [[ "${st}" == "healthy" ]] && break
+    sleep 2
+done
+ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
+    bash ./bootstrap.sh apply
+component="$(login_component)"
+echo "# login component (mfa off): ${component}"
+[[ "${component}" == "xak-flow-redirect" ]] || fault "login with MFA off did not finish (component: ${component})"
 echo "# smoke ok"
