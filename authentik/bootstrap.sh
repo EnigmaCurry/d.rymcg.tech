@@ -157,6 +157,23 @@ print_password() {
     echo
 }
 
+warn_plaintext_password() {
+    cat <<EOF
+
+################################################################
+## WARNING: AUTHENTIK_BOOTSTRAP_PASSWORD is in ${ENV_FILE}
+## and in the server container environment (docker inspect).
+## Authentik reads it only on the first startup. After akadmin
+## has logged in once, remove it:
+##
+##   make clear-bootstrap-password
+##
+## Do not leave the plaintext password in the env file.
+################################################################
+
+EOF
+}
+
 ensure_password() {
     local existing_hash existing_password password log hash
     existing_hash="$(${BIN}/dotenv -f "${ENV_FILE}" get AUTHENTIK_BOOTSTRAP_PASSWORD_HASH || true)"
@@ -181,6 +198,7 @@ ensure_password() {
         echo "# Postgres did not become healthy; storing the akadmin password instead of a hash." >&2
         store_password "${password}"
         print_password "${password}" "plaintext fallback"
+        warn_plaintext_password
         return 0
     fi
     log="$(mktemp)"
@@ -205,6 +223,20 @@ ensure_password() {
     rm -f "${log}"
     store_password "${password}"
     print_password "${password}" "plaintext fallback"
+    warn_plaintext_password
+}
+
+clear_bootstrap_password() {
+    local current
+    current="$(${BIN}/dotenv -f "${ENV_FILE}" get AUTHENTIK_BOOTSTRAP_PASSWORD || true)"
+    if [[ -z "${current}" ]]; then
+        echo "# AUTHENTIK_BOOTSTRAP_PASSWORD is already empty."
+        return 0
+    fi
+    ${BIN}/dotenv -f "${ENV_FILE}" set "AUTHENTIK_BOOTSTRAP_PASSWORD="
+    echo "# Cleared AUTHENTIK_BOOTSTRAP_PASSWORD from ${ENV_FILE}."
+    echo "# Recreating server and worker so docker inspect drops it."
+    compose up -d --no-deps --force-recreate server worker
 }
 
 apply_blueprints() {
@@ -269,6 +301,8 @@ case "${1:-}" in
     sync) sync_env ;;
     ensure-secrets) ensure_secrets ;;
     ensure-password) ensure_password ;;
+    clear-bootstrap-password) clear_bootstrap_password ;;
+    warn-plaintext) warn_plaintext_password ;;
     apply) apply_blueprints ;;
     recovery-link)
         [[ -n "${2:-}" ]] || fault "Usage: bootstrap.sh recovery-link USER [MINUTES]"
@@ -283,6 +317,6 @@ case "${1:-}" in
         compose "$@"
         ;;
     *)
-        fault "Usage: bootstrap.sh one-instance|sync|ensure-secrets|ensure-password|apply|recovery-link|api|compose"
+        fault "Usage: bootstrap.sh one-instance|sync|ensure-secrets|ensure-password|clear-bootstrap-password|warn-plaintext|apply|recovery-link|api|compose"
         ;;
 esac

@@ -63,7 +63,18 @@ account alone.
 
 If hashing cannot run, the same password is stored in
 `AUTHENTIK_BOOTSTRAP_PASSWORD` instead (the line says `plaintext
-fallback`). Do not set both. Authentik rejects the combination.
+fallback`) and install prints a warning. That value stays in the env
+file and in `docker inspect` until you remove it. After akadmin has
+logged in once:
+
+```
+make clear-bootstrap-password
+```
+
+That blanks the variable and recreates the server and worker. Do not
+set the password and the hash together. Authentik rejects the
+combination. Do not clear the password before the first startup, or
+akadmin is never created.
 
 `make open` opens `/if/admin/`.
 

@@ -57,7 +57,12 @@ install-hook:
 	@echo "Authentik admin UI: $$(${BIN}/dotenv -f ${ENV_FILE} get AUTHENTIK_PUBLIC_URL)/if/admin/"
 	@echo "Username: akadmin"
 	@echo "OIDC discovery: $$(${BIN}/dotenv -f ${ENV_FILE} get AUTHENTIK_PUBLIC_URL)/application/o/oauth2-proxy/.well-known/openid-configuration"
+	@if [[ -n "$$(${BIN}/dotenv -f ${ENV_FILE} get AUTHENTIK_BOOTSTRAP_PASSWORD)" ]]; then ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} bash ./bootstrap.sh warn-plaintext; fi
 	@echo
+
+.PHONY: clear-bootstrap-password # Remove a plaintext akadmin password from .env and the containers
+clear-bootstrap-password:
+	@ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} DOCKER_CONTEXT=${DOCKER_CONTEXT} PROJECT_NAME=${PROJECT_NAME} bash ./bootstrap.sh clear-bootstrap-password
 
 .PHONY: recovery-link # Print a one-time recovery link (user=NAME minutes=1440)
 recovery-link:
