@@ -1,0 +1,155 @@
+#!/bin/bash
+## smoke.sh - boot Authentik, confirm the blueprint and the OIDC discovery
+## document, then remove the stack. Non-interactive. Refuses to touch an
+## existing authentik env file.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+ROOT_DIR="$(cd .. && pwd)"
+BIN="${ROOT_DIR}/_scripts"
+# shellcheck source=/dev/null
+source "${BIN}/funcs.sh"
+
+if ! docker info >/dev/null 2>&1; then
+    fault "Docker is not available."
+fi
+
+CONTEXT="$(${BIN}/docker_context)"
+ROOT_ENV="${ROOT_DIR}/.env_${CONTEXT}"
+ENV_FILE=".env_${CONTEXT}_default"
+OVERRIDE="docker-compose.override_${CONTEXT}_default.yaml"
+created_root=0
+created_env=0
+
+cleanup() {
+    local status=$?
+    if [[ "${status}" -ne 0 ]]; then
+        echo "# smoke failed; last logs:" >&2
+        ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
+            bash ./bootstrap.sh compose logs --tail 60 >&2 || true
+    fi
+    if [[ "${created_env}" -eq 1 || -f "${ENV_FILE}" ]]; then
+        ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
+            bash ./bootstrap.sh compose down -v --remove-orphans >&2 || true
+    fi
+    if [[ "${created_env}" -eq 1 ]]; then
+        rm -f "${ENV_FILE}" "${ENV_FILE}.bak" "${OVERRIDE}"
+    fi
+    if [[ "${created_root}" -eq 1 ]]; then
+        rm -f "${ROOT_ENV}" "${ROOT_ENV}.bak"
+    fi
+    exit "${status}"
+}
+trap cleanup EXIT
+
+echo "# one instance per context"
+if ENV_FILE="/tmp/does-not-matter" DOCKER_CONTEXT="${CONTEXT}" instance=other ROOT_DIR="${ROOT_DIR}" \
+    bash ./bootstrap.sh one-instance
+then
+    fault "one-instance allowed a second instance"
+fi
+tmp="$(mktemp -d)"
+touch "${tmp}/.env_${CONTEXT}_second"
+if ENV_FILE="${tmp}/.env_${CONTEXT}_default" DOCKER_CONTEXT="${CONTEXT}" instance=default ROOT_DIR="${ROOT_DIR}" \
+    bash ./bootstrap.sh one-instance
+then
+    rm -rf "${tmp}"
+    fault "one-instance allowed an extra env file"
+fi
+rm -rf "${tmp}"
+echo "# one-instance refusals ok"
+
+echo "# compose dollar quoting"
+qdir="$(mktemp -d)"
+hash='pbkdf2_sha256$1000000$xKKFuYtJEE27km09BD49x2$4+Z6j3utmouPF5mik0Z21L2P0og5IlmMmIJ46Tj3zCM='
+printf '%s\n' "HASH_DD=$(printf '%s' "${hash}" | sed 's/\$/$$/g')" > "${qdir}/.env"
+cat > "${qdir}/compose.yaml" <<'EOF'
+services:
+  t:
+    image: busybox
+    command: ["printenv", "HASH_DD"]
+    environment:
+      HASH_DD: ${HASH_DD}
+EOF
+got="$(docker compose --env-file "${qdir}/.env" -f "${qdir}/compose.yaml" run --rm t | tr -d '\r')"
+rm -rf "${qdir}"
+[[ "${got}" == "${hash}" ]] || fault "Compose did not deliver the escaped hash (got: ${got})"
+echo "# dollar quoting ok"
+
+if [[ -e "${ENV_FILE}" ]]; then
+    fault "Refusing to smoke-test over existing ${ENV_FILE}"
+fi
+if [[ ! -f "${ROOT_ENV}" ]]; then
+    cp "${ROOT_DIR}/.env-dist" "${ROOT_ENV}"
+    created_root=1
+fi
+
+cp .env-dist "${ENV_FILE}"
+created_env=1
+${BIN}/dotenv -f "${ENV_FILE}" set "AUTHENTIK_REQUIRE_MFA=true"
+${BIN}/dotenv -f "${ENV_FILE}" set "AUTHENTIK_TRAEFIK_HOST=id.example.com"
+${BIN}/dotenv -f "${ENV_FILE}" set "AUTHENTIK_OAUTH2_PROXY_HOST=auth.example.com"
+${BIN}/dotenv -f "${ENV_FILE}" set "AUTHENTIK_FORGEJO_HOST=git.example.com"
+${BIN}/dotenv -f "${ENV_FILE}" set "AUTHENTIK_BOOTSTRAP_EMAIL=akadmin@id.example.com"
+${BIN}/dotenv -f "${ENV_FILE}" set "AUTHENTIK_ADMIN_IP_SOURCERANGE=10.0.0.0/8"
+${BIN}/dotenv -f "${ENV_FILE}" set "AUTHENTIK_INSTANCE=default"
+
+echo "# make install (build, hash akadmin, boot, apply blueprints)"
+TIMEOUT=600 make --no-print-directory install
+
+echo "# traefik admin router"
+grep -q 'PathPrefix(`/if/admin`)' "${OVERRIDE}"
+grep -q 'PathPrefix(`/api`)' "${OVERRIDE}"
+grep -q 'server-admin-ipallowlist' "${OVERRIDE}"
+# No sentry middleware on this app.
+if grep -q 'basicauth\|forward-auth@docker\|oauth2-errors\|step_ca_mTLS' "${OVERRIDE}"; then
+    fault "override added sentry auth in front of Authentik"
+fi
+echo "# admin allowlist rendered"
+
+echo "# OIDC discovery"
+discovery="$(ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
+    bash ./bootstrap.sh api /application/o/oauth2-proxy/.well-known/openid-configuration)"
+printf '%s' "${discovery}" | jq -e '.issuer | test("/application/o/oauth2-proxy/?$")' >/dev/null
+echo "# issuer $(printf '%s' "${discovery}" | jq -r .issuer)"
+
+echo "# blueprint objects"
+apps="$(ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
+    bash ./bootstrap.sh api "/api/v3/core/applications/?page_size=50")"
+printf '%s' "${apps}" | jq -e '[.results[].slug] | contains(["oauth2-proxy", "forgejo"])' >/dev/null
+groups="$(ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
+    bash ./bootstrap.sh api "/api/v3/core/groups/?page_size=50")"
+printf '%s' "${groups}" | jq -e '[.results[].name] | contains(["forgejo-users", "forgejo-admins"])' >/dev/null
+scopes="$(ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
+    bash ./bootstrap.sh api "/api/v3/propertymappings/provider/scope/?page_size=50")"
+printf '%s' "${scopes}" | jq -e '
+    [.results[] | select(.name == "d-rymcg-tech email") | .expression] | .[0] | contains("email_verified") and contains("True")
+' >/dev/null
+providers="$(ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
+    bash ./bootstrap.sh api "/api/v3/providers/oauth2/?page_size=50")"
+printf '%s' "${providers}" | jq -e '
+    [.results[] | select(.name == "oauth2-proxy")] | .[0].signing_key != null
+    and ([.results[] | select(.name == "forgejo")] | .[0].signing_key != null)
+' >/dev/null
+stages="$(ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
+    bash ./bootstrap.sh api "/api/v3/stages/authenticator/validate/?page_size=20")"
+printf '%s' "${stages}" | jq -e '
+    any(.results[];
+        .name == "default-authentication-mfa-validation"
+        and .not_configured_action == "configure"
+        and ((.device_classes // []) | index("totp") != null)
+        and ((.device_classes // []) | index("webauthn") != null))
+' >/dev/null
+echo "# blueprint objects ok (MFA configure, both providers signed)"
+
+echo "# recovery link"
+link="$(ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
+    bash ./bootstrap.sh recovery-link akadmin 10)"
+printf '%s\n' "${link}" | grep -q '/recovery/' || fault "create_recovery_key did not print a recovery path"
+echo "# recovery link ok"
+
+mode="hash"
+if [[ -z "$(${BIN}/dotenv -f "${ENV_FILE}" get AUTHENTIK_BOOTSTRAP_PASSWORD_HASH || true)" ]]; then
+    mode="plaintext-fallback"
+fi
+echo "# akadmin credential stored as ${mode}"
+echo "# smoke ok"

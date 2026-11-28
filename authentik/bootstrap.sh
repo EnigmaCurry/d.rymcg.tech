@@ -1,0 +1,288 @@
+#!/bin/bash
+## bootstrap.sh - one-instance guard, derived URLs, akadmin password, blueprints.
+##
+## Usage (the Makefile sets ENV_FILE, ROOT_DIR, DOCKER_CONTEXT):
+##   bootstrap.sh one-instance
+##   bootstrap.sh sync
+##   bootstrap.sh ensure-secrets
+##   bootstrap.sh ensure-password
+##   bootstrap.sh apply
+##   bootstrap.sh recovery-link USER [MINUTES]
+##   bootstrap.sh api /api/v3/core/users/
+##   bootstrap.sh compose <docker compose args...>
+
+BIN=${ROOT_DIR:-..}/_scripts
+# shellcheck source=/dev/null
+source "${BIN}/funcs.sh"
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")"
+
+DOCKER_CONTEXT="${DOCKER_CONTEXT:-$(${BIN}/docker_context)}"
+instance="${instance:-${INSTANCE:-default}}"
+instance="${instance//\"/}"
+ENV_FILE="${ENV_FILE:-.env_${DOCKER_CONTEXT}_${instance}}"
+PROJECT_NAME="${PROJECT_NAME:-authentik}"
+if [[ -n "${DRT_ENV_DIR:-}" ]]; then
+    ROOT_ENV="${DRT_ENV_DIR}/.env_${DOCKER_CONTEXT}"
+    OVERRIDE_FILE="${DRT_ENV_DIR}/authentik/docker-compose.override_${DOCKER_CONTEXT}_${instance}.yaml"
+else
+    ROOT_ENV="${ROOT_DIR}/.env_${DOCKER_CONTEXT}"
+    OVERRIDE_FILE="docker-compose.override_${DOCKER_CONTEXT}_${instance}.yaml"
+fi
+
+compose() {
+    local -a files=(-f docker-compose.yaml)
+    if [[ -f "${OVERRIDE_FILE}" ]]; then
+        files+=(-f "${OVERRIDE_FILE}")
+    fi
+    docker compose --project-name "${PROJECT_NAME}" --env-file "${ENV_FILE}" "${files[@]}" "$@"
+}
+
+one_instance() {
+    if [[ "${instance}" != "default" ]]; then
+        fault "Authentik allows only one instance per Docker context. Refusing instance '${instance}'."
+    fi
+    local dir extra base
+    dir="$(dirname "${ENV_FILE}")"
+    shopt -s nullglob
+    for extra in "${dir}/.env_${DOCKER_CONTEXT}_"*; do
+        base="$(basename "${extra}")"
+        if [[ "${base}" != ".env_${DOCKER_CONTEXT}_default" ]]; then
+            fault "Authentik allows only one instance per Docker context. Refusing because ${extra} exists."
+        fi
+    done
+    shopt -u nullglob
+}
+
+port_suffix() {
+    local port=""
+    if [[ -f "${ROOT_ENV}" ]]; then
+        port="$(${BIN}/dotenv -f "${ROOT_ENV}" get PUBLIC_HTTPS_PORT 2>/dev/null || true)"
+    fi
+    if [[ -z "${port}" || "${port}" == "443" ]]; then
+        printf ''
+    else
+        printf ':%s' "${port}"
+    fi
+}
+
+sync_env() {
+    local suffix host oauth forgejo mfa
+    suffix="$(port_suffix)"
+    host="$(${BIN}/dotenv -f "${ENV_FILE}" get AUTHENTIK_TRAEFIK_HOST)"
+    oauth="$(${BIN}/dotenv -f "${ENV_FILE}" get AUTHENTIK_OAUTH2_PROXY_HOST)"
+    forgejo="$(${BIN}/dotenv -f "${ENV_FILE}" get AUTHENTIK_FORGEJO_HOST)"
+    ${BIN}/reconfigure "${ENV_FILE}" \
+        "AUTHENTIK_INSTANCE=default" \
+        "AUTHENTIK_HTTPS_PORT=${suffix}" \
+        "AUTHENTIK_PUBLIC_URL=https://${host}${suffix}" \
+        "AUTHENTIK_OAUTH2_PROXY_URL=https://${oauth}${suffix}" \
+        "AUTHENTIK_OAUTH2_PROXY_REDIRECT_URI=https://${oauth}${suffix}/oauth2/callback" \
+        "AUTHENTIK_FORGEJO_URL=https://${forgejo}${suffix}" \
+        "AUTHENTIK_FORGEJO_REDIRECT_URI=https://${forgejo}${suffix}/user/oauth2/authentik/callback"
+    mfa="$(${BIN}/dotenv -f "${ENV_FILE}" get AUTHENTIK_REQUIRE_MFA || true)"
+    mfa="${mfa,,}"
+    # !Env / !If treat any non-empty string, including "false", as true.
+    # The blueprint therefore reads AUTHENTIK_MFA_CONFIGURE, which is "yes" or empty.
+    if [[ "${mfa}" == "true" || "${mfa}" == "yes" || "${mfa}" == "1" ]]; then
+        ${BIN}/reconfigure "${ENV_FILE}" "AUTHENTIK_MFA_CONFIGURE=yes"
+    else
+        ${BIN}/reconfigure "${ENV_FILE}" "AUTHENTIK_MFA_CONFIGURE="
+    fi
+}
+
+ensure_secrets() {
+    local spec name length
+    for spec in \
+        "AUTHENTIK_SECRET_KEY 60" \
+        "AUTHENTIK_POSTGRES_PASSWORD 40" \
+        "AUTHENTIK_BOOTSTRAP_TOKEN 40" \
+        "AUTHENTIK_OAUTH2_PROXY_CLIENT_ID 40" \
+        "AUTHENTIK_OAUTH2_PROXY_CLIENT_SECRET 60" \
+        "AUTHENTIK_FORGEJO_CLIENT_ID 40" \
+        "AUTHENTIK_FORGEJO_CLIENT_SECRET 60"
+    do
+        # shellcheck disable=SC2086
+        set -- ${spec}
+        name="$1"
+        length="$2"
+        ${BIN}/reconfigure_password "${ENV_FILE}" "${name}" "${length}"
+    done
+}
+
+hash_round_trip() {
+    local expected="$1" rendered
+    rendered="$(compose config --format json | jq -r '
+        .services.worker.environment
+        | if type == "array" then
+            (.[] | select(startswith("AUTHENTIK_BOOTSTRAP_PASSWORD_HASH=")) | sub("^AUTHENTIK_BOOTSTRAP_PASSWORD_HASH="; ""))
+          elif type == "object" then
+            .AUTHENTIK_BOOTSTRAP_PASSWORD_HASH // ""
+          else "" end
+    ')"
+    # `compose config` writes $$ for every $ so the output can be parsed
+    # again. The container receives a single $.
+    rendered="${rendered//\$\$/\$}"
+    [[ "${rendered}" == "${expected}" ]]
+}
+
+store_hash() {
+    local hash="$1" escaped
+    # Compose interpolates $name in an env file. A Django hash contains
+    # $iterations and $salt. $$ is the escape this repository already uses
+    # in _scripts/reconfigure_password_bcrypt, and Compose 2.40 delivers a
+    # single $ to the container. Single quotes also work; unquoted does not.
+    escaped="$(printf '%s' "${hash}" | sed 's/\$/$$/g')"
+    ${BIN}/dotenv -f "${ENV_FILE}" set "AUTHENTIK_BOOTSTRAP_PASSWORD_HASH=${escaped}"
+    ${BIN}/dotenv -f "${ENV_FILE}" set "AUTHENTIK_BOOTSTRAP_PASSWORD="
+}
+
+store_password() {
+    local password="$1"
+    ${BIN}/dotenv -f "${ENV_FILE}" set "AUTHENTIK_BOOTSTRAP_PASSWORD_HASH="
+    ${BIN}/dotenv -f "${ENV_FILE}" set "AUTHENTIK_BOOTSTRAP_PASSWORD=${password}"
+}
+
+print_password() {
+    local password="$1" mode="$2" url
+    url="$(${BIN}/dotenv -f "${ENV_FILE}" get AUTHENTIK_PUBLIC_URL)"
+    echo
+    echo "## Authentik akadmin account ready (${mode}):"
+    echo "##   URL:      ${url}/if/admin/"
+    echo "##   Username: akadmin"
+    echo "##   Password: ${password}"
+    echo "## Save this password now; it is not stored in the clear."
+    echo "## (A new login link, without the password, is: make recovery-link user=akadmin)"
+    echo
+}
+
+ensure_password() {
+    local existing_hash existing_password password log hash
+    existing_hash="$(${BIN}/dotenv -f "${ENV_FILE}" get AUTHENTIK_BOOTSTRAP_PASSWORD_HASH || true)"
+    existing_password="$(${BIN}/dotenv -f "${ENV_FILE}" get AUTHENTIK_BOOTSTRAP_PASSWORD || true)"
+    if [[ -n "${existing_hash}" || -n "${existing_password}" ]]; then
+        echo "# akadmin password already recorded; not generating a new one."
+        return 0
+    fi
+    password="$(gen_password 40)"
+    # ak hash_password in 2026.8.7 waits for PostgreSQL (lifecycle +
+    # authentik.lib.config) before it hashes. Start only the database,
+    # hash, then let `make install` start server and worker with the hash
+    # already in the env file. The hash is read only on first startup.
+    make --no-print-directory start service=postgres
+    local i status
+    for i in $(seq 1 40); do
+        status="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "${PROJECT_NAME}-postgres-1" 2>/dev/null || true)"
+        [[ "${status}" == "healthy" ]] && break
+        sleep 2
+    done
+    if [[ "${status}" != "healthy" ]]; then
+        echo "# Postgres did not become healthy; storing the akadmin password instead of a hash." >&2
+        store_password "${password}"
+        print_password "${password}" "plaintext fallback"
+        return 0
+    fi
+    log="$(mktemp)"
+    set +e
+    printf '%s\n' "${password}" | compose run --no-deps --rm -T server hash_password >"${log}" 2>&1
+    status=$?
+    set -e
+    hash="$(grep -E '^(pbkdf2_sha256|argon2|bcrypt_sha256|scrypt)\$' "${log}" | tail -n 1 || true)"
+    if [[ "${status}" -eq 0 && -n "${hash}" ]]; then
+        store_hash "${hash}"
+        if hash_round_trip "${hash}"; then
+            rm -f "${log}"
+            echo "# Stored akadmin password as AUTHENTIK_BOOTSTRAP_PASSWORD_HASH."
+            print_password "${password}" "hash"
+            return 0
+        fi
+        echo "# The hashed password did not survive Compose env interpolation; storing the password instead." >&2
+    else
+        echo "# hash_password failed (exit ${status}); storing the akadmin password instead." >&2
+        tail -n 20 "${log}" >&2 || true
+    fi
+    rm -f "${log}"
+    store_password "${password}"
+    print_password "${password}" "plaintext fallback"
+}
+
+apply_blueprints() {
+    local i
+    for i in $(seq 1 24); do
+        if compose exec -T worker ak apply_blueprint \
+            /blueprints/custom/d-rymcg-tech.yaml \
+            /blueprints/custom/optional/require-mfa.yaml
+        then
+            if signing_key_present; then
+                echo "# Blueprints applied."
+                return 0
+            fi
+            echo "# Blueprints applied before the self-signed certificate existed; retrying." >&2
+        else
+            echo "# Blueprint apply failed (try ${i}); retrying." >&2
+        fi
+        sleep 5
+    done
+    fault "Authentik blueprints did not apply."
+}
+
+signing_key_present() {
+    local body
+    body="$(api_get "/api/v3/providers/oauth2/?search=oauth2-proxy" || true)"
+    [[ -n "${body}" ]] || return 1
+    printf '%s' "${body}" | jq -e '
+        [.results[]? | select(.name == "oauth2-proxy") | .signing_key] | .[0] != null
+    ' >/dev/null
+}
+
+api_get() {
+    local path="$1"
+    compose exec -T server python -c '
+import os, sys, urllib.request
+path = sys.argv[1]
+token = os.environ.get("AUTHENTIK_BOOTSTRAP_TOKEN", "")
+req = urllib.request.Request(
+    "http://127.0.0.1:9000" + path,
+    headers={"Authorization": "Bearer " + token, "Accept": "application/json"},
+)
+print(urllib.request.urlopen(req, timeout=30).read().decode())
+' "${path}"
+}
+
+recovery_link() {
+    local user="$1" minutes="${2:-1440}" output url public
+    [[ "${user}" =~ ^[A-Za-z0-9_.@+-]+$ ]] || fault "Refusing unusual username: ${user}"
+    [[ "${minutes}" =~ ^[0-9]+$ ]] || fault "minutes must be an integer (authentik 2025.10+ counts minutes, not years)."
+    output="$(compose exec -T worker ak create_recovery_key "${minutes}" "${user}")"
+    printf '%s\n' "${output}"
+    public="$(${BIN}/dotenv -f "${ENV_FILE}" get AUTHENTIK_PUBLIC_URL)"
+    url="$(printf '%s\n' "${output}" | grep -E '/recovery/' | tail -n 1 || true)"
+    if [[ -n "${url}" && "${url}" == /* && -n "${public}" ]]; then
+        echo
+        echo "## Recovery link: ${public}${url}"
+    fi
+}
+
+case "${1:-}" in
+    one-instance) one_instance ;;
+    sync) sync_env ;;
+    ensure-secrets) ensure_secrets ;;
+    ensure-password) ensure_password ;;
+    apply) apply_blueprints ;;
+    recovery-link)
+        [[ -n "${2:-}" ]] || fault "Usage: bootstrap.sh recovery-link USER [MINUTES]"
+        recovery_link "$2" "${3:-1440}"
+        ;;
+    api)
+        [[ -n "${2:-}" ]] || fault "Usage: bootstrap.sh api /api/v3/..."
+        api_get "$2"
+        ;;
+    compose)
+        shift
+        compose "$@"
+        ;;
+    *)
+        fault "Usage: bootstrap.sh one-instance|sync|ensure-secrets|ensure-password|apply|recovery-link|api|compose"
+        ;;
+esac

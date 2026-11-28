@@ -171,6 +171,11 @@ Install these core services as needed:
     provider) to add authentication to any of your apps.
   * Must be installed on every server that you want to enforce OAuth
     on (but they could all share a single external Forgejo instance).
+* [Authentik](authentik#readme)
+  * An OIDC identity provider (PostgreSQL, one instance per server).
+  * Not wired into oauth2-proxy yet. Forgejo is still the provider
+    those apps use. See
+    [issue #800](https://github.com/EnigmaCurry/d.rymcg.tech/issues/800).
 * [Step-CA](step-ca) 
   * A self-hosted Certificate Authority (CA).
   * Provides ACME services for automatic TLS certficate creation.
@@ -190,6 +195,7 @@ Install these applications at your preference:
 * [ArchiveBox](archivebox#readme) - a website archiving tool
 * [Aria2](aria2#readme) - a multi-protocol downloader tool
 * [Audiobookshelf](audiobookshelf#readme) - an audiobook and podcast server
+* [Authentik](authentik#readme) - an OIDC identity provider (one instance per server)
 * [Autoheal](autoheal#readme) - a Docker container healthcheck monitor with auto-restart service
 * [Backrest](backrest#readme) - a backup tool based on restic
 * [Backup-Volume](backup-volume#readme) - a Docker volume backup tool

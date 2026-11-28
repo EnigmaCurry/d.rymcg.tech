@@ -1,0 +1,68 @@
+#! This is a ytt template file for docker-compose.override.yaml
+#! References:
+#!   https://carvel.dev/ytt
+#!   https://docs.docker.com/compose/extends/#adding-and-overriding-configuration
+#!   https://github.com/enigmacurry/d.rymcg.tech#overriding-docker-composeyaml-per-instance
+
+#! ### Standard project vars:
+#@ load("@ytt:data", "data")
+#@ project = data.values.project
+#@ instance = data.values.instance
+#@ context = data.values.context
+#@ traefik_host = data.values.traefik_host
+#@ traefik_entrypoint = data.values.traefik_entrypoint
+#@ ip_sourcerange = data.values.ip_sourcerange
+#@ admin_ip_sourcerange = data.values.admin_ip_sourcerange
+#@ homepage_labels_enable = data.values.homepage_labels_enable == "true"
+#@ homepage_group_authentik = data.values.homepage_group_authentik
+#@ homepage_name_authentik = data.values.homepage_name_authentik
+#@ homepage_icon_authentik = data.values.homepage_icon_authentik
+#@ homepage_description_authentik = data.values.homepage_description_authentik
+#@ homepage_show_stats_authentik = data.values.homepage_show_stats_authentik
+#@ enabled_middlewares = []
+
+#! No basic-auth, oauth2-proxy, or mTLS middleware. oauth2-proxy calls
+#! Authentik's discovery and token endpoints on the public URL, so those
+#! paths must answer without a sentry login. The admin UI and API have
+#! their own, tighter, IP allowlist on top of the shared one.
+
+#@yaml/text-templated-strings
+services:
+  server:
+    #@ service = "server"
+    labels:
+      - "backup-volume.stop-during-backup=true"
+      - "traefik.enable=true"
+
+      #@ router = "{}-{}-{}".format(project,instance,service)
+      #@ admin_router = "{}-admin".format(router)
+
+      - "traefik.http.routers.(@= router @).rule=Host(`(@= traefik_host @)`)"
+      - "traefik.http.routers.(@= router @).entrypoints=(@= traefik_entrypoint @)"
+      - "traefik.http.routers.(@= router @).priority=100"
+
+      #@ enabled_middlewares.append("{}-ipallowlist".format(router))
+      - "traefik.http.middlewares.(@= router @)-ipallowlist.ipallowlist.sourcerange=(@= ip_sourcerange @)"
+
+      - "traefik.http.services.(@= router @).loadbalancer.server.port=9000"
+
+      - "traefik.http.routers.(@= router @).middlewares=(@= ','.join(enabled_middlewares) @)"
+
+      #! Admin UI and API. Both allowlists apply: a client must be in
+      #! AUTHENTIK_IP_SOURCERANGE and in AUTHENTIK_ADMIN_IP_SOURCERANGE.
+      #! Login flows (/if/flow) and OIDC (/application) stay on the router above.
+      - "traefik.http.routers.(@= admin_router @).rule=Host(`(@= traefik_host @)`) && (PathPrefix(`/if/admin`) || PathPrefix(`/api`))"
+      - "traefik.http.routers.(@= admin_router @).entrypoints=(@= traefik_entrypoint @)"
+      - "traefik.http.routers.(@= admin_router @).priority=200"
+      - "traefik.http.routers.(@= admin_router @).service=(@= router @)"
+      - "traefik.http.middlewares.(@= admin_router @)-ipallowlist.ipallowlist.sourcerange=(@= admin_ip_sourcerange @)"
+      - "traefik.http.routers.(@= admin_router @).middlewares=(@= router @)-ipallowlist,(@= admin_router @)-ipallowlist"
+
+      #@ if homepage_labels_enable:
+      - homepage.group=(@= homepage_group_authentik @)
+      - homepage.name=(@= homepage_name_authentik @)
+      - homepage.icon=(@= homepage_icon_authentik @)
+      - homepage.href=https://(@= traefik_host @)/if/admin/
+      - homepage.description=(@= homepage_description_authentik or traefik_host @)
+      - homepage.showStats=(@= homepage_show_stats_authentik @)
+      #@ end

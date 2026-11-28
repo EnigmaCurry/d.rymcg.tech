@@ -1,0 +1,138 @@
+# Authentik
+
+[Authentik](https://goauthentik.io/) is the OIDC identity provider this
+stack is moving to. This project runs one Authentik server, its worker,
+and PostgreSQL. It does not replace Forgejo or oauth2-proxy yet: those
+stay as they are until a later change wires them here. See
+[issue #800](https://github.com/EnigmaCurry/d.rymcg.tech/issues/800).
+
+One Authentik instance per Docker context. `make instance` is refused,
+and so is `make config` / `make install` for any instance other than
+`default`.
+
+Nothing sits in front of Authentik except the IP allowlists. No HTTP
+basic auth, no oauth2-proxy, no mTLS. oauth2-proxy will call the
+discovery and token URLs on the public name, so that name has to answer
+without another login, and `AUTHENTIK_IP_SOURCERANGE` must include the
+address those calls come from (the server's own public address, when
+they leave the machine and come back through Traefik).
+
+## Config
+
+```
+make config
+```
+
+This asks for the domain (default `id.${ROOT_DOMAIN}`), the akadmin
+email, the oauth2-proxy and Forgejo hostnames used as OAuth redirect
+targets, whether every user must enroll WebAuthn or TOTP, and the extra
+CIDR allowlist for `/if/admin` and `/api`. It writes
+`.env_${DOCKER_CONTEXT}_default` and generates the signing key, database
+password, bootstrap API token, and the two OAuth client id/secret pairs.
+
+`AUTHENTIK_REQUIRE_MFA` is per install, not per user. `true` makes the
+default login flow send anyone without a WebAuthn or TOTP device through
+enrollment. `false` leaves Authentik's default (a user with no device
+continues).
+
+The admin allowlist is in addition to `AUTHENTIK_IP_SOURCERANGE`. A
+client must match both. `0.0.0.0/0` adds no further restriction. Login
+flows (`/if/flow`) and OIDC (`/application`) stay on the broader list.
+
+## Install
+
+```
+make install
+```
+
+The first install generates a password for `akadmin`, prints it once,
+and stores only a Django password hash. Authentik reads that hash on
+first startup and does not keep the password. Later installs leave the
+account alone.
+
+```
+## Authentik akadmin account ready (hash):
+##   URL:      https://id.example.com/if/admin/
+##   Username: akadmin
+##   Password: ...
+```
+
+If hashing cannot run, the same password is stored in
+`AUTHENTIK_BOOTSTRAP_PASSWORD` instead (the line says `plaintext
+fallback`). Do not set both. Authentik rejects the combination.
+
+`make open` opens `/if/admin/`.
+
+## Users
+
+People are added in the admin UI (or later, by the import tool) with no
+password. Hand them a one-time link:
+
+```
+make recovery-link user=NAME
+make recovery-link user=NAME minutes=60
+```
+
+`minutes` defaults to 1440 (one day). Authentik 2025.10 and later count
+that argument in minutes. The link signs in as that user and skips the
+password and the MFA stage, so treat it as a secret and keep it short.
+
+`./api.sh /api/v3/core/users/` calls the API with the bootstrap token
+from inside the server container.
+
+## What the blueprint creates
+
+* Groups `forgejo-users` and `forgejo-admins` (names are the
+  `AUTHENTIK_FORGEJO_*_GROUP` settings).
+* An OAuth client `oauth2-proxy` with no group binding. Per-app access
+  stays in each app's headauth middleware.
+* An OAuth client `forgejo`, bound to `forgejo-users`. The redirect is
+  `https://<forgejo host>/user/oauth2/authentik/callback`.
+* An email scope `d-rymcg-tech email` that returns `email_verified`
+  true. The stock scope returns false, and oauth2-proxy rejects that.
+  This is only sound because there is no self-enrollment: an
+  administrator sets every address. Do not turn on signup.
+
+Client ids and secrets are the ones generated in this project's env
+file, so a later oauth2-proxy config can read them instead of asking
+you to paste them.
+
+Discovery for the oauth2-proxy client:
+
+```
+https://id.example.com/application/o/oauth2-proxy/.well-known/openid-configuration
+```
+
+The issuer has a trailing slash. Add `:${PUBLIC_HTTPS_PORT}` when that
+port is not 443.
+
+## Notes
+
+PostgreSQL is `postgres:18-alpine`. The volume is mounted at
+`/var/lib/postgresql` (PostgreSQL 18's data directory lives under that
+path). There is no Redis.
+
+The containers stay on UTC and do not mount zoneinfo. Authentik warns
+that a container timezone breaks OAuth and SAML. That is an exception
+to the usual `TZ` / `HOST_ZONEINFO` rule. The UI localizes times itself.
+
+There is no Docker socket. The embedded outpost is disabled.
+
+`make shell` opens server, worker, or postgres. `make logs` follows
+logs, as in every other project.
+
+A local end-to-end check that builds, boots, and removes a throwaway
+stack:
+
+```
+make smoke
+```
+
+It refuses to run when `.env_${DOCKER_CONTEXT}_default` already exists.
+
+## Not in this project yet
+
+oauth2-proxy still uses Forgejo. Forgejo is not an OIDC client of
+Authentik yet. Post-logout redirect URIs (`redirect_uri_type: logout`
+on the provider, added in Authentik 2026.5) are left unset on purpose.
+User import and the group migration are later work.
