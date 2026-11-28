@@ -116,8 +116,10 @@ echo "# blueprint objects"
 # jq's contains() on an array is order-sensitive, so membership is
 # index(...) != null. A bare index() cannot be the left side of `and`:
 # index 0 is false.
+# The applications list is the end-user launcher unless superuser_full_list
+# is set. forgejo is bound to forgejo-users, so akadmin would not see it.
 apps="$(ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
-    bash ./bootstrap.sh api "/api/v3/core/applications/?page_size=50")"
+    bash ./bootstrap.sh api "/api/v3/core/applications/?page_size=50&superuser_full_list=true")"
 if ! printf '%s' "${apps}" | jq -e '
     (.results | map(.slug)) as $have
     | (["oauth2-proxy", "forgejo"] | all(. as $want | $have | index($want) != null))
