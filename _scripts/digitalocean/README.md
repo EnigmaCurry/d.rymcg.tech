@@ -52,7 +52,8 @@ stored there so the droplet can be rebuilt.
 Durability for the repo and the `.env` files on the droplet is the
 droplet's weekly DigitalOcean backups (included at creation; 20% of the
 droplet price). `export-env` to a Spaces bucket is optional and uploads
-SOPS ciphertext only.
+SOPS ciphertext only. Encryption requires the user's own age public key
+(`--user-age-recipient`). The private key stays with the user.
 
 ## Requirements
 
@@ -118,7 +119,7 @@ Operate:
 | `ssh [command...]` | Shell, or one command, as the admin user. |
 | `run -- command...` | Run in the repo directory with this server's Docker context. |
 | `backup-now --yes` | On-demand droplet snapshot (billed per GiB-month). |
-| `export-env --yes` | SOPS-encrypted `d export-env`, uploaded to Spaces. Skipped unless `SPACES_BUCKET` is set. Needs `SPACES_ACCESS_KEY_ID` and `SPACES_SECRET_ACCESS_KEY` in the environment, and `--age-recipients` in the inventory. |
+| `export-env --yes` | SOPS-encrypted `d export-env`, uploaded to Spaces. Skipped unless `SPACES_BUCKET` is set. Refuses unless `USER_AGE_RECIPIENT` is set. Needs `SPACES_ACCESS_KEY_ID` and `SPACES_SECRET_ACCESS_KEY` in the environment. |
 | `destroy --yes --confirm-name <name> [--keep-dns]` | Delete the droplet, firewall, DNS records, the bot's DO SSH key, and the tag. |
 
 A non-default app instance is reached at `<project>-<instance>.<root>`.
@@ -206,9 +207,47 @@ leaves the default description unchanged.
 later droplet create or rebuild. Until the operator appends the new
 public key, SSH from `drtctl` fails; `status` says so.
 
-`export-env` refuses to upload a file that does not look SOPS-encrypted,
-and the Spaces secret is not printed (the dry-run line says
-`--user <redacted>`).
+`export-env` refuses to run unless the inventory has the user's age
+public key (`drtctl init <name> --user-age-recipient age1...`). A bot
+recipient (`--bot-age-recipient`) or an extra list (`--age-recipients`)
+can be added, and neither one is enough on its own. The command also
+refuses to upload a file that does not look SOPS-encrypted, and the
+Spaces secret is not printed (the dry-run line says `--user <redacted>`).
+
+### The user's age key
+
+The user creates this key on their own machine, before the first
+`export-env`. Only the public key is shared.
+
+```bash
+# https://github.com/FiloSottile/age
+age-keygen -o key.txt
+age-keygen -y key.txt
+```
+
+`age-keygen -y` prints `age1...`. That public key is what goes in the
+inventory. The private key is the contents of `key.txt` (`AGE-SECRET-KEY-1...`).
+The user stores that file in their password manager (KeePass or
+KeePassXC, 1Password, or Bitwarden, as a secure note or an attachment),
+keeps it off the server, and does not paste it into chat. If a private
+key is pasted, treat it as exposed and have them generate a new one.
+
+Restore on a machine that has the private key, not on the droplet.
+Download the Spaces object, then either:
+
+```bash
+export SOPS_AGE_KEY_FILE=/path/to/key.txt
+sops --decrypt --input-type dotenv --output-type dotenv backup.sops.env > backup.env
+```
+
+or, with the same `SOPS_AGE_KEY_FILE` (SOPS also reads
+`~/.config/sops/age/keys.txt`):
+
+```bash
+d restore-env backup.sops.env
+```
+
+See [BACKUP_ENV.md](../../BACKUP_ENV.md).
 
 ## Troubleshooting
 

@@ -34,9 +34,12 @@ Setup (local only, no DigitalOcean changes):
               [--user-pubkey FILE|"ssh-ed25519 AAAA..."] [--git-url U] [--git-ref REF]
               [--timezone TZ] [--acme-ca staging|production|HOST] [--acme-email E]
               [--app-sourcerange CIDRS] [--backup-weekday SUN] [--backup-hour 0-20]
-              [--spaces-bucket B --spaces-region R --age-recipients age1...]
+              [--spaces-bucket B --spaces-region R]
+              [--user-age-recipient age1...] [--bot-age-recipient age1...]
                               Create/update the non-secret inventory in
                               $DRTCTL_STATE_DIR/inventory (default ~/.local/share/drtctl).
+                              --user-age-recipient is the user's own age public key
+                              (required before export-env). --bot-age-recipient is optional.
   confirm-user-key <name> --fingerprint SHA256:...
                               Record that the user confirmed their own public key
                               (fingerprint must match). Required before up-infra.
@@ -71,8 +74,9 @@ Operate:
   ssh <name> [command...]     Interactive shell (or one command) as the admin user.
   run <name> -- command...    Run in the repo dir with the server's docker context.
   backup-now <name> --yes     On-demand droplet snapshot (billed per GiB).
-  export-env <name> --yes     Optional: encrypted `d export-env` uploaded to Spaces
-                              (skipped unless SPACES_BUCKET is configured).
+  export-env <name> --yes     Optional: encrypted `d export-env` uploaded to Spaces.
+                              Skipped unless SPACES_BUCKET is set. Refuses unless
+                              the inventory has the user's age public key.
   destroy <name> --yes --confirm-name <name> [--keep-dns]
                               Delete the droplet (it must carry tag drtctl:<name>),
                               firewall, DNS records, bot DO key, and tag.
@@ -90,6 +94,8 @@ cmd_init() {
     load_inventory soft
     local was_new=false; [[ -f "$(inv_file)" ]] || was_new=true
     local old_pubkey="${USER_PUBKEY:-}"
+    local set_user_age=false set_bot_age=false set_extra_age=false
+    local user_age_raw="" bot_age_raw="" extra_age_raw=""
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --domain) DOMAIN="${2,,}"; shift 2 ;;
@@ -116,7 +122,10 @@ cmd_init() {
             --backup-hour) BACKUP_HOUR="$2"; shift 2 ;;
             --spaces-bucket) SPACES_BUCKET="$2"; shift 2 ;;
             --spaces-region) SPACES_REGION="$2"; shift 2 ;;
-            --age-recipients) AGE_RECIPIENTS="$2"; shift 2 ;;
+            --user-age-recipient) set_user_age=true; user_age_raw+=" $2"; shift 2 ;;
+            --bot-age-recipient) set_bot_age=true; bot_age_raw+=" $2"; shift 2 ;;
+            ## Extra recipients only. This does not count as the user's key.
+            --age-recipients) set_extra_age=true; extra_age_raw+=" $2"; shift 2 ;;
             *) fault "init: unknown option $1" ;;
         esac
     done
@@ -134,6 +143,9 @@ cmd_init() {
         || fault "Bad --subdomain (one DNS label, or @): ${SUBDOMAIN}"
     [[ "${BACKUP_WEEKDAY}" =~ ^(SUN|MON|TUE|WED|THU|FRI|SAT)$ ]] || fault "Bad --backup-weekday"
     [[ "${BACKUP_HOUR}" =~ ^(0|4|8|12|16|20)$ ]] || fault "--backup-hour must be one of 0 4 8 12 16 20 (UTC)"
+    ${set_user_age} && USER_AGE_RECIPIENT=$(normalize_age_pubs "${user_age_raw}" "--user-age-recipient")
+    ${set_bot_age} && BOT_AGE_RECIPIENT=$(normalize_age_pubs "${bot_age_raw}" "--bot-age-recipient")
+    ${set_extra_age} && AGE_RECIPIENTS=$(normalize_age_pubs "${extra_age_raw}" "--age-recipients")
     if [[ -n "${USER_PUBKEY:-}" ]]; then
         [[ -n "$(pubkey_sha_fpr "${USER_PUBKEY}")" ]] || fault "--user-pubkey is not a valid SSH public key."
         [[ "${USER_PUBKEY}" != "${old_pubkey}" ]] && USER_PUBKEY_CONFIRMED_FPR=""
@@ -154,7 +166,57 @@ print_missing() {
         echo "User key NOT yet confirmed. Show the user this fingerprint and, after they agree, run:"
         echo "  drtctl confirm-user-key ${NAME} --fingerprint $(pubkey_sha_fpr "${USER_PUBKEY}")"
     fi
+    if [[ -z "${USER_AGE_RECIPIENT:-}" ]]; then
+        echo "No user age public key yet. export-env will refuse until the user creates an age key,"
+        echo "backs up the private key in their password manager, and you record only the public key:"
+        echo "  drtctl init ${NAME} --user-age-recipient age1..."
+    fi
     return 0
+}
+
+## age1 public keys only. Reject AGE-SECRET-KEY so a private key never lands
+## in the inventory. $1 is raw text or a path to a public-key file.
+normalize_age_pubs() {
+    local raw="$1"
+    local label="$2"
+    local token
+    local -a pubs=() tokens=()
+    read -ra tokens <<< "${raw//,/ }"
+    if [[ ${#tokens[@]} -eq 1 && -f "${tokens[0]}" ]]; then
+        if grep -q 'AGE-SECRET-KEY-' "${tokens[0]}"; then
+            fault "${label}: that file contains an age private key. Keep it in the user's password manager. Pass only the public key (age1...)."
+        fi
+        raw=$(grep -oE 'age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]+' "${tokens[0]}" || true)
+        read -ra tokens <<< "${raw}"
+    elif grep -q 'AGE-SECRET-KEY-' <<<"${raw}"; then
+        fault "${label}: that is an age private key. Do not paste it into chat or the inventory. The user runs 'age-keygen -y key.txt' and shares only the age1... line."
+    fi
+    pubs=()
+    for token in "${tokens[@]}"; do
+        [[ -z "${token}" ]] && continue
+        [[ "${token}" =~ ^age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}$ ]] \
+            || fault "${label}: not an age public key (expected age1...): ${token}"
+        pubs+=("${token}")
+    done
+    (( ${#pubs[@]} )) || fault "${label}: need at least one age public key (age1...)."
+    printf '%s' "${pubs[*]}"
+}
+
+## Comma-separated SOPS recipients: the user's key first, then optional extras.
+sops_age_recipient_csv() {
+    local part seen="" blob
+    local -a parts=() recip_list=()
+    blob="${USER_AGE_RECIPIENT} ${BOT_AGE_RECIPIENT:-} ${AGE_RECIPIENTS:-}"
+    read -ra parts <<< "${blob}"
+    for part in "${parts[@]}"; do
+        [[ -z "${part}" ]] && continue
+        case " ${seen} " in
+            *" ${part} "*) ;;
+            *) recip_list+=("${part}"); seen+=" ${part}" ;;
+        esac
+    done
+    local IFS=,
+    printf '%s' "${recip_list[*]}"
 }
 
 cmd_confirm_user_key() {
@@ -267,6 +329,8 @@ On the droplet (bootstrap / up-core; no DO cost)
   acme-dns (acme-dns.${root}), Traefik with acme.sh wildcard *.${root} from ${ACME_CA}
   whoami at https://whoami.${root}
 Optional export-env to Spaces: $( [[ -n "${SPACES_BUCKET:-}" ]] && echo "${SPACES_BUCKET} (${SPACES_REGION:-?})" || echo "not configured (skipped)" )
+  user age recipient: $( [[ -n "${USER_AGE_RECIPIENT:-}" ]] && echo "set (required to encrypt)" || echo "MISSING (export-env will refuse)" )
+  bot age recipient: $( [[ -n "${BOT_AGE_RECIPIENT:-}${AGE_RECIPIENTS:-}" ]] && echo "set (optional extra)" || echo "not configured" )
 EOPLAN
     print_missing
 }
@@ -813,19 +877,28 @@ cmd_backup_now() {
 cmd_export_env() {
     load_inventory
     if [[ -z "${SPACES_BUCKET:-}" ]]; then echo "export-env: SPACES_BUCKET not configured; skipped (weekly droplet backups cover .env files)."; return 0; fi
-    [[ -n "${AGE_RECIPIENTS:-}" ]] || fault "export-env needs --age-recipients in the inventory (init)."
+    ## The user's own public key is required. A bot or extra recipient is not enough.
+    if [[ -z "${USER_AGE_RECIPIENT:-}" ]]; then
+        fault "export-env refuses to encrypt: the inventory has no user-owned age recipient.
+The user creates the key (age-keygen -o key.txt) and backs up the private key in their password manager.
+They share only the public key. Record it with:
+  drtctl init ${NAME} --user-age-recipient age1...
+--bot-age-recipient and --age-recipients are optional extras and do not satisfy this check."
+    fi
     require_yes "export-env (uploads to Spaces)"
     if ! is_dry; then
         [[ -n "${SPACES_ACCESS_KEY_ID:-}" && -n "${SPACES_SECRET_ACCESS_KEY:-}" ]] || fault "Set SPACES_ACCESS_KEY_ID / SPACES_SECRET_ACCESS_KEY (secret store)."
     fi
-    local out stamp
+    local out stamp recipients
+    recipients=$(sops_age_recipient_csv)
     stamp=$(date +%Y%m%d-%H%M%S)
     out="${LOG_DIR}/${NAME}-env-${stamp}.sops.env"
     mkdir -p "${LOG_DIR}"
-    ## Ciphertext only leaves the droplet. sops is installed on demand:
+    ## Ciphertext only leaves the droplet. sops is installed on demand.
+    ## Recipients are public keys: the user's age1 key first, then any optional extra.
     local remote_export
     remote_export="command -v sops >/dev/null || { curl -fsSL -o /tmp/sops https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64 && sudo install -m 0755 /tmp/sops /usr/local/bin/sops; }
-_scripts/dotenv -f .env_${NAME} set SOPS_AGE_RECIPIENTS=$(printf '%q' "${AGE_RECIPIENTS}")
+_scripts/dotenv -f .env_${NAME} set SOPS_AGE_RECIPIENTS=$(printf '%q' "${recipients}")
 d.rymcg.tech export-env --context ${NAME} --encrypt"
     if is_dry; then remote_sh "${remote_export}"; echo "DRY-RUN save ciphertext to ${out}" >&2
     else remote_sh "${remote_export}" > "${out}"; fi

@@ -17,7 +17,7 @@ The droplet is a self-contained sworkstation (the `_e2e` model). SSH in and run 
 
 Set `DRTCTL_STATE_DIR` if the default is not the right place. The checkout must not contain a domain, droplet name, or key.
 
-Weekly DigitalOcean backups are turned on at creation. `export-env` to Spaces is optional.
+Weekly DigitalOcean backups are turned on at creation. `export-env` to Spaces is optional, and it refuses to run until the user's own age public key is in the inventory.
 
 Before asking anything, run `drtctl list` and `drtctl show <name>`. Ask only for what is missing.
 
@@ -31,7 +31,7 @@ Group the questions and offer the defaults, so the user can agree in one reply.
 4. **SSH.** Port 22 is open to the world, key-only, with no source-IP allowlist. Ask for the user's own SSH public key (paste or a path). Both that key and the bot key are installed.
 5. **Who can reach apps.** Traefik ipallowlist for new apps (default `0.0.0.0/0`).
 6. **Timezone** (default `Etc/UTC`) and the git URL and ref to track (default upstream `master`).
-7. **Backups.** Weekly window: a weekday, and an hour in `0 4 8 12 16 20` UTC. Optional encrypted export to Spaces (bucket, region, and an age public key the user holds).
+7. **Backups.** Weekly window: a weekday, and an hour in `0 4 8 12 16 20` UTC. If they want Spaces export, collect their age **public** key during this interview, before any `export-env`. Walk them through creating it (below). An assistant age key is optional and is not a substitute.
 8. **Apps.** Which projects to install after the core, anything non-default (read the project's `.env-dist` on the droplet), and auth (none / basic / oauth2 / mTLS).
 
 Record the answers with `init` (re-runnable; it also creates the bot key):
@@ -39,8 +39,34 @@ Record the answers with `init` (re-runnable; it also creates the bot key):
 ```
 drtctl init <name> --domain D --subdomain S --region R --size Z --image I \
   --user-pubkey "<their key>" --timezone TZ --acme-ca production --acme-email E \
-  --app-sourcerange CIDRS --backup-weekday SUN --backup-hour 4
+  --app-sourcerange CIDRS --backup-weekday SUN --backup-hour 4 \
+  --user-age-recipient age1... [--bot-age-recipient age1...] \
+  [--spaces-bucket B --spaces-region R]
 ```
+
+### The user's age key (before any export-env)
+
+Ask for this during the interview whenever Spaces export might be used. Do not run `export-env` until `init --user-age-recipient` has been recorded. Do not generate the key yourself, and do not keep the only copy.
+
+The user does this on their own machine:
+
+```bash
+age-keygen -o key.txt
+age-keygen -y key.txt
+```
+
+`age-keygen -y` prints the public key (`age1...`). That is the only line they send. The private key is the contents of `key.txt` (`AGE-SECRET-KEY-1...`). They store that file in their password manager (KeePass or KeePassXC, 1Password, or Bitwarden, as a secure note or an attachment). It stays off the server. They never paste it into chat. If a private key shows up in chat, treat it as exposed: stop, tell them to generate a new key, and do not record the exposed one.
+
+`drtctl init` rejects `AGE-SECRET-KEY-` values. `--bot-age-recipient` (or the older `--age-recipients`) may add an extra recipient. `export-env` still refuses if `USER_AGE_RECIPIENT` is empty.
+
+To restore, on a machine that has the private key (not the droplet): download the Spaces object, then
+
+```bash
+export SOPS_AGE_KEY_FILE=/path/to/key.txt
+sops --decrypt --input-type dotenv --output-type dotenv backup.sops.env > backup.env
+```
+
+or `d restore-env backup.sops.env` with `SOPS_AGE_KEY_FILE` set (SOPS also reads `~/.config/sops/age/keys.txt`).
 
 ## Safety
 
@@ -53,7 +79,7 @@ Wait for a clear yes in chat. Every verb that changes DigitalOcean refuses to ru
 - **Spend:** `backup-now`, resizing, extra volumes, or reserved IPs each need a yes and the price.
 - **Upgrades:** `drtctl upgrade <name>` is read-only. `drtctl upgrade <name> --apply --yes` only after a yes.
 - No confirmation for `plan`, `show`, `list`, `status`, `health`, read-only `run` (`status`, `logs-out`, `dotenv_get`), or `DRTCTL_DRY_RUN=1`.
-- Never print `.env` values, generated passwords, tokens, or private keys.
+- Never print `.env` values, generated passwords, tokens, or private keys. Never ask for an age private key. Only `age1...` public keys go in the inventory.
 
 Firewall from `up-infra`: inbound TCP 22, 80, 443; TCP and UDP 53; ICMP. The acme-dns API port 2890 stays closed. Traefik reaches it on the droplet.
 
@@ -66,7 +92,7 @@ Firewall from `up-infra`: inbound TCP 22, 80, 443; TCP and UDP 53; ICMP. The acm
 5. `up-core <name> --yes` — acme-dns, Traefik wildcard, `_acme-challenge` CNAME, live certificate, whoami. Tell the user when `https://whoami.<root>` works.
 6. `app-add <name> <project> [instance] [KEY=VAL ...]`. A non-default instance is `<project>-<instance>.<root>`. Later changes: `app-set`.
 
-Day to day: `health` (report problems unless a full report was asked for), `run` for logs and `dotenv_get`, `upgrade` then `--apply --yes` then `health`, `backup-now --yes` before risky changes, `export-env --yes` after config changes when Spaces is configured.
+Day to day: `health` (report problems unless a full report was asked for), `run` for logs and `dotenv_get`, `upgrade` then `--apply --yes` then `health`, `backup-now --yes` before risky changes. `export-env --yes` only after the user's age public key is in the inventory and they have confirmed the upload.
 
 `rekey <name>` retires the bot key and prints the new public key and the commands the user runs with their own key. Wait until they say it is installed, then `status`. `rekey <name> --update-do --yes` replaces the key stored in the DigitalOcean account (only for a later create or rebuild).
 
