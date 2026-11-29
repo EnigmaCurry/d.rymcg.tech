@@ -120,7 +120,8 @@ Operate:
 | `run -- command...` | Run in the repo directory with this server's Docker context. |
 | `backup-now --yes` | On-demand droplet snapshot (billed per GiB-month). |
 | `export-env --yes` | SOPS-encrypted `d export-env`, uploaded to Spaces. Skipped unless `SPACES_BUCKET` is set. Refuses unless `USER_AGE_RECIPIENT` is set. Needs `SPACES_ACCESS_KEY_ID` and `SPACES_SECRET_ACCESS_KEY` in the environment. |
-| `destroy --yes --confirm-name <name> [--keep-dns]` | Delete the droplet, firewall, DNS records, the bot's DO SSH key, and the tag. |
+| `destroy --yes --confirm-name <name> --delete-backups [--keep-dns] [--delete-user-key]` | Delete the droplet, firewall, DNS records, the bot's DO SSH key, and the tag. `--delete-backups` is required when a droplet id is set, because automatic backups are deleted with the droplet. `--delete-user-key` also removes `drtctl-<name>-user` from the account. |
+| `spaces-destroy --yes --delete-backups` | Empty and delete the export bucket and this server's drtctl Spaces keys, then clear `SPACES_BUCKET` and `SPACES_REGION`. |
 
 A non-default app instance is reached at `<project>-<instance>.<root>`.
 The default instance is `<project>.<root>`.
@@ -134,8 +135,15 @@ refuses to run without `--yes`. That includes `up-infra`, `up-core`,
 
 `destroy` also requires `--confirm-name` equal to the inventory name.
 Before it deletes, it checks that the droplet carries the tag
-`drtctl:<name>` and refuses otherwise. Deleting the droplet deletes its
-automatic backups. Snapshots taken with `backup-now` stay.
+`drtctl:<name>` and refuses otherwise. Deleting a droplet deletes its
+automatic DigitalOcean backups, so that also requires `--delete-backups`.
+Snapshots taken with `backup-now` are kept. The user's account SSH key
+(`drtctl-<name>-user`) is kept unless you pass `--delete-user-key`.
+
+`spaces-destroy` deletes the export bucket, every object in it, and the
+drtctl Spaces keys. That also requires `--yes` and `--delete-backups`.
+It creates a temporary fullaccess Spaces key (CreateBucket and
+DeleteBucket need one), uses it, and deletes it before returning.
 
 `up-infra` refuses until `confirm-user-key` has recorded the fingerprint
 of the public key currently in the inventory. Replacing the key with

@@ -13,7 +13,9 @@
 ##
 ## Safety: every verb that creates/changes/deletes DigitalOcean resources
 ## refuses to run without --yes. destroy also needs --confirm-name <name>
-## and the droplet's drtctl:<name> tag. up-infra requires confirm-user-key.
+## and the droplet's drtctl:<name> tag. Deleting backups (droplet automatic
+## backups, or the Spaces export bucket) also needs --delete-backups.
+## up-infra requires confirm-user-key.
 ## DRTCTL_DRY_RUN=1 prints every mutating doctl/ssh command instead of
 ## running it. Local verbs (init, confirm-user-key, keygen) still write state.
 
@@ -77,9 +79,17 @@ Operate:
   export-env <name> --yes     Optional: encrypted `d export-env` uploaded to Spaces.
                               Skipped unless SPACES_BUCKET is set. Refuses unless
                               the inventory has the user's age public key.
-  destroy <name> --yes --confirm-name <name> [--keep-dns]
+  destroy <name> --yes --confirm-name <name> --delete-backups [--keep-dns]
+              [--delete-user-key]
                               Delete the droplet (it must carry tag drtctl:<name>),
                               firewall, DNS records, bot DO key, and tag.
+                              --delete-backups is required when a droplet id is set,
+                              because that deletes its automatic backups.
+                              --delete-user-key also removes the drtctl-<name>-user
+                              key from the account (default: keep it).
+  spaces-destroy <name> --yes --delete-backups
+                              Empty and delete the export bucket and the drtctl
+                              Spaces keys. Clears SPACES_BUCKET and SPACES_REGION.
 
 Environment: DRTCTL_STATE_DIR (default ~/.local/share/drtctl, or
 $XDG_DATA_HOME/drtctl), DRTCTL_DRY_RUN=1 (print mutating doctl/ssh instead
@@ -914,21 +924,40 @@ d.rymcg.tech export-env --context ${NAME} --encrypt"
     is_dry || { rm -f "${out}"; echo "Uploaded s3://${SPACES_BUCKET}/${key}"; }
 }
 
+require_delete_backups() {
+    ## Not waived by DRTCTL_DRY_RUN. --yes is a separate check.
+    [[ "${DELETE_BACKUPS:-false}" == true ]] && return 0
+    fault "$1"
+}
+
 cmd_destroy() {
     load_inventory
-    local confirm="" keep_dns=false
+    local confirm="" keep_dns=false delete_user_key=false
     while [[ $# -gt 0 ]]; do
-        case "$1" in --confirm-name) confirm="$2"; shift 2 ;; --keep-dns) keep_dns=true; shift ;; *) fault "destroy: unknown option $1" ;; esac
+        case "$1" in
+            --confirm-name) confirm="$2"; shift 2 ;;
+            --keep-dns) keep_dns=true; shift ;;
+            --delete-user-key) delete_user_key=true; shift ;;
+            *) fault "destroy: unknown option $1" ;;
+        esac
     done
     [[ "${confirm}" == "${NAME}" ]] || fault "destroy requires --confirm-name ${NAME} (typed by the user in chat)."
     require_yes "destroy"
+    ## Automatic backups are deleted with the droplet. Snapshots from
+    ## backup-now are kept. Spaces objects are not touched (spaces-destroy).
+    if [[ -n "${DROPLET_ID:-}" ]]; then
+        require_delete_backups "destroy would delete droplet ${DROPLET_ID} and its automatic DigitalOcean backups.
+Snapshots from backup-now are kept. Spaces export objects are not deleted (that is spaces-destroy).
+Take a snapshot (drtctl backup-now ${NAME} --yes) or an export-env first if you need a copy that survives.
+This needs its own confirmation, separate from --yes and --confirm-name. Re-run with --delete-backups only after the user explicitly agrees to lose the automatic backups."
+    fi
     need_doctl
-    warn "Deleting the droplet also deletes its automatic backups (snapshots are kept)."
     if [[ -n "${DROPLET_ID:-}" ]]; then
         if ! is_dry; then
             doctl compute droplet get "${DROPLET_ID}" --format Tags --no-header | grep -qF "${TAG}" \
                 || fault "Droplet ${DROPLET_ID} does not carry tag ${TAG}; refusing."
         fi
+        info "Deleting the droplet. Its automatic backups go with it. Snapshots from backup-now are kept."
         rw doctl compute droplet delete "${DROPLET_ID}" --force
         DROPLET_ID=""; DROPLET_IP=""; save_inventory
     fi
@@ -937,11 +966,144 @@ cmd_destroy() {
         local id; for id in ${DNS_RECORD_IDS//,/ }; do rw doctl compute domain records delete "${DOMAIN}" "${id}" --force || true; done
         DNS_RECORD_IDS=""; save_inventory
     fi
-    ## Only the bot's DO key; the user's key may be used elsewhere:
+    ## The bot key is removed. The user's DO key stays unless --delete-user-key.
     if [[ -n "${BOT_KEY_ID:-}" ]]; then rw doctl compute ssh-key delete "${BOT_KEY_ID}" --force || true; BOT_KEY_ID=""; fi
+    if ${delete_user_key}; then
+        if [[ -n "${USER_KEY_ID:-}" ]]; then
+            info "Deleting the account SSH key drtctl-${NAME}-user."
+            rw doctl compute ssh-key delete "${USER_KEY_ID}" --force || true
+        fi
+        USER_KEY_ID=""
+    elif [[ -n "${USER_KEY_ID:-}" ]]; then
+        info "Keeping the account SSH key drtctl-${NAME}-user (pass --delete-user-key to remove it)."
+    fi
     rw doctl compute tag delete "${TAG}" --force || true
     PHASES_DONE=""; APPS=""; save_inventory
     echo "Destroyed ${NAME}. Inventory kept (settings) at $(inv_file)."
+}
+
+## Temporary fullaccess key id. Cleared once deleted. Never print the secret.
+SPACES_TMP_ACCESS=""
+cleanup_spaces_tmp_key() {
+    [[ -z "${SPACES_TMP_ACCESS}" ]] && return 0
+    local id="${SPACES_TMP_ACCESS}"
+    SPACES_TMP_ACCESS=""
+    echo "+ doctl spaces keys delete <temporary fullaccess key> --force" >&2
+    doctl --interactive=false spaces keys delete "${id}" --force >/dev/null 2>&1 \
+        || doctl --interactive=false spaces keys delete "${id}" >/dev/null 2>&1 \
+        || warn "Could not delete the temporary fullaccess Spaces key. Delete it in the control panel (name starts with drtctl-${NAME}-tmp-)."
+}
+
+spaces_s3() {
+    ## spaces_s3 METHOD URL [extra curl args...] using the temp key. Never prints the secret.
+    local method="$1" url="$2"
+    shift 2
+    curl -sS -X "${method}" --aws-sigv4 "aws:amz:${SPACES_REGION}:s3" \
+        --user "${SPACES_TMP_ACCESS}:${SPACES_TMP_SECRET}" "$@" "${url}"
+}
+
+spaces_empty_bucket() {
+    local bucket="$1" token="" body keys key enc qs code
+    while :; do
+        qs="list-type=2"
+        if [[ -n "${token}" ]]; then
+            enc=$(python3 -c 'import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1], safe=""))' "${token}")
+            qs+="&continuation-token=${enc}"
+        fi
+        body=$(spaces_s3 GET "https://${bucket}.${SPACES_REGION}.digitaloceanspaces.com/?${qs}") || fault "Could not list s3://${bucket}."
+        keys=$(grep -oP '(?<=<Key>)[^<]+' <<<"${body}" || true)
+        if [[ -n "${keys}" ]]; then
+            while IFS= read -r key; do
+                [[ -z "${key}" ]] && continue
+                enc=$(python3 -c 'import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1], safe="/"))' "${key}")
+                code=$(spaces_s3 DELETE "https://${bucket}.${SPACES_REGION}.digitaloceanspaces.com/${enc}" -o /dev/null -w '%{http_code}') || code="000"
+                [[ "${code}" == 204 || "${code}" == 200 || "${code}" == 404 ]] || fault "Could not delete s3://${bucket}/${key} (HTTP ${code})."
+                echo "Deleted s3://${bucket}/${key}"
+            done <<< "${keys}"
+        fi
+        if grep -q '<IsTruncated>true</IsTruncated>' <<<"${body}"; then
+            token=$(grep -oP '(?<=<NextContinuationToken>)[^<]+' <<<"${body}" || true)
+            [[ -n "${token}" ]] || fault "Bucket listing was truncated but had no continuation token."
+        else
+            break
+        fi
+    done
+}
+
+spaces_delete_named_keys() {
+    ## Delete Spaces keys named drtctl-<name> or drtctl-<name>-*, except the temp key.
+    local json name access
+    json=$(doctl --interactive=false spaces keys list -o json 2>/dev/null || true)
+    [[ -n "${json}" ]] || return 0
+    while IFS=$'\t' read -r name access; do
+        [[ -z "${access}" || "${access}" == "${SPACES_TMP_ACCESS}" ]] && continue
+        echo "+ doctl spaces keys delete <${name}> --force" >&2
+        doctl --interactive=false spaces keys delete "${access}" --force >/dev/null 2>&1 \
+            || doctl --interactive=false spaces keys delete "${access}" >/dev/null 2>&1 \
+            || warn "Could not delete Spaces key ${name}."
+    done < <(jq -r --arg p "drtctl-${NAME}" '
+        (if type=="array" then . elif .keys then .keys else [] end)
+        | .[] | select(.name == $p or (.name | startswith($p + "-")))
+        | [.name, .access_key] | @tsv
+    ' <<<"${json}" 2>/dev/null || true)
+}
+
+cmd_spaces_destroy() {
+    load_inventory
+    [[ $# -eq 0 ]] || fault "spaces-destroy: unknown option $1"
+    [[ -n "${SPACES_BUCKET:-}" && -n "${SPACES_REGION:-}" ]] \
+        || fault "spaces-destroy: SPACES_BUCKET and SPACES_REGION are not set."
+    require_yes "spaces-destroy"
+    require_delete_backups "spaces-destroy deletes bucket ${SPACES_BUCKET} (${SPACES_REGION}), every object in it (the encrypted env exports), and the drtctl Spaces keys for ${NAME}.
+Those exports are backups. Download any object you still need before this.
+Re-run with --yes and --delete-backups only after the user explicitly agrees to delete them."
+    local tmp_name scoped=""
+    tmp_name="drtctl-${NAME}-tmp-$(date +%s)"
+    if [[ -n "${SPACES_ACCESS_KEY_ID:-}" ]]; then scoped="the key in SPACES_ACCESS_KEY_ID"; else scoped="none in the environment"; fi
+    if is_dry; then
+        echo "DRY-RUN doctl spaces keys create ${tmp_name} --grants 'bucket=;permission=fullaccess' -o json" >&2
+        echo "DRY-RUN (secret not printed) empty s3://${SPACES_BUCKET} and DELETE the bucket via ${SPACES_REGION}" >&2
+        echo "DRY-RUN delete scoped Spaces key (${scoped}) and any key named drtctl-${NAME} or drtctl-${NAME}-*" >&2
+        echo "DRY-RUN delete the temporary fullaccess key immediately" >&2
+        echo "DRY-RUN clear SPACES_BUCKET and SPACES_REGION in the inventory" >&2
+        info "(dry-run: inventory not changed)"
+        return 0
+    fi
+    need_doctl
+    command -v jq >/dev/null || fault "jq is required for spaces-destroy."
+    command -v python3 >/dev/null || fault "python3 is required to encode Spaces object names."
+    echo "+ doctl spaces keys create ${tmp_name} --grants bucket=;permission=fullaccess -o json  (secret not printed)" >&2
+    local json access secret code
+    json=$(doctl --interactive=false spaces keys create "${tmp_name}" \
+        --grants 'bucket=;permission=fullaccess' -o json) \
+        || fault "Could not create a temporary fullaccess Spaces key."
+    access=$(jq -r 'def obj: if type=="array" then .[0] elif .key then .key else . end; obj.access_key // empty' <<<"${json}")
+    secret=$(jq -r 'def obj: if type=="array" then .[0] elif .key then .key else . end; obj.secret_key // empty' <<<"${json}")
+    unset json
+    [[ -n "${access}" && -n "${secret}" ]] || fault "Temporary Spaces key response had no access key or secret. If a key named ${tmp_name} was created, delete it in the control panel."
+    SPACES_TMP_ACCESS="${access}"
+    SPACES_TMP_SECRET="${secret}"
+    unset secret access
+    trap cleanup_spaces_tmp_key EXIT
+    spaces_empty_bucket "${SPACES_BUCKET}"
+    code=$(spaces_s3 DELETE "https://${SPACES_BUCKET}.${SPACES_REGION}.digitaloceanspaces.com/" -o /dev/null -w '%{http_code}') || code="000"
+    [[ "${code}" == 204 || "${code}" == 200 || "${code}" == 404 ]] \
+        || fault "Could not delete bucket ${SPACES_BUCKET} (HTTP ${code}). The temporary fullaccess key will be deleted."
+    echo "Deleted bucket ${SPACES_BUCKET}."
+    if [[ -n "${SPACES_ACCESS_KEY_ID:-}" && "${SPACES_ACCESS_KEY_ID}" != "${SPACES_TMP_ACCESS}" ]]; then
+        echo "+ doctl spaces keys delete <scoped key from SPACES_ACCESS_KEY_ID> --force" >&2
+        doctl --interactive=false spaces keys delete "${SPACES_ACCESS_KEY_ID}" --force >/dev/null 2>&1 \
+            || doctl --interactive=false spaces keys delete "${SPACES_ACCESS_KEY_ID}" >/dev/null 2>&1 \
+            || warn "Could not delete the scoped Spaces key from SPACES_ACCESS_KEY_ID."
+    fi
+    spaces_delete_named_keys
+    cleanup_spaces_tmp_key
+    trap - EXIT
+    unset SPACES_TMP_SECRET
+    SPACES_BUCKET=""
+    SPACES_REGION=""
+    save_inventory
+    echo "Spaces export for ${NAME} is removed. SPACES_BUCKET and SPACES_REGION were cleared. Unset SPACES_ACCESS_KEY_ID and SPACES_SECRET_ACCESS_KEY in the environment."
 }
 
 cmd_show() { load_inventory; cat "$(inv_file)"; }
@@ -954,8 +1116,15 @@ main() {
     NAME="${1:-}"; shift || true
     valid_name "${NAME}" || fault "Missing or invalid <name> (lowercase letters, digits, dashes)."
     YES=false
+    DELETE_BACKUPS=false
     local args=() a
-    for a in "$@"; do if [[ "${a}" == --yes ]]; then YES=true; else args+=("${a}"); fi; done
+    for a in "$@"; do
+        case "${a}" in
+            --yes) YES=true ;;
+            --delete-backups) DELETE_BACKUPS=true ;;
+            *) args+=("${a}") ;;
+        esac
+    done
     set -- "${args[@]}"
     ensure_state_dirs
     case "${verb}" in
@@ -978,6 +1147,7 @@ main() {
         backup-now) cmd_backup_now ;;
         export-env) cmd_export_env ;;
         destroy) cmd_destroy "$@" ;;
+        spaces-destroy) cmd_spaces_destroy "$@" ;;
         *) usage >&2; fault "Unknown verb: ${verb}" ;;
     esac
 }
