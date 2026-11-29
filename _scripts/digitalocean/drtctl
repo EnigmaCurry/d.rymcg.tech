@@ -613,7 +613,7 @@ make -C ${project} install instance=${inst}
 make -C ${project} wait TIMEOUT=${TIMEOUT} instance=${inst}
 if [ \"\$(df --output=pcent / | tail -n 1 | tr -dc 0-9)\" -ge 80 ]; then docker builder prune -af | tail -n 1; fi"
     list_add APPS "${project}:${inst}"; save_inventory
-    if ! is_dry; then echo "Installed ${project} (${inst}). Probe: $(probe_url "https://${host}")"; fi
+    if ! is_dry; then echo "Installed ${project} (${inst}). Probe: HTTP $(probe_url "https://${host}")"; fi
 }
 
 cmd_app_add() {
@@ -663,7 +663,49 @@ ${snippet}"
 
 ## -------------------------------------------------------------- operate
 probe_url() {
-    curl -s -o /dev/null --max-time 15 -w '%{http_code}' --resolve "$(sed -E 's#https?://([^/:]+).*#\1#' <<< "$1"):443:${DROPLET_IP}" "$1" 2>/dev/null || echo 000
+    ## probe_url URL - print the HTTP status, then a trust note when the
+    ## certificate is not one curl will accept.
+    ## Capture the code once. curl -w prints 000 when the handshake fails
+    ## (staging issuer, exit 60) and `|| echo 000` used to append a second
+    ## 000, so health showed HTTP 000000. -k gets the real status; a second
+    ## curl without -k only decides the trust note.
+    local url="$1" host code trust=""
+    if is_dry; then echo "000"; return 0; fi
+    host=$(sed -E 's#https?://([^/:]+).*#\1#' <<< "${url}")
+    code=$(curl -sk -o /dev/null --max-time 15 -w '%{http_code}' \
+              --resolve "${host}:443:${DROPLET_IP}" "${url}" 2>/dev/null || true)
+    code=${code:-000}
+    [[ "${code}" =~ ^[0-9]{3}$ ]] || code=000
+    if [[ "${code}" != 000 ]] && ! curl -s -o /dev/null --max-time 15 \
+            --resolve "${host}:443:${DROPLET_IP}" "${url}" >/dev/null 2>&1; then
+        if [[ "${ACME_CA:-}" == *staging* ]]; then
+            trust="staging/untrusted issuer"
+        else
+            trust="untrusted issuer"
+        fi
+    fi
+    if [[ -n "${trust}" ]]; then echo "${code} ${trust}"; else echo "${code}"; fi
+}
+
+show_backup_policy() {
+    ## Print the droplet's backup policy (enabled even before the first image exists).
+    local id="$1"
+    if is_dry; then
+        ro doctl compute droplet backup-policies get "${id}" \
+            --format BackupEnabled,BackupPolicyPlan,BackupPolicyWeekday,BackupPolicyHour,BackupPolicyRetentionPeriodDays,NextBackupWindowStart,NextBackupWindowEnd \
+            --no-header
+        return 0
+    fi
+    local line enabled plan weekday hour retention next_start next_end
+    line=$(doctl compute droplet backup-policies get "${id}" \
+        --template '{{.BackupEnabled}}|{{.BackupPolicy.Plan}}|{{.BackupPolicy.Weekday}}|{{.BackupPolicy.Hour}}|{{.BackupPolicy.RetentionPeriodDays}}|{{.NextBackupWindow.Start}}|{{.NextBackupWindow.End}}' \
+        2>/dev/null || true)
+    if [[ -z "${line}" ]]; then
+        echo "   policy: (backup-policies get returned nothing)"
+        return 0
+    fi
+    IFS='|' read -r enabled plan weekday hour retention next_start next_end <<< "${line}"
+    echo "   policy: enabled=${enabled:-?} plan=${plan:-?} weekday=${weekday:-n/a} hour=${hour:-?} UTC retention_days=${retention:-?} next_window=${next_start:-none}${next_end:+ -> ${next_end}}"
 }
 
 cmd_status() {
@@ -673,8 +715,24 @@ cmd_status() {
     echo "   apps: ${APPS:-none}"
     if [[ -n "${DROPLET_ID:-}" ]]; then
         ro doctl compute droplet get "${DROPLET_ID}" --format Name,Status,Region,SizeSlug,PublicIPv4,Tags --no-header || warn "droplet lookup failed"
-        echo "-- backups:"; ro doctl compute droplet backups "${DROPLET_ID}" --format Name,Created --no-header 2>/dev/null | tail -n 3 || true
-        ro doctl compute droplet-action list "${DROPLET_ID}" --format Type,Status,CompletedAt --no-header 2>/dev/null | grep -i -m3 backup || true
+        echo "-- backups:"
+        show_backup_policy "${DROPLET_ID}"
+        if is_dry; then
+            ro doctl compute droplet backups "${DROPLET_ID}" --format Name,Created --no-header
+            ro doctl compute droplet-action list "${DROPLET_ID}" --format Type,Status,CompletedAt --no-header
+        else
+            local images actions line
+            images=$(doctl compute droplet backups "${DROPLET_ID}" --format Name,Created --no-header 2>/dev/null | tail -n 3 || true)
+            actions=$(doctl compute droplet-action list "${DROPLET_ID}" --format Type,Status,CompletedAt --no-header 2>/dev/null | grep -i -m3 backup || true)
+            if [[ -n "${images}${actions}" ]]; then
+                echo "   completed:"
+                while IFS= read -r line; do
+                    [[ -n "${line}" ]] && echo "   ${line}"
+                done <<< "${images}${images:+$'\n'}${actions}"
+            else
+                echo "   completed: none yet"
+            fi
+        fi
     fi
     [[ -n "${FIREWALL_ID:-}" ]] && { echo "-- firewall:"; ro doctl compute firewall get "${FIREWALL_ID}" --format Name,Status --no-header || true; }
     ${offline} && return 0

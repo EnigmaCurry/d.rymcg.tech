@@ -113,8 +113,8 @@ Operate:
 
 | Verb | What it does |
 |---|---|
-| `status [--offline]` | Droplet, backups, firewall, and (unless `--offline`) repo commit, projects, memory, disk, restarting containers, OOM kills. |
-| `health` | `status` plus the HTTPS code and certificate for every installed app. |
+| `status [--offline]` | Droplet, backup policy and completed backups, firewall, and (unless `--offline`) repo commit, projects, memory, disk, restarting containers, OOM kills. |
+| `health` | `status` plus the HTTPS code and certificate for every installed app. A staging or otherwise untrusted issuer is reported next to the code (`200 staging/untrusted issuer`), not as a failed probe. |
 | `ssh [command...]` | Shell, or one command, as the admin user. |
 | `run -- command...` | Run in the repo directory with this server's Docker context. |
 | `backup-now --yes` | On-demand droplet snapshot (billed per GiB-month). |
