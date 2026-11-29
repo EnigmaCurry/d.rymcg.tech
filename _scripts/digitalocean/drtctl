@@ -472,7 +472,15 @@ cmd_up_core() {
     local root; root=$(root_domain)
 
     ## acme-dns (self-hosted DNS-01 responder), from e2e phase_acme_dns:
-    remote_sh "test -f acme-dns/.env_${NAME}_default || make -C acme-dns config-dist instance=default"
+    remote_sh "created=
+test -f acme-dns/.env_${NAME}_default || { make -C acme-dns config-dist instance=default; created=1; }
+prefix=\$(grep -oP '^# PREFIX=\\K.*' acme-dns/.env-dist || true)
+if [ -n \"\${prefix}\" ] && grep -q \"^\${prefix}_INSTANCE=\" acme-dns/.env-dist; then
+  _cur=\$(_scripts/dotenv -f acme-dns/.env_${NAME}_default get \${prefix}_INSTANCE || true)
+  if [ -n \"\${created}\" ] || [ -z \"\${_cur}\" ]; then
+    _scripts/reconfigure acme-dns/.env_${NAME}_default \${prefix}_INSTANCE=default >/dev/null && echo \"## set \${prefix}_INSTANCE\"
+  fi
+fi"
     remote_sh "$(versions_snippet acme-dns apply)"
     remote_sh "_scripts/batch-reconfigure acme-dns/.env_${NAME}_default \
 ACME_DNS_SUBDOMAIN=acme-dns.${root} \
@@ -497,7 +505,15 @@ ACME_DNS_HOSTMASTER=hostmaster@${DOMAIN}"
     mark_phase_done acme-dns
 
     ## Traefik with acme.sh + acme-dns wildcard, from e2e phase_traefik:
-    remote_sh "test -f traefik/.env_${NAME}_default || make -C traefik config-dist instance=default"
+    remote_sh "created=
+test -f traefik/.env_${NAME}_default || { make -C traefik config-dist instance=default; created=1; }
+prefix=\$(grep -oP '^# PREFIX=\\K.*' traefik/.env-dist || true)
+if [ -n \"\${prefix}\" ] && grep -q \"^\${prefix}_INSTANCE=\" traefik/.env-dist; then
+  _cur=\$(_scripts/dotenv -f traefik/.env_${NAME}_default get \${prefix}_INSTANCE || true)
+  if [ -n \"\${created}\" ] || [ -z \"\${_cur}\" ]; then
+    _scripts/reconfigure traefik/.env_${NAME}_default \${prefix}_INSTANCE=default >/dev/null && echo \"## set \${prefix}_INSTANCE\"
+  fi
+fi"
     remote_sh "$(versions_snippet traefik apply)"
     remote_make traefik traefik-user
     local cert_domains="[[\"${root}\",[\"*.${root}\"]]]"
@@ -588,7 +604,7 @@ app_add() {
 prefix=\$(grep -oP '^# PREFIX=\\K.*' ${project}/.env-dist || true)
 test -n \"\${prefix}\" || { echo \"ERROR: no # PREFIX= META in ${project}/.env-dist\" >&2; exit 1; }
 if [ -f ${env_file} ]; then
-  echo '## ${env_file} exists: keeping it (only the given KEY=VAL are applied)'
+  echo '## ${env_file} exists: keeping it (KEY=VAL applied; a blank <PREFIX>_INSTANCE is filled)'
   new=
 else
   new=1
@@ -606,6 +622,17 @@ else
   range=${APP_SOURCERANGE}
   if grep -q \"^\${prefix}_ACME_CA=\" ${project}/.env-dist; then range=0.0.0.0/0; fi
   for v in \$(grep -oP \"^\${prefix}_\\w*SOURCERANGE(?==)\" ${project}/.env-dist || true); do _scripts/reconfigure ${env_file} \${v}=\${range}; done
+fi
+## make config's hook sets <PREFIX>_INSTANCE to the instance name.
+## config-dist copies the blank .env-dist value and skips that hook.
+## A new file is always set; an existing file is filled only when blank,
+## so a re-run repairs this without clobbering a value the operator chose.
+## Other *_INSTANCE keys (for example a wireguard instance) are left alone.
+if grep -q \"^\${prefix}_INSTANCE=\" ${project}/.env-dist; then
+  _cur=\$(_scripts/dotenv -f ${env_file} get \${prefix}_INSTANCE || true)
+  if [ -n \"\${new}\" ] || [ -z \"\${_cur}\" ]; then
+    _scripts/reconfigure ${env_file} \${prefix}_INSTANCE=${inst} >/dev/null && echo \"## set \${prefix}_INSTANCE\"
+  fi
 fi
 $(kv_reconfigure_lines "${env_file}")
 make -C ${project} override instance=${inst}

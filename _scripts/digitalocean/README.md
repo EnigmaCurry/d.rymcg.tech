@@ -105,7 +105,7 @@ Build, in order:
 | `up-infra --yes` | DO SSH keys, tag `drtctl:<name>`, firewall, droplet with weekly backups, DNS, then wait for SSH, cloud-init, and Docker. Idempotent. |
 | `bootstrap` | Upload `_e2e/lib/remote_bootstrap.sh`, run it as the admin user, then write the root `.env_<name>` with `config-dist` and `reconfigure` (never the interactive `make config`). |
 | `up-core --yes` | acme-dns, Traefik with an acme.sh wildcard via acme-dns, the `_acme-challenge` CNAME, a live certificate, and whoami. |
-| `app-add <project> [instance] [KEY=VAL ...]` | Install a project. Copies `.env-dist` only when no config exists, generates the passwords the wizard would have made, and sets the hostname and ipallowlist. |
+| `app-add <project> [instance] [KEY=VAL ...]` | Install a project. Copies `.env-dist` only when no config exists, generates the passwords the wizard would have made, and sets the hostname, `<PREFIX>_INSTANCE`, and ipallowlist. |
 | `app-set <project> [instance] KEY=VAL ... [--no-install] [--yes]` | Change settings. `--yes` is required for auth, TLS, routing, and source-range keys. |
 | `upgrade [--apply --yes]` | Show upstream changes. `--apply` checks out the configured ref, syncs image and version variables from `.env-dist`, and reinstalls apps whose versions changed. |
 
