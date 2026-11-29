@@ -30,7 +30,7 @@ do not start with `_`. `make` does not build or install `drtctl`.
 | `_scripts/digitalocean/drtctl` | The CLI. `drtctl --help` lists the verbs. |
 | `_scripts/digitalocean/lib/common.sh` | Inventory, dry-run, doctl, and SSH helpers. |
 | `_scripts/digitalocean/lib/cloud-init.yaml` | Droplet cloud-init: Docker, the admin user, both SSH keys, key-only sshd. |
-| `_scripts/digitalocean/SKILL.md` | Short instructions for an assistant driving this tool. |
+| `_scripts/digitalocean/SKILL.md` | Short instructions for an assistant driving this tool. Also linked from the repo root as `DIGITALOCEAN_AGENT.md`. |
 | `_e2e/lib/remote_bootstrap.sh` | Sworkstation bootstrap. Shared with the e2e suite. |
 
 ## State (not in this repo)

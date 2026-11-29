@@ -138,7 +138,7 @@ Follow these topical guides to get started:
  * [RCLONE.md](RCLONE.md) - create Docker volumes on top of remote/cloud storage (S3, SFTP, Dropbox, etc.)
  * [ARCHIVE.md](ARCHIVE.md) - how to archive and restore all Docker images offline.
  * [_e2e/README.md](_e2e/README.md) - automated end-to-end test / installer that provisions a DigitalOcean droplet and installs the full stack (or just a workstation).
- * [_scripts/digitalocean/README.md](_scripts/digitalocean/README.md) - non-interactive helper for a DigitalOcean droplet that keeps the repo and `.env` files on the server (the same sworkstation model as `_e2e`).
+ * [_scripts/digitalocean/README.md](_scripts/digitalocean/README.md) - non-interactive helper for a DigitalOcean droplet that keeps the repo and `.env` files on the server (the same sworkstation model as `_e2e`). Assistant instructions: [DIGITALOCEAN_AGENT.md](DIGITALOCEAN_AGENT.md) (a symlink to `_scripts/digitalocean/SKILL.md`).
  * [LICENSE.txt](LICENSE.txt) - the license for this project.
  * [Portable Docker: Build and Deploy Anywhere with WireGuard Tunneling](https://book.rymcg.tech/portable-docker/index.html) - a book about running a public Docker server at home, or while roaming, behind restrictive NAT routers, with the help from a public wireguard sentry server running in the cloud.
 
