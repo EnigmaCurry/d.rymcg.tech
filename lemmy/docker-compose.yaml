@@ -7,7 +7,6 @@ x-logging: &default-logging
 
 volumes:
   lemmy-config:
-  lemmy-nginx-config:
   lemmy-ui-themes:
   lemmy-pictrs:
   lemmy-pictrs-config:
@@ -19,8 +18,6 @@ services:
       - TZ=${DEFAULT_TIMEZONE:-Etc/UTC}
     build:
       context: nginx
-    volumes:
-      - lemmy-nginx-config:/etc/nginx
     restart: unless-stopped
     logging: *default-logging
     depends_on:
@@ -82,6 +79,11 @@ services:
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
+    # Node does not always exit within Docker's 10 second default, and a
+    # container that gets SIGKILLed can be left with its runtime state broken
+    # (docker exec, and therefore the healthcheck, then fails until it is
+    # recreated). Give it time to shut down cleanly.
+    stop_grace_period: 30s
     logging: *default-logging
     user: ${LEMMY_UID}:${LEMMY_GID}
     labels:
