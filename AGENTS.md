@@ -205,4 +205,4 @@ check TLS.
 - [TOUR.md](TOUR.md): guided first install
 - [traefik/README.md](traefik/README.md), [acme-dns/README.md](acme-dns/README.md),
   [forgejo/README.md](forgejo/README.md), [oauth2-proxy/README.md](oauth2-proxy/README.md)
-- [_scripts/digitalocean/README.md](_scripts/digitalocean/README.md): non-interactive DigitalOcean sworkstation helper (`drtctl`). Assistant instructions: [DIGITALOCEAN_AGENT.md](DIGITALOCEAN_AGENT.md), a symlink to [_scripts/digitalocean/SKILL.md](_scripts/digitalocean/SKILL.md).
+- [_scripts/digitalocean/README.md](_scripts/digitalocean/README.md): non-interactive DigitalOcean sworkstation helper (`drtctl`). Assistant instructions: [DIGITALOCEAN_AGENT.md](DIGITALOCEAN_AGENT.md).

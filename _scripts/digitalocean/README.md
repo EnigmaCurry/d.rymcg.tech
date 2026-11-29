@@ -30,7 +30,7 @@ do not start with `_`. `make` does not build or install `drtctl`.
 | `_scripts/digitalocean/drtctl` | The CLI. `drtctl --help` lists the verbs. |
 | `_scripts/digitalocean/lib/common.sh` | Inventory, dry-run, doctl, and SSH helpers. |
 | `_scripts/digitalocean/lib/cloud-init.yaml` | Droplet cloud-init: Docker, the admin user, both SSH keys, key-only sshd. |
-| `_scripts/digitalocean/SKILL.md` | Short instructions for an assistant driving this tool. Also linked from the repo root as `DIGITALOCEAN_AGENT.md`. |
+| `DIGITALOCEAN_AGENT.md` | Short instructions for an assistant driving this tool. `SKILL.md` in this directory is a symlink to that file. |
 | `_e2e/lib/remote_bootstrap.sh` | Sworkstation bootstrap. Shared with the e2e suite. |
 
 ## State (not in this repo)
@@ -236,5 +236,5 @@ and the Spaces secret is not printed (the dry-run line says
 
 ## Assistant use
 
-[`SKILL.md`](SKILL.md) is the short brief: when to use `drtctl`, which
+[`DIGITALOCEAN_AGENT.md`](../../DIGITALOCEAN_AGENT.md) is the short brief: when to use `drtctl`, which
 questions to ask, the confirmation rules, and which verb to run.
