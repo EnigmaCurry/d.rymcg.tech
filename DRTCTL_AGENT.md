@@ -6,6 +6,24 @@ The tool is `_scripts/drtctl/drtctl` in a checkout of this repository (`drtctl -
 
 DigitalOcean is the implemented provider. Pass `--provider digitalocean` (the default when the flag or the inventory `PROVIDER` is omitted). Do not invent a Proxmox or bring-your-own-SSH provider; those are later files under `providers/`.
 
+## Starting from scratch
+
+Do not assume a DigitalOcean account, a domain, or an SSH key. Ask which of those three they already have, and only walk through what is missing.
+
+- **No DigitalOcean account.** Point them at [sign up](https://cloud.digitalocean.com/registrations/new). Say the cost first: about $6–$24/mo for the droplet, plus 20% when weekly backups are on (the default). Then they create an API token: control panel → API → Tokens → Generate New Token, with read and write. If this platform has a secret input, they put the token there. They do not paste it into the chat. `doctl` reads it as `DIGITALOCEAN_ACCESS_TOKEN`.
+- **No domain, or the domain is at another registrar.** They register a domain, or they set the existing domain's nameservers to `ns1.digitalocean.com`, `ns2.digitalocean.com`, and `ns3.digitalocean.com`, and add the zone under Networking → Domains.
+- **No SSH key.** They create one and share only the `.pub` file. Never the private key.
+
+  Linux and macOS (OpenSSH):
+
+  ```bash
+  ssh-keygen -t ed25519
+  ```
+
+  The public key is `~/.ssh/id_ed25519.pub`. On Windows, the same command in PowerShell or Windows Terminal (install OpenSSH Client if `ssh-keygen` is missing); the public key is `C:\Users\<user>\.ssh\id_ed25519.pub`. The file without `.pub` stays on their machine.
+
+When all three are ready, continue with the interview below, then `init`, `confirm-user-key`, `up-infra`, `bootstrap`, and `up-core`.
+
 ## Model
 
 The host is a self-contained sworkstation (the `_e2e` model). SSH in and run `make` / `d.rymcg.tech` there. Do not copy `.env` files off the host, and do not print their values, generated passwords, or tokens.
