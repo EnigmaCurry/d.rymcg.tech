@@ -213,6 +213,7 @@ torrent search engine
 * [FreshRSS](freshrss#readme) - an RSS reader / proxy
 * [Glances](glances#readme) - a cross-platform system monitoring tool
 * [Gradio](gradio#readme) - a configurable web interface for machine learning 
+* [Grimoire](grimoire#readme) - a local-first bookmark manager with search and optional AI
 * [Grocy](grocy#readme) - a grocery & household management/chore solution
 * [Homelable](homelable#readme) - a network scanner and homelab topology mapper
 * [Homepage](homepage#readme) - a dashboard for all your apps
