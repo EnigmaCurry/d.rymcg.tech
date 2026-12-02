@@ -565,7 +565,7 @@ Environment variables:
 The public DNS for every route must point at this Traefik instance, and
 the public TCP port must be 443.
 
-### One backend per public IP
+### Separate subdomain per backend
 
 Browsers coalesce HTTP/2 (and HTTP/3) connections: when a new hostname
 resolves to the same IP and the certificate of the existing connection
@@ -576,9 +576,24 @@ wrong application) instead of the intended one. Reloading the page
 usually opens a fresh connection, which makes the problem look
 intermittent.
 
-If several backends share one wildcard certificate, give each backend
-its own public IP and entrypoint, so requesting a new hostname always
-means a new connection:
+Give each backend its own wildcard subdomain (for example
+`*.host1.example.com`) or explicit hostnames, so no certificate on one
+backend is valid for a hostname on another. A browser reuses a
+connection only for names the certificate covers, which keeps each
+request on the backend that owns the name.
+
+Sharing the same wildcard names (the same subject alternative names)
+across servers is supported, but discouraged, even when each server
+issues its own separate wildcard certificate. A wildcard for the
+parent domain covers every subdomain of that domain. If an attacker
+compromises an experimental or lower-trust VPS holding one of those
+certificates, they have a valid certificate for every name on the
+domain and can impersonate sensitive services such as your mail
+server. The blast radius is the whole domain.
+
+If you specifically need that flat namespace anyway, give each backend
+its own public IP and entrypoint. Different addresses mean a new
+hostname always opens a new connection:
 
 ```bash
 # First public IP: bind the built-in websecure entrypoint to it.
@@ -595,17 +610,16 @@ routes are attached to both entrypoints, hostnames that still resolve
 to the other IP (for example during DNS propagation) are still routed
 correctly by SNI.
 
+Binding `TRAEFIK_WEBSECURE_ENTRYPOINT_HOST` to one public IPv4 stops
+`websecure` from listening on localhost, VPN interfaces, or IPv6. A
+raw-TCP custom entrypoint only carries passthrough routes.
+
 On DigitalOcean, a reserved IP is delivered to a private "anchor IP"
 instead of being configured on the interface. Bind that entrypoint to
 the anchor address (from the metadata service at
 `http://169.254.169.254/metadata/v1/interfaces/public/0/anchor_ipv4/address`),
 not to the public reserved address. A droplet can only have one
 reserved IPv4, in addition to its primary address.
-
-Alternatively, avoid sharing a certificate between backends at all:
-give each backend its own wildcard subdomain (for example
-`*.host1.example.com`) or explicit hostnames, so no certificate on one
-backend is valid for a hostname on another.
 
 ## Wireguard VPN
 
