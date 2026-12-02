@@ -1,5 +1,12 @@
 # xBrowserSync
 
+> [!NOTE]
+> This app is archived. Upstream has had no commits to its default branch
+> since 2021 and no release since v1.1.13 (April 2021), so it looks dead.
+> [Grimoire](../../grimoire#readme) fills the same role for this deployment:
+> it is not a browser sync service, but it gives you the same bookmarks from
+> any browser or machine.
+
 [xBrowserSync](http://www.xbrowsersync.org) is a free tool for syncing
 browser data between different browsers and devices, built for privacy
 and anonymity.
@@ -17,7 +24,7 @@ xbs/docker-compose.yml.
 
 ### Authentication and Authorization
 
-See [AUTH.md](../AUTH.md) for information on adding external authentication on
+See [AUTH.md](../../AUTH.md) for information on adding external authentication on
 top of your app.
 
 *Note:* If your XBrowserSync instance is protected by authentication, the
