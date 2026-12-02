@@ -15,8 +15,9 @@ compatible with the old v0.5 image (`goniszewski/grimoire:legacy-v0.5`).
 make config
 ```
 
-This asks for the domain name and lets you choose an authentication
-method (HTTP basic auth, OAuth2, or mTLS).
+This asks for the domain name and requires a sentry authentication
+method (HTTP basic auth, OAuth2, or mTLS). The wizard does not offer
+"no auth".
 
 It also sets `GRIMOIRE_CORS_ORIGINS` to the browser-facing URL. Grimoire
 rejects write requests (`POST`/`PUT`/`PATCH`/`DELETE`) whose `Origin`
@@ -35,9 +36,12 @@ authentication on top of your app.
 a loopback, single-user service, and upstream does not support exposing
 it directly to the internet. The Traefik auth middleware is the only
 access control, and it only decides who gets *in*: everybody who is
-admitted has full access to the entire library. Prefer OAuth2 (with an
-authorized group) or mTLS, and avoid leaving it with no authentication on
-a public host.
+admitted has full access to the entire library. `make config` requires
+HTTP basic auth, OAuth2 (optionally limited to an authorized group), or
+mTLS. `make install` refuses to deploy while all three are still unset.
+The only way to leave the URL open is to set `GRIMOIRE_ALLOW_NO_AUTH=true`
+on purpose, in the env file or as a make variable
+(`make install GRIMOIRE_ALLOW_NO_AUTH=true`).
 
 Anything that talks to the daemon (the web UI, the bookmarklet, the REST
 API, MCP) is reached through the same authenticated URL, because the

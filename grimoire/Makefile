@@ -10,14 +10,17 @@ config-hook:
 #### reconfigure_htpasswd will configure the HTTP Basic Authentication setting the var name and with a provided default value.
 	@${BIN}/reconfigure_ask ${ENV_FILE} GRIMOIRE_TRAEFIK_HOST "Enter the grimoire domain name" grimoire${INSTANCE_URL_SUFFIX}.${ROOT_DOMAIN}
 	@${BIN}/reconfigure ${ENV_FILE} GRIMOIRE_INSTANCE=$${instance:-default}
-	@${BIN}/reconfigure_auth ${ENV_FILE} GRIMOIRE
+	#### --require omits "No". Grimoire has no built-in login, so sentry auth
+	#### (HTTP Basic Auth, OAuth2, or mTLS) is the only access control.
+	@${BIN}/reconfigure_auth ${ENV_FILE} GRIMOIRE "Grimoire has no built-in login: anyone who can reach the URL has full read/write access to every bookmark. Choose a sentry auth method (HTTP Basic Auth, OAuth2, or mTLS)" --require
 	#### GRIMOIRE_CORS_ORIGINS = traefik host + PUBLIC_HTTPS_PORT (omit the
 	#### port when it is 443). Grimoire rejects writes whose Origin is not
 	#### listed here, so this has to match the browser-facing URL exactly:
 	@PUBLIC_HTTPS_PORT="$$(${BIN}/dotenv -f ${ROOT_DIR}/${ROOT_ENV} get PUBLIC_HTTPS_PORT)"; if [[ -n "$${PUBLIC_HTTPS_PORT}" && "$${PUBLIC_HTTPS_PORT}" != "443" ]]; then ${BIN}/reconfigure ${ENV_FILE} "GRIMOIRE_CORS_ORIGINS=https://$$(${BIN}/dotenv -f ${ENV_FILE} get GRIMOIRE_TRAEFIK_HOST):$${PUBLIC_HTTPS_PORT}"; else ${BIN}/reconfigure ${ENV_FILE} "GRIMOIRE_CORS_ORIGINS=https://$$(${BIN}/dotenv -f ${ENV_FILE} get GRIMOIRE_TRAEFIK_HOST)"; fi
 	@echo ""
-	@echo "Grimoire has NO built-in login. Choose an authentication method above"
-	@echo "unless you are the only person who can reach the URL."
+	@echo "Grimoire has no built-in login. The sentry auth method above is the"
+	@echo "only access control, and everyone it admits can read and change the"
+	@echo "whole library."
 	@echo ""
 
 .PHONY: override-hook
@@ -53,4 +56,22 @@ install-hook:
 
 .PHONY: install-hook-pre
 install-hook-pre:
-	@echo
+	#### Grimoire has no built-in login. Refuse to deploy while HTTP basic
+	#### auth, OAuth2, and mTLS are all unset, unless GRIMOIRE_ALLOW_NO_AUTH
+	#### is true in the env file or passed as a make/environment variable.
+	@ALLOW_NO_AUTH="$(GRIMOIRE_ALLOW_NO_AUTH)"; \
+	if [[ -z "$${ALLOW_NO_AUTH}" ]]; then \
+		ALLOW_NO_AUTH=$$(${BIN}/dotenv -f ${ENV_FILE} get GRIMOIRE_ALLOW_NO_AUTH 2>/dev/null || true); \
+	fi; \
+	if [[ "$${ALLOW_NO_AUTH}" == "true" ]]; then \
+		exit 0; \
+	fi; \
+	HTTP_AUTH=$$(${BIN}/dotenv -f ${ENV_FILE} get GRIMOIRE_HTTP_AUTH 2>/dev/null || true); \
+	OAUTH2=$$(${BIN}/dotenv -f ${ENV_FILE} get GRIMOIRE_OAUTH2 2>/dev/null || true); \
+	MTLS_AUTH=$$(${BIN}/dotenv -f ${ENV_FILE} get GRIMOIRE_MTLS_AUTH 2>/dev/null || true); \
+	if [[ -z "$${HTTP_AUTH}" && "$${OAUTH2}" != "true" && "$${MTLS_AUTH}" != "true" ]]; then \
+		echo "Error: Grimoire has no built-in login. Choose sentry auth before installing:" >&2; \
+		echo "  GRIMOIRE_HTTP_AUTH (HTTP Basic Auth), GRIMOIRE_OAUTH2=true, or GRIMOIRE_MTLS_AUTH=true." >&2; \
+		echo "Run 'make config' to choose one. To deploy it open on purpose, set GRIMOIRE_ALLOW_NO_AUTH=true." >&2; \
+		exit 1; \
+	fi
