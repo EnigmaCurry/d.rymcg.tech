@@ -258,7 +258,6 @@ torrent search engine
 * [S3-proxy](s3-proxy#readme) - an HTTP directory index for S3 backend
 * [SearXNG](searxng#readme) - a privacy-respecting, hackable metasearch engine
 * [SFTP](sftp#readme) - a secure file server
-* [Shaarli](shaarli#readme) - a bookmark manager
 * [Smokeping](smokeping#readme) - a network latency measurement tool
 * [Soju](soju#readme) - an IRC bouncer
 * [Speedtest Tracker](speedtest-tracker#readme) - a network performance monitor
