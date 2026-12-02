@@ -543,6 +543,84 @@ only two options, defined in [traefik's certificatesResolvers
 list](https://github.com/EnigmaCurry/d.rymcg.tech/blob/de000cb8b5fe1686925c3f167221ed74372860ba/traefik/config/traefik.yml#L71-L103).
 Use `production` or `staging`.
 
+## Layer 7 TLS proxy (TLS passthrough)
+
+Traefik can forward raw TLS connections to another server based on the
+requested hostname (SNI), without terminating TLS. The backend keeps
+its own certificate and sees the real client IP when PROXY protocol is
+enabled.
+
+Environment variables:
+
+ * `TRAEFIK_LAYER_7_TLS_PROXY_ENABLED=false` - enable the passthrough routes.
+ * `TRAEFIK_LAYER_7_TLS_PROXY_ROUTES=` - comma separated
+   `domain:ip_address:port:proxy_protocol` tuples, for example
+   `app.example.com:10.13.16.2:443:2`. `proxy_protocol` is `0` (off),
+   `1`, or `2`; use `2` when the backend should see the real client IP
+   (the backend entrypoint must trust PROXY protocol headers, e.g. via
+   `TRAEFIK_WEBSECURE_ENTRYPOINT_PROXY_PROTOCOL_TRUSTED_IPS`).
+ * `TRAEFIK_LAYER_7_TLS_PROXY_ENTRYPOINTS=websecure` - the entrypoints
+   the passthrough routers attach to.
+
+The public DNS for every route must point at this Traefik instance, and
+the public TCP port must be 443.
+
+### Separate subdomain per backend
+
+Browsers coalesce HTTP/2 (and HTTP/3) connections: when a new hostname
+resolves to the same IP and the certificate of the existing connection
+covers it, the request is sent over that existing connection. With TLS
+passthrough the connection is already spliced to one backend, so a
+coalesced request arrives at the wrong backend and gets its 404 (or the
+wrong application) instead of the intended one. Reloading the page
+usually opens a fresh connection, which makes the problem look
+intermittent.
+
+Give each backend its own wildcard subdomain (for example
+`*.host1.example.com`) or explicit hostnames, so no certificate on one
+backend is valid for a hostname on another. A browser reuses a
+connection only for names the certificate covers, which keeps each
+request on the backend that owns the name.
+
+Sharing the same wildcard names (the same subject alternative names)
+across servers is supported, but discouraged, even when each server
+issues its own separate wildcard certificate. A wildcard for the
+parent domain covers every subdomain of that domain. If an attacker
+compromises an experimental or lower-trust VPS holding one of those
+certificates, they have a valid certificate for every name on the
+domain and can impersonate sensitive services such as your mail
+server. The blast radius is the whole domain.
+
+If you specifically need that flat namespace anyway, give each backend
+its own public IP and entrypoint. Different addresses mean a new
+hostname always opens a new connection:
+
+```bash
+# First public IP: bind the built-in websecure entrypoint to it.
+# (Both entrypoints cannot bind 0.0.0.0:443 at the same time.)
+TRAEFIK_WEBSECURE_ENTRYPOINT_HOST=203.0.113.5
+# Second public IP: a raw TCP entrypoint (TLS is not terminated here).
+TRAEFIK_CUSTOM_ENTRYPOINTS=websecure_alt:203.0.113.10:443:tcp::false
+# Attach every passthrough route to both entrypoints.
+TRAEFIK_LAYER_7_TLS_PROXY_ENTRYPOINTS=websecure,websecure_alt
+```
+
+Point each backend's DNS records at that backend's IP. Because the
+routes are attached to both entrypoints, hostnames that still resolve
+to the other IP (for example during DNS propagation) are still routed
+correctly by SNI.
+
+Binding `TRAEFIK_WEBSECURE_ENTRYPOINT_HOST` to one public IPv4 stops
+`websecure` from listening on localhost, VPN interfaces, or IPv6. A
+raw-TCP custom entrypoint only carries passthrough routes.
+
+On DigitalOcean, a reserved IP is delivered to a private "anchor IP"
+instead of being configured on the interface. Bind that entrypoint to
+the anchor address (from the metadata service at
+`http://169.254.169.254/metadata/v1/interfaces/public/0/anchor_ipv4/address`),
+not to the public reserved address. A droplet can only have one
+reserved IPv4, in addition to its primary address.
+
 ## Wireguard VPN
 
 > [!NOTE]
@@ -704,6 +782,7 @@ Traefik [.env](.env-dist) file :
 | `TRAEFIK_ACME_SH_TRUST_SYSTEM_STORE`       | (bool) Whether or not to trust the system TLS store                              | `true`, `false`                                          |
 | `TRAEFIK_CONFIG_VERBOSE`                   | (bool) Print config to logs                                                      | `false`,`true`                                           |
 | `TRAEFIK_CONFIG_YTT_VERSION`               | YTT tool version                                                                 | `v0.43.0`                                                |
+| `TRAEFIK_CUSTOM_ENTRYPOINTS`               | Extra entrypoints: `name:host:port:protocol:trusted_proxies:use_https`           | `alt:203.0.113.10:443:tcp::false`                        |
 | `TRAEFIK_DASHBOARD_ENTRYPOINT_ENABLED`     | (bool) Enable the dashboard entrypoint                                           | `true`, `false`                                          |
 | `TRAEFIK_DASHBOARD_ENTRYPOINT_HOST`        | The IP address to bind to                                                        | `127.0.0.1` (host networking) `0.0.0.0` (VPN)            |
 | `TRAEFIK_DASHBOARD_ENTRYPOINT_PORT`        | The TCP port for the daashboard                                                  | `8080`                                                   |
@@ -716,6 +795,9 @@ Traefik [.env](.env-dist) file :
 | `TRAEFIK_GEOIPUPDATE_EDITION_IDS`          | The list of GeoIP databases to download                                          | `GeoLite2-ASN GeoLite2-City GeoLite2-Country`            |
 | `TRAEFIK_GEOIPUPDATE_LICENSE_KEY`          | MaxMind license key for GeoIP database download                                  |                                                          |
 | `TRAEFIK_IMAGE`                            | The Traefik docker image                                                         | `traefik:v2.9`                                           |
+| `TRAEFIK_LAYER_7_TLS_PROXY_ENABLED`        | (bool) Enable the Layer 7 TLS passthrough proxy                                  | `true`,`false`                                           |
+| `TRAEFIK_LAYER_7_TLS_PROXY_ROUTES`         | Comma separated `domain:ip:port:proxy_protocol` passthrough routes               | `app.example.com:10.13.16.2:443:2`                       |
+| `TRAEFIK_LAYER_7_TLS_PROXY_ENTRYPOINTS`    | Entrypoints the passthrough routers attach to                                    | `websecure`, `websecure,websecure_alt`                   |
 | `TRAEFIK_LOG_LEVEL`                        | Traefik log level                                                                | `warn`,`error`,`info`, `debug`                           |
 | `TRAEFIK_MPD_ENTRYPOINT_ENABLED`           | (bool) Enable mpd (unencrypted) entrypoint                                       |                                                          |
 | `TRAEFIK_MPD_ENTRYPOINT_HOST`              | Host ip address to bind mpd entrypoint                                           | `0.0.0.0`                                                |
