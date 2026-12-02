@@ -4,11 +4,11 @@ This directory contains *optional* bash scripts to help the Makefiles configure
 things. You shouldn't run any of these scripts directly, they are meant only to
 be called from the Makefiles.
 
-`_scripts/digitalocean/drtctl` is the exception: run it yourself
-(`_scripts/digitalocean/drtctl --help`). That folder has no Makefile.
+`_scripts/drtctl/drtctl` is the exception: run it yourself
+(`_scripts/drtctl/drtctl --help`). That folder has no Makefile.
 Project Makefiles include named fragments here (`Makefile.projects` and
 the rest), not the directory, so `make` does not pick `drtctl` up. See
-[digitalocean/README.md](digitalocean/README.md).
+[drtctl/README.md](drtctl/README.md).
 
 ## What's optional exactly?
 

@@ -1,7 +1,8 @@
 # drtctl
 
-Non-interactive helper for a [d.rymcg.tech](../../README.md) server on a
-DigitalOcean droplet.
+Non-interactive helper for a [d.rymcg.tech](../../README.md) server.
+DigitalOcean is the first provider. The core verbs (SSH, bootstrap,
+apps, health, S3 export) are the same for a later provider.
 
 The droplet is a self-contained **sworkstation**, the same model as
 [`_e2e`](../../_e2e/README.md). The git checkout and every `.env` file live
@@ -16,7 +17,7 @@ droplet.
 
 ## Where this lives
 
-The CLI is `_scripts/digitalocean/drtctl`. Bootstrap is not copied: the
+The CLI is `_scripts/drtctl/drtctl`. Bootstrap is not copied: the
 `bootstrap` verb uploads `_e2e/lib/remote_bootstrap.sh` from this
 checkout.
 
@@ -24,14 +25,23 @@ This folder has no Makefile. Project Makefiles include named fragments
 in `_scripts` (`Makefile.projects` and the others), not this directory,
 and `d.rymcg.tech list` only considers top-level directories whose names
 do not start with `_`. `make` does not build or install `drtctl`.
+Provider scripts are not executable, so shell completion does not offer
+them as commands.
 
 | Path | What |
 |---|---|
-| `_scripts/digitalocean/drtctl` | The CLI. `drtctl --help` lists the verbs. |
-| `_scripts/digitalocean/lib/common.sh` | Inventory, dry-run, doctl, and SSH helpers. |
-| `_scripts/digitalocean/lib/cloud-init.yaml` | Droplet cloud-init: Docker, the admin user, both SSH keys, key-only sshd. |
-| `DIGITALOCEAN_AGENT.md` | Short instructions for an assistant driving this tool. `SKILL.md` in this directory is a symlink to that file. |
+| `_scripts/drtctl/drtctl` | The CLI. `drtctl --help` lists the verbs. |
+| `_scripts/drtctl/lib/common.sh` | Inventory, dry-run, SSH, age, and S3 helpers. |
+| `_scripts/drtctl/lib/cloud-init.yaml` | Shared cloud-init: Docker, the admin user, both SSH keys, key-only sshd. |
+| `_scripts/drtctl/providers/digitalocean.sh` | DigitalOcean driver (droplet, firewall, DNS, Spaces teardown). |
+| `_scripts/drtctl/providers/README.md` | The provider contract. |
+| `DRTCTL_AGENT.md` | Short instructions for an assistant driving this tool. `SKILL.md` in this directory is a symlink to that file. |
 | `_e2e/lib/remote_bootstrap.sh` | Sworkstation bootstrap. Shared with the e2e suite. |
+
+`init --provider <name>` selects the driver (default `digitalocean`,
+also the default when an older inventory has no `PROVIDER`). Core verbs
+do not assume the provider owns DNS. DigitalOcean creates its records
+inside `providers/digitalocean.sh`.
 
 ## State (not in this repo)
 
@@ -41,7 +51,7 @@ Nothing in the checkout names a domain, a droplet, or a key. Point
 
 | Path under the state dir | What |
 |---|---|
-| `inventory/<name>.env` | Non-secret settings and DigitalOcean resource IDs. |
+| `inventory/<name>.env` | Non-secret settings. Provider fields are prefixed (`DO_*` for DigitalOcean). |
 | `ssh/<name>/` | The bot's SSH private key and `known_hosts` (mode 0700). |
 | `logs/` | Scratch output, including a ciphertext file during `export-env`. |
 
@@ -70,11 +80,12 @@ registrar's nameservers must be DigitalOcean's. `up-infra` checks both.
 Run it from a checkout of this repository:
 
 ```bash
-_scripts/digitalocean/drtctl --help
-_scripts/digitalocean/drtctl list
-_scripts/digitalocean/drtctl init myserver --domain example.com --subdomain lab \
+_scripts/drtctl/drtctl --help
+_scripts/drtctl/drtctl list
+_scripts/drtctl/drtctl init myserver --provider digitalocean \
+  --domain example.com --subdomain lab \
   --user-pubkey ~/.ssh/id_ed25519.pub
-_scripts/digitalocean/drtctl plan myserver
+_scripts/drtctl/drtctl plan myserver
 ```
 
 `init` writes the inventory and creates the bot key. Re-run it to change
@@ -119,9 +130,9 @@ Operate:
 | `ssh [command...]` | Shell, or one command, as the admin user. |
 | `run -- command...` | Run in the repo directory with this server's Docker context. |
 | `backup-now --yes` | On-demand droplet snapshot (billed per GiB-month). |
-| `export-env --yes` | SOPS-encrypted `d export-env`, uploaded to Spaces. Skipped unless `SPACES_BUCKET` is set. Refuses unless `USER_AGE_RECIPIENT` is set. Needs `SPACES_ACCESS_KEY_ID` and `SPACES_SECRET_ACCESS_KEY` in the environment. |
-| `destroy --yes --confirm-name <name> --delete-backups [--keep-dns] [--delete-user-key]` | Delete the droplet, firewall, DNS records, the bot's DO SSH key, and the tag. `--delete-backups` is required when a droplet id is set, because automatic backups are deleted with the droplet. `--delete-user-key` also removes `drtctl-<name>-user` from the account. |
-| `spaces-destroy --yes --delete-backups` | Empty and delete the export bucket and this server's drtctl Spaces keys, then clear `SPACES_BUCKET` and `SPACES_REGION`. |
+| `export-env --yes` | SOPS-encrypted `d export-env`, uploaded to any S3 endpoint (`S3_ENDPOINT`, `S3_BUCKET`, `S3_PREFIX`). Skipped unless `S3_BUCKET` is set. Refuses unless `USER_AGE_RECIPIENT` is set. Credentials come from `S3_CREDS_FILE` or `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` (older `SPACES_ACCESS_KEY_ID` / `SPACES_SECRET_ACCESS_KEY` still work). |
+| `destroy --yes --confirm-name <name> --delete-backups [--keep-dns] [--delete-user-key]` | Tear down the host. `--delete-backups` is required when the provider reports backups (a DigitalOcean droplet with weekly backups deletes those backups with the droplet). `--delete-user-key` is opt-in. |
+| `storage-destroy --yes --delete-backups` | Empty and delete the export bucket when the provider can, then clear `S3_BUCKET`, `S3_ENDPOINT`, and `S3_REGION`. `spaces-destroy` is the same verb. |
 
 A non-default app instance is reached at `<project>-<instance>.<root>`.
 The default instance is `<project>.<root>`.
@@ -140,10 +151,11 @@ automatic DigitalOcean backups, so that also requires `--delete-backups`.
 Snapshots taken with `backup-now` are kept. The user's account SSH key
 (`drtctl-<name>-user`) is kept unless you pass `--delete-user-key`.
 
-`spaces-destroy` deletes the export bucket, every object in it, and the
-drtctl Spaces keys. That also requires `--yes` and `--delete-backups`.
-It creates a temporary fullaccess Spaces key (CreateBucket and
-DeleteBucket need one), uses it, and deletes it before returning.
+`storage-destroy` (alias `spaces-destroy`) deletes the export bucket,
+every object in it, and the provider's keys for this server. That also
+requires `--yes` and `--delete-backups`. On DigitalOcean it creates a
+temporary fullaccess Spaces key (CreateBucket and DeleteBucket need
+one), uses it, and deletes it before returning.
 
 `up-infra` refuses until `confirm-user-key` has recorded the fingerprint
 of the public key currently in the inventory. Replacing the key with
@@ -182,14 +194,15 @@ the DigitalOcean firewall. Apps that do their own ACME stay open
 ```bash
 export DRTCTL_STATE_DIR=/tmp/drtctl-dry
 export DRTCTL_DRY_RUN=1
-_scripts/digitalocean/drtctl init demo --domain example.com --subdomain lab \
+_scripts/drtctl/drtctl init demo --provider digitalocean \
+  --domain example.com --subdomain lab \
   --user-pubkey ~/.ssh/id_ed25519.pub
 # use the fingerprint init prints:
-_scripts/digitalocean/drtctl confirm-user-key demo --fingerprint 'SHA256:...'
-_scripts/digitalocean/drtctl plan demo
-_scripts/digitalocean/drtctl up-infra demo --yes
-_scripts/digitalocean/drtctl bootstrap demo
-_scripts/digitalocean/drtctl destroy demo --confirm-name demo
+_scripts/drtctl/drtctl confirm-user-key demo --fingerprint 'SHA256:...'
+_scripts/drtctl/drtctl plan demo
+_scripts/drtctl/drtctl up-infra demo --yes
+_scripts/drtctl/drtctl bootstrap demo
+_scripts/drtctl/drtctl destroy demo --confirm-name demo --delete-backups
 ```
 
 No DigitalOcean token is required. `up-infra` and `destroy` in this mode
@@ -220,7 +233,7 @@ public key (`drtctl init <name> --user-age-recipient age1...`). A bot
 recipient (`--bot-age-recipient`) or an extra list (`--age-recipients`)
 can be added, and neither one is enough on its own. The command also
 refuses to upload a file that does not look SOPS-encrypted, and the
-Spaces secret is not printed (the dry-run line says `--user <redacted>`).
+S3 secret is not printed (the dry-run line says `--user <redacted>`).
 
 ### The user's age key
 
@@ -283,5 +296,5 @@ See [BACKUP_ENV.md](../../BACKUP_ENV.md).
 
 ## Assistant use
 
-[`DIGITALOCEAN_AGENT.md`](../../DIGITALOCEAN_AGENT.md) is the short brief: when to use `drtctl`, which
+[`DRTCTL_AGENT.md`](../../DRTCTL_AGENT.md) is the short brief: when to use `drtctl`, which
 questions to ask, the confirmation rules, and which verb to run.
