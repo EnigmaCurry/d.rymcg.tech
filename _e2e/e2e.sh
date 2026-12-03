@@ -1072,7 +1072,22 @@ app_test_vars() {
     case "$1" in
         ## Platform: the CA may only certify names under the test's domain
         ## (the client certs of mosquitto and nats are one level deeper):
-        step-ca) echo "STEP_CA_AUTHORITY_POLICY_X509_ALLOW_DNS=*.${root},*.clients.mosquitto.${root},*.clients.nats.${root}" ;;
+        step-ca)
+            ## Client certs are one label deeper than the test domain. Grimoire's
+            ## names are included only when that app is selected, so a run that
+            ## does not install it does not rewrite an existing CA policy:
+            local allow="*.${root},*.clients.mosquitto.${root},*.clients.nats.${root}"
+            [[ ",${E2E_APPS}," == *,grimoire,* ]] && allow+=",*.clients.grimoire.${root}"
+            echo "STEP_CA_AUTHORITY_POLICY_X509_ALLOW_DNS=${allow}" ;;
+        ## mTLS in front of the whole host, including /mcp. HTTP basic auth is
+        ## the sentry; /mcp skips it (GRIMOIRE_MCP_BYPASS_AUTH) and Grimoire
+        ## checks the bearer token itself. The hash is filled in before
+        ## 'make override' (grimoire_auth_snippet):
+        grimoire)
+            echo "GRIMOIRE_MTLS_AUTH=true"
+            echo "GRIMOIRE_MTLS_AUTHORIZED_CERTS=e2e.clients.grimoire.${root}"
+            echo "GRIMOIRE_MCP_BYPASS_AUTH=true"
+            echo "GRIMOIRE_OAUTH2=false" ;;
         ## Platform: the OIDC provider. config-dist skips the hook that sets
         ## ROOT_URL; the admin account is created by 'make install':
         forgejo) echo "FORGEJO__server__ROOT_URL=https://forgejo.${root}"
@@ -1274,7 +1289,7 @@ if grep -q \"^\${prefix}_PUBLIC_IP_ADDRESS=\" ${app}/.env-dist; then
 fi
 ## Image versions follow .env-dist (an existing env file may be older):
 $(versions_snippet "${app}" apply)
-${test_vars}make -C ${app} override instance=default
+${test_vars}$(app_platform_pre_override "${app}")make -C ${app} override instance=default
 $(app_pre_install "${app}")
 $(app_platform_pre_install "${app}")
 make -C ${app} install instance=default
@@ -1308,6 +1323,10 @@ app_deps() {
         ## set up first when it's selected):
         oauth2-proxy) echo "forgejo"
                       [[ ",${E2E_APPS}," == *,step-ca,* ]] && echo "step-ca" ;;
+        ## mTLS client certs, and Traefik's step_ca_mTLS options, come from step-ca.
+        ## OAuth2 sentry is a second instance, only when oauth2-proxy is selected:
+        grimoire) echo "step-ca"
+                  [[ ",${E2E_APPS}," == *,oauth2-proxy,* ]] && echo "oauth2-proxy" ;;
         woodpecker) echo "forgejo" ;;
         s3-proxy|nextcloud) echo "minio" ;;
     esac
@@ -1379,6 +1398,7 @@ probe_target() {
     PROBE_PORT=443
     ## The HTTP status that counts as a PASS:
     PROBE_EXPECT=200
+    PROBE_TLS_INFO=""
     ## An .env var holding a bearer token the route requires (it only
     ## matches requests with that Authorization header):
     PROBE_TOKEN_VAR=""
@@ -1387,6 +1407,9 @@ probe_target() {
     PROBE_OWN_CERT=false
     case "$1" in
         step-ca) PROBE_PATH="health"; PROBE_OWN_CERT=true ;;
+        ## mTLS rejects a client with no certificate, so the route probe presents
+        ## the authorized cert issued on the droplet and expects sentry's 401:
+        grimoire) PROBE_KIND=grimoire; PROBE_EXPECT=401 ;;
         ## oauth2-proxy's health endpoint (everything else needs a login):
         oauth2-proxy) PROBE_PATH="ping" ;;
         ## The S3 API answers / with 403 to anonymous requests:
@@ -1506,6 +1529,23 @@ printf "%-36s\0" e2eprobe >&3; IFS= read -r -t 5 -N 1 b <&3 || exit 1; printf "%
         else
             PROBE_CODE=iperf-fail
         fi
+    elif [[ "${PROBE_KIND}" == "grimoire" ]]; then
+        PROBE_URL="https://${host}/"
+        local kflag=""
+        [[ "${E2E_ACME_CA}" == *staging* ]] && kflag="-k"
+        ## The certs are issued after install. Before that, CODE=nocert and
+        ## this probe fails, which is what makes the first run install:
+        out=$(e2e_remote_sh "set +e
+d=\$HOME/.cache/e2e-grimoire
+if [ ! -f \"\${d}/e2e.crt\" ]; then echo CODE=nocert; exit 0; fi
+code=\$(curl -sS ${kflag} --max-time 20 -o /dev/null -w '%{http_code}' \\
+  --resolve ${host}:443:${DROPLET_IP} --cert \"\${d}/e2e.crt\" --key \"\${d}/e2e.key\" \\
+  \"https://${host}/\") || true
+echo \"CODE=\${code:-000}\"
+echo | timeout 15 openssl s_client -connect ${DROPLET_IP}:443 -servername ${host} \\
+  -cert \"\${d}/e2e.crt\" -key \"\${d}/e2e.key\" 2>/dev/null | openssl x509 -noout -subject -issuer" 2>/dev/null || true)
+        PROBE_CODE=$(grep -oP '^CODE=\K.*' <<< "${out}" | head -n 1 || true)
+        PROBE_TLS_INFO=$(grep -E '^(subject|issuer)=' <<< "${out}" || true)
     else
         PROBE_URL="https://${host}/${PROBE_PATH}"
         if [[ -n "${PROBE_TOKEN_VAR}" ]]; then
@@ -1532,7 +1572,10 @@ printf "%-36s\0" e2eprobe >&3; IFS= read -r -t 5 -N 1 b <&3 || exit 1; printf "%
             PROBE_CODE="${PROBE_CODE}->${final}"
         fi
     fi
-    if [[ "${PROBE_KIND}" =~ ^(iperf|container|nats)$ ]]; then
+    if [[ "${PROBE_KIND}" == "grimoire" ]]; then
+        ## Taken on the droplet, with the client cert, so the handshake completes:
+        info="${PROBE_TLS_INFO:-}"
+    elif [[ "${PROBE_KIND}" =~ ^(iperf|container|nats)$ ]]; then
         ## No TLS of its own; vouch for the host with the HTTPS cert instead:
         info=$(tls_probe "${host}" || true)
     else

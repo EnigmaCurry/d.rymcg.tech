@@ -1,16 +1,19 @@
 ## platform.sh - shared services that other apps need, sourced by e2e.sh.
 ##
 ## Some apps can't be tested alone: mosquitto and nats need a step-ca server
-## (and a one-time token) for their TLS certificates, and oauth2-proxy needs an
+## (and a one-time token) for their TLS certificates, grimoire's mTLS checks
+## need that same CA plus client certificates, and oauth2-proxy needs an
 ## OIDC provider (Forgejo) with an OAuth2 app registered in it. This file:
 ##
 ##   * sets up those providers after they install (app_post_setup): step-ca's
-##     fingerprint; Forgejo's test users, org/team, and OAuth2 app,
+##     fingerprint and Traefik's step_ca_mTLS trust; Forgejo's test users,
+##     org/team, and OAuth2 app; grimoire's client certificates,
 ##   * prepares the apps that use them (app_platform_pre_install): one-time
-##     step-ca tokens, the mosquitto ACL,
+##     step-ca tokens, the mosquitto ACL, grimoire's basic-auth hash,
 ##   * runs functional tests once an app's route verifies (app_functional_tests):
-##     MQTT/NATS publish/subscribe with step-ca client certificates, and the
-##     full OAuth2 login flow through oauth2-proxy and Forgejo.
+##     MQTT/NATS publish/subscribe with step-ca client certificates, grimoire
+##     mTLS plus the /mcp bearer bypass, and the full OAuth2 login flow
+##     through oauth2-proxy and Forgejo.
 ##
 ## Values the platform produces (fingerprint, client id/secret, test user
 ## passwords) are kept in a 0600 dotenv file on the droplet (PLATFORM_ENV), not
@@ -36,6 +39,13 @@ E2E_OAUTH2_OPEN_HOST() { echo "whoami-oauth-open.${E2E_ROOT_DOMAIN}"; }
 ## routers still set service=<router>, which is the case #817 has to survive.
 E2E_DATETIME_OAUTH_INSTANCE=oauth
 E2E_DATETIME_OAUTH_HOST() { echo "datetime-oauth.${E2E_ROOT_DOMAIN}"; }
+
+## The grimoire instance that uses OAuth2 as sentry auth (only when
+## oauth2-proxy is in the app list). The default instance uses HTTP basic:
+E2E_GRIMOIRE_OAUTH_INSTANCE=oauth
+E2E_GRIMOIRE_OAUTH_HOST() { echo "grimoire-oauth.${E2E_ROOT_DOMAIN}"; }
+## Step-CA client certs for the grimoire mTLS checks, issued on the droplet:
+E2E_GRIMOIRE_CERT_DIR='$HOME/.cache/e2e-grimoire'
 
 ## The whoami instance published as a Tor hidden service (by the tor app):
 E2E_TOR_INSTANCE=tor
@@ -89,7 +99,7 @@ app_platform_sourcerange() {
     ## app_platform_sourcerange <app> - extra CIDRs (beyond the test's source
     ## range) for providers that other containers reach via the public IP:
     case "$1" in
-        step-ca|forgejo) echo "${DROPLET_IP}/32,${DOCKER_POOL_CIDR}" ;;
+        step-ca|forgejo|grimoire) echo "${DROPLET_IP}/32,${DOCKER_POOL_CIDR}" ;;
     esac
 }
 
@@ -111,6 +121,7 @@ app_post_setup() {
     ## already verified), to set up what other apps need from it:
     case "$1" in
         step-ca) platform_setup_step_ca ;;
+        grimoire) platform_setup_grimoire ;;
         forgejo) platform_setup_forgejo ;;
         oauth2-proxy) platform_setup_oauth2_whoami ;;
         minio) platform_setup_minio ;;
@@ -121,6 +132,22 @@ app_post_setup() {
 platform_setup_step_ca() {
     echo "Recording the step-ca root fingerprint ..."
     e2e_remote_sh "$(platform_remote_prelude)
+## The config container rewrites ca.json on install. step-ca only reads that
+## file at process start, so a policy change (new client-cert names) is
+## invisible until the process is newer than the file:
+c=\$(container_of step-ca step-ca)
+if [ -n \"\${c}\" ]; then
+  json_epoch=\$(docker exec \"\${c}\" stat -c %Y /home/step/config/ca.json 2>/dev/null || echo 0)
+  started_epoch=\$(date -d \"\$(docker inspect -f '{{.State.StartedAt}}' \"\${c}\")\" +%s)
+  if [ \"\${json_epoch}\" -gt \"\${started_epoch}\" ]; then
+    echo 'step-ca config is newer than the process; restarting so the x509 policy is loaded ...'
+    docker restart \"\${c}\" >/dev/null
+    for i in \$(seq 1 30); do
+      curl -sfk -o /dev/null --max-time 5 https://step-ca.${E2E_ROOT_DOMAIN}/health && break
+      sleep 2
+    done
+  fi
+fi
 fp=\$(stepca step certificate fingerprint /home/step/certs/root_ca.crt)
 test -n \"\${fp}\"
 pset STEP_CA_FINGERPRINT \"\${fp}\"
@@ -148,18 +175,26 @@ else
   _scripts/reconfigure \${tenv} TRAEFIK_STEP_CA_ENABLED=true TRAEFIK_STEP_CA_ENDPOINT=\${url} TRAEFIK_STEP_CA_FINGERPRINT=\${fp}
   make -C traefik install instance=default
 fi
-## Wait for the (background) bootstrap and Traefik's self-restart:
+## Wait for the (background) bootstrap and Traefik's self-restart. The file
+## provider does not watch by default, so step_ca_mTLS@file only trusts the
+## intermediate that existed when this process started. Keep waiting until
+## the running process is newer than that file:
 for i in \$(seq 1 60); do
   c=\$(container_of traefik traefik)
   if [ -n \"\${c}\" ] && docker exec \${c} test -s /certs/step_ca_intermediate.crt 2>/dev/null && \\
      [ \"\$(docker inspect -f '{{.State.Health.Status}}' \${c} 2>/dev/null)\" = healthy ] && \\
      curl -sfk -o /dev/null --max-time 5 \${url}/health; then
-    echo 'Traefik has bootstrapped step-ca and is serving again.'; exit 0
+    cert_epoch=\$(docker exec \${c} stat -c %Y /certs/step_ca_intermediate.crt)
+    started_epoch=\$(date -d \"\$(docker inspect -f '{{.State.StartedAt}}' \${c})\" +%s)
+    if [ \"\${started_epoch}\" -ge \"\${cert_epoch}\" ]; then
+      echo 'Traefik has bootstrapped step-ca and loaded step_ca_mTLS.'; exit 0
+    fi
+    echo 'Traefik is healthy but started before step_ca_intermediate.crt; waiting for it to reload step_ca_mTLS ...'
   fi
   sleep 5
 done
-echo 'ERROR: Traefik did not bootstrap step-ca within 5 minutes:'
-docker logs --tail 30 \$(container_of traefik traefik) 2>&1 | grep -i 'step-ca\\|restart' || true
+echo 'ERROR: Traefik did not load step_ca_mTLS within 5 minutes:'
+docker logs --tail 30 \$(container_of traefik traefik) 2>&1 | grep -i 'step-ca\\|restart\\|tls' || true
 exit 1"
 }
 
@@ -327,6 +362,91 @@ platform_setup_tor_whoami() {
 }
 
 ## -------------------------------------------------------------------------
+## Consumer preparation (just before 'make override' / 'make install')
+## -------------------------------------------------------------------------
+
+app_platform_pre_override() {
+    ## app_platform_pre_override <app> - remote snippet run before 'make
+    ## override'. The override hardcodes values from the env file, so a
+    ## secret that must appear in a Traefik label (the basic-auth hash)
+    ## has to be written first:
+    case "$1" in
+        grimoire) grimoire_auth_snippet ;;
+    esac
+}
+
+grimoire_auth_snippet() {
+    ## HTTP basic auth is the self-contained sentry. The hash is stored with
+    ## each '$' doubled, which is what docker compose and the override
+    ## template expect (compose turns '$$' back into '$' for Traefik):
+    cat <<EOF
+$(platform_remote_prelude)
+envf=grimoire/.env_${E2E_NAME}_default
+pw=\$(pget GRIMOIRE_BASIC_PASSWORD)
+have=\$(_scripts/dotenv -f \${envf} get GRIMOIRE_HTTP_AUTH 2>/dev/null || true)
+if [ -z "\${have}" ] || [ -z "\${pw}" ]; then
+  pw=\$(openssl rand -hex 16)
+  pset GRIMOIRE_BASIC_USER e2e
+  pset GRIMOIRE_BASIC_PASSWORD "\${pw}"
+  raw=\$(openssl passwd -apr1 "\${pw}")
+  escaped=\$(printf '%s' "\${raw}" | sed 's/\\\$/\\\$\\\$/g')
+  _scripts/dotenv -f \${envf} set "GRIMOIRE_HTTP_AUTH=e2e:\${escaped}"
+  echo "grimoire: generated HTTP basic auth for user e2e"
+else
+  echo "grimoire: HTTP basic auth already set"
+fi
+port=\$(_scripts/dotenv -f .env_${E2E_NAME} get PUBLIC_HTTPS_PORT 2>/dev/null || true)
+ghost=\$(_scripts/dotenv -f \${envf} get GRIMOIRE_TRAEFIK_HOST)
+if [ -n "\${port}" ] && [ "\${port}" != "443" ]; then
+  origin="https://\${ghost}:\${port}"
+else
+  origin="https://\${ghost}"
+fi
+_scripts/reconfigure \${envf} GRIMOIRE_CORS_ORIGINS="\${origin}"
+EOF
+}
+
+install_grimoire_oauth() {
+    ## A second instance whose sentry auth is OAuth2, with the same mTLS and
+    ## /mcp bypass as the default instance. Only when oauth2-proxy is selected:
+    local inst="${E2E_GRIMOIRE_OAUTH_INSTANCE}" host
+    host=$(E2E_GRIMOIRE_OAUTH_HOST)
+    local envf="grimoire/.env_${E2E_NAME}_${inst}"
+    local range="${APP_SOURCERANGE},${DROPLET_IP}/32,${DOCKER_POOL_CIDR}"
+    local allow="e2e.clients.grimoire.${E2E_ROOT_DOMAIN}"
+    echo "Installing grimoire instance '${inst}' (${host}) with OAuth2 and mTLS ..."
+    e2e_remote_sh "test -f ${envf} || make -C grimoire config-dist instance=${inst}
+port=\$(_scripts/dotenv -f .env_${E2E_NAME} get PUBLIC_HTTPS_PORT 2>/dev/null || true)
+if [ -n \"\${port}\" ] && [ \"\${port}\" != 443 ]; then origin=\"https://${host}:\${port}\"; else origin=\"https://${host}\"; fi
+_scripts/reconfigure ${envf} \\
+  GRIMOIRE_TRAEFIK_HOST=${host} \\
+  GRIMOIRE_INSTANCE=${inst} \\
+  GRIMOIRE_OAUTH2=true \\
+  GRIMOIRE_OAUTH2_AUTHORIZED_GROUP=${E2E_OIDC_ORG}:${E2E_OIDC_TEAM} \\
+  GRIMOIRE_MTLS_AUTH=true \\
+  GRIMOIRE_MTLS_AUTHORIZED_CERTS=${allow} \\
+  GRIMOIRE_MCP_BYPASS_AUTH=true \\
+  GRIMOIRE_HTTP_AUTH= \\
+  GRIMOIRE_IP_SOURCERANGE=${range} \\
+  GRIMOIRE_CORS_ORIGINS=\"\${origin}\"
+make -C grimoire override instance=${inst}
+make -C grimoire install instance=${inst}
+make -C grimoire wait TIMEOUT=${E2E_TIMEOUT} instance=${inst}"
+}
+
+platform_setup_grimoire() {
+    ## Client certs live on the droplet so the route probe and the mTLS checks
+    ## can present them. step-ca's x509 policy already allows *.clients.grimoire:
+    local host="grimoire.${E2E_ROOT_DOMAIN}"
+    echo "Issuing step-ca client certificates for ${host} ..."
+    e2e_remote_sh "$(client_certs_snippet "${E2E_GRIMOIRE_CERT_DIR}" \
+        "e2e.clients.${host}" "outsider.clients.${host}")"
+    if [[ ",${E2E_APPS}," == *,oauth2-proxy,* ]]; then
+        install_grimoire_oauth
+    fi
+}
+
+## -------------------------------------------------------------------------
 ## Consumer preparation (just before 'make install')
 ## -------------------------------------------------------------------------
 
@@ -417,6 +537,7 @@ app_functional_tests() {
         sysbox-systemd) test_sysbox_systemd ;;
         tor) test_tor ;;
         step-ca) test_traefik_step_ca ;;
+        grimoire) test_grimoire ;;
     esac
 }
 
@@ -890,7 +1011,180 @@ want=\$(stepca step certificate fingerprint /home/step/certs/root_ca.crt)
 got=\$(docker exec \${t} step certificate fingerprint /certs/step_ca_root.crt 2>/dev/null)
 [ -n \"\${want}\" ] && [ \"\${got}\" = \"\${want}\" ]; check traefik-trusts-root \$? \"root \${got:0:16}...\"
 docker exec \${t} sh -c 'openssl x509 -in /certs/step_ca_intermediate.crt -noout -text | grep -q CA:TRUE' 2>/dev/null
-check traefik-has-intermediate \$? \"for mTLS client verification\""
+check traefik-has-intermediate \$? \"for mTLS client verification\"
+docker exec \${t} grep -q step_ca_mTLS /data/config/dynamic/step-ca-mTLS.yml 2>/dev/null
+check step-ca-mtls-option \$? \"file provider defines step_ca_mTLS\"
+cert_epoch=\$(docker exec \${t} stat -c %Y /certs/step_ca_intermediate.crt 2>/dev/null || echo 0)
+started_epoch=\$(date -d \"\$(docker inspect -f '{{.State.StartedAt}}' \${t})\" +%s 2>/dev/null || echo 0)
+[ \"\${started_epoch}\" -ge \"\${cert_epoch}\" ] && [ \"\${cert_epoch}\" -gt 0 ]
+check step-ca-mtls-loaded \$? \"process started after the intermediate cert\""
+}
+
+grimoire_mtls_snippet() {
+    ## Remote checks for grimoire mTLS + the /mcp bearer bypass. Printed as a
+    ## script; placeholders are filled here so the script itself stays quoted:
+    local curl_k="" do_oauth=false
+    [[ "${E2E_ACME_CA}" == *staging* ]] && curl_k="-k"
+    [[ ",${E2E_APPS}," == *,oauth2-proxy,* ]] && do_oauth=true
+    local script
+    script=$(cat <<'EOS'
+set +e; trap - ERR
+check() { if [ "$2" = 0 ]; then echo "CHECK $1 PASS $3"; else echo "CHECK $1 FAIL $3"; fi; }
+d=$HOME/.cache/e2e-grimoire
+host=__HOST__
+oauth_host=__OAUTH_HOST__
+ip=__DROPLET_IP__
+envf=__ENV_FILE__
+pw=$(pget GRIMOIRE_BASIC_PASSWORD)
+origin=$(_scripts/dotenv -f "${envf}" get GRIMOIRE_CORS_ORIGINS 2>/dev/null || true)
+origin=${origin%%,*}
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"e2e","version":"0.0.1"}}}' > "${d}/init.json"
+req() {
+  local method="$1" url="$2"; shift 2
+  CODE=$(curl -sS __CURL_K__ -D "${d}/hdr" -o "${d}/body" -w '%{http_code}' --max-time 25 \
+    -X "${method}" "$@" "${url}" 2>"${d}/err" || true)
+  [ -n "${CODE}" ] || CODE=000
+}
+wa() { awk 'BEGIN{IGNORECASE=1} /^WWW-Authenticate:/ { sub(/\r$/,""); sub(/^[^:]*:[[:space:]]*/,""); print; exit }' "${d}/hdr"; }
+loc() { awk 'BEGIN{IGNORECASE=1} /^Location:/ { sub(/\r$/,""); sub(/^[^:]*:[[:space:]]*/,""); print; exit }' "${d}/hdr"; }
+snip() { tr '\n' ' ' < "${d}/body" | cut -c1-80; }
+
+labels=$(docker inspect -f '{{json .Config.Labels}}' "$(container_of grimoire grimoire)" 2>/dev/null || true)
+printf '%s' "${labels}" | grep -q 'grimoire-default-grimoire.tls.options":"step_ca_mTLS@file'
+check router-tls $? "main router tls.options"
+printf '%s' "${labels}" | grep -q 'grimoire-default-grimoire-mcp.tls.options":"step_ca_mTLS@file'
+check mcp-router-tls $? "mcp router tls.options=step_ca_mTLS@file"
+
+no_cert() {
+  ## 0 when the handshake itself is refused. An HTTP status means Traefik
+  ## accepted the TCP/TLS session without a client certificate. Connection
+  ## failures while Traefik reloads are retried:
+  local method="$1" url="$2" i rc
+  for i in $(seq 1 12); do
+    rc=0
+    CODE=$(curl -sS __CURL_K__ -o /dev/null -w '%{http_code}' --max-time 15 -X "${method}" \
+      --resolve "${host}:443:${ip}" "${url}" 2>"${d}/err") || rc=$?
+    [ -n "${CODE}" ] || CODE=000
+    if [ "${CODE}" != "000" ]; then
+      return 1
+    fi
+    if [ "${rc}" -eq 35 ] || grep -qiE 'certificate required|alert handshake|tlsv1 alert|unknown ca' "${d}/err"; then
+      return 0
+    fi
+    sleep 5
+  done
+  return 1
+}
+no_cert GET "https://${host}/"
+check no-cert-root $? "handshake rejected (curl ${CODE})"
+no_cert POST "https://${host}/mcp"
+check no-cert-mcp $? "handshake rejected (curl ${CODE})"
+
+req GET "https://${host}/" --resolve "${host}:443:${ip}" --cert "${d}/outsider.crt" --key "${d}/outsider.key"
+[ "${CODE}" = 403 ]
+check outsider-403 $? "HTTP ${CODE} $(snip)"
+
+req GET "https://${host}/" --resolve "${host}:443:${ip}" --cert "${d}/e2e.crt" --key "${d}/e2e.key"
+challenge=$(wa)
+[ "${CODE}" = 401 ] && grep -qi basic <<<"${challenge}"
+check authorized-401 $? "HTTP ${CODE} ${challenge}"
+
+req GET "https://${host}/" --resolve "${host}:443:${ip}" --cert "${d}/e2e.crt" --key "${d}/e2e.key" -u "e2e:${pw}"
+[ "${CODE}" = 200 ]
+check authorized-200 $? "HTTP ${CODE}"
+
+req POST "https://${host}/integration-tokens" --resolve "${host}:443:${ip}" \
+  --cert "${d}/e2e.crt" --key "${d}/e2e.key" \
+  -H "Origin: ${origin}" -H 'Content-Type: application/json' -d '{"name":"e2e-denied"}'
+[ "${CODE}" = 401 ]
+check token-route-sentry $? "HTTP ${CODE} without basic auth"
+
+req POST "https://${host}/integration-tokens" --resolve "${host}:443:${ip}" \
+  --cert "${d}/e2e.crt" --key "${d}/e2e.key" -u "e2e:${pw}" \
+  -H "Origin: ${origin}" -H 'Content-Type: application/json' \
+  -d "{\"name\":\"e2e-$(date +%s)\"}"
+token=$(jq -r '.data.token // empty' "${d}/body" 2>/dev/null || true)
+{ [ "${CODE}" = 201 ] || [ "${CODE}" = 200 ]; } && [[ "${token}" == limp_it_* ]]
+check integration-token $? "HTTP ${CODE} ${token:0:8}"
+
+req POST "https://${host}/mcp" --resolve "${host}:443:${ip}" \
+  --cert "${d}/e2e.crt" --key "${d}/e2e.key" \
+  -H "Origin: ${origin}" -H 'Content-Type: application/json' --data-binary @"${d}/init.json"
+challenge=$(wa)
+[ "${CODE}" = 401 ] && grep -qi bearer <<<"${challenge}" && grep -qiE 'integration-token|littleimp' "${d}/body"
+check mcp-no-bearer $? "HTTP ${CODE} ${challenge}"
+
+req POST "https://${host}/mcp" --resolve "${host}:443:${ip}" \
+  --cert "${d}/e2e.crt" --key "${d}/e2e.key" \
+  -H "Authorization: Bearer ${token}" -H "Origin: ${origin}" -H 'Content-Type: application/json' \
+  --data-binary @"${d}/init.json"
+ok=1
+[ "${CODE}" = 200 ] && grep -q '"result"' "${d}/body" && grep -Eq 'protocolVersion|serverInfo' "${d}/body" && ok=0
+check mcp-initialize ${ok} "HTTP ${CODE}"
+
+t=$(container_of traefik traefik)
+docker logs "${t}" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "${d}/traefik.log"
+tls_lines=$(grep -E ' ERR | WRN ' "${d}/traefik.log" | grep -iE 'TLS option|different TLS|default TLSOptions' | grep -i grimoire | head -n 1 | cut -c1-160 || true)
+[ -z "${tls_lines}" ]
+check tls-options-log $? "${tls_lines:-no TLS-options conflict on the grimoire host}"
+
+if __DO_OAUTH__; then
+  olabels=$(docker inspect -f '{{json .Config.Labels}}' "$(container_of grimoire_oauth grimoire)" 2>/dev/null || true)
+  printf '%s' "${olabels}" | grep -q 'grimoire-oauth-grimoire-mcp.tls.options":"step_ca_mTLS@file'
+  check oauth-mcp-router-tls $? "oauth instance mcp router tls.options"
+  req GET "https://${oauth_host}/" --resolve "${oauth_host}:443:${ip}" \
+    --cert "${d}/e2e.crt" --key "${d}/e2e.key" \
+    -H 'Accept: text/html' -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Dest: document'
+  redirect=$(loc)
+  [[ "${CODE}" =~ ^30[12378]$ ]] && grep -qiE 'oauth2|/login|rd=' <<<"${redirect}"
+  check oauth-browser-302 $? "HTTP ${CODE}"
+  req GET "https://${oauth_host}/" --resolve "${oauth_host}:443:${ip}" \
+    --cert "${d}/e2e.crt" --key "${d}/e2e.key" -H 'Accept: application/json'
+  redirect=$(loc)
+  [ "${CODE}" = 401 ] && ! grep -qiE 'oauth2|/login' <<<"${redirect}"
+  check oauth-api-401 $? "HTTP ${CODE}"
+  oc=$(container_of grimoire_oauth grimoire)
+  body=$(docker exec "${oc}" curl -fsS -X POST http://127.0.0.1:3210/integration-tokens \
+    -H 'Content-Type: application/json' -d "{\"name\":\"e2e-oauth-$(date +%s)\"}" 2>/dev/null) || body=""
+  otoken=$(printf '%s' "${body}" | jq -r '.data.token // empty' 2>/dev/null || true)
+  [[ "${otoken}" == limp_it_* ]]
+  check oauth-integration-token $? "${otoken:0:8}"
+  oorigin=$(_scripts/dotenv -f __OAUTH_ENV__ get GRIMOIRE_CORS_ORIGINS 2>/dev/null || true)
+  oorigin=${oorigin%%,*}
+  req POST "https://${oauth_host}/mcp" --resolve "${oauth_host}:443:${ip}" \
+    --cert "${d}/e2e.crt" --key "${d}/e2e.key" \
+    -H "Origin: ${oorigin}" -H 'Content-Type: application/json' --data-binary @"${d}/init.json"
+  challenge=$(wa)
+  redirect=$(loc)
+  [ "${CODE}" = 401 ] && grep -qi bearer <<<"${challenge}" && ! grep -qiE 'oauth2|/login' <<<"${redirect}"
+  check oauth-mcp-no-bearer $? "HTTP ${CODE} ${challenge}"
+  req POST "https://${oauth_host}/mcp" --resolve "${oauth_host}:443:${ip}" \
+    --cert "${d}/e2e.crt" --key "${d}/e2e.key" \
+    -H "Authorization: Bearer ${otoken}" -H "Origin: ${oorigin}" -H 'Content-Type: application/json' \
+    --data-binary @"${d}/init.json"
+  ok=1
+  [ "${CODE}" = 200 ] && grep -q '"result"' "${d}/body" && grep -Eq 'protocolVersion|serverInfo' "${d}/body" && ok=0
+  check oauth-mcp-initialize ${ok} "HTTP ${CODE}"
+fi
+EOS
+)
+    script=${script//__HOST__/grimoire.${E2E_ROOT_DOMAIN}}
+    script=${script//__OAUTH_HOST__/$(E2E_GRIMOIRE_OAUTH_HOST)}
+    script=${script//__DROPLET_IP__/${DROPLET_IP}}
+    script=${script//__ENV_FILE__/grimoire/.env_${E2E_NAME}_default}
+    script=${script//__OAUTH_ENV__/grimoire/.env_${E2E_NAME}_${E2E_GRIMOIRE_OAUTH_INSTANCE}}
+    script=${script//__CURL_K__/${curl_k}}
+    script=${script//__DO_OAUTH__/${do_oauth}}
+    printf '%s\n' "${script}"
+}
+
+test_grimoire() {
+    ## step-ca client certs, HTTP basic auth on /, and a bearer token on /mcp.
+    ## When oauth2-proxy is in the app list, the oauth instance is checked too:
+    local host="grimoire.${E2E_ROOT_DOMAIN}"
+    run_remote_checks grimoire "https://${host}/" "$(client_certs_snippet "${E2E_GRIMOIRE_CERT_DIR}" \
+        "e2e.clients.${host}" "outsider.clients.${host}")
+$(grimoire_mtls_snippet)"
 }
 
 test_oauth2_proxy_step_ca() {
