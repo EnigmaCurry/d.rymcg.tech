@@ -685,16 +685,10 @@ _oauth_router_probe() {
         --resolve "${host}:443:${DROPLET_IP}" \
         "https://${host}/not-preflight" 2>&1 || true)
     code=$(grep -m1 -E '^HTTP/' <<< "${hdr}" | awk '{print $2}')
-    loc=$(grep -i -m1 '^location:' <<< "${hdr}" | cut -d' ' -f2- | tr -d '\r')
-    challenged=0
-    [[ "${code}" == "401" ]] && challenged=1
-    [[ "${code}" =~ ^30 ]] && grep -qiE 'oauth2|/login' <<< "${loc}" && challenged=1
-    local how="auth-required"
-    [[ -n "${code}" && "${challenged}" == "0" ]] && how="auth-skipped"
-    if [[ -n "${code}" ]]; then
-        record_test PASS "oauth2-${kind}:options-non-preflight" "https://${host}/not-preflight" "HTTP ${code} ${how}"
+    if [[ "${code}" == "401" ]]; then
+        record_test PASS "oauth2-${kind}:options-non-preflight" "https://${host}/not-preflight" "HTTP 401"
     else
-        record_test FAIL "oauth2-${kind}:options-non-preflight" "https://${host}/not-preflight" "no response"
+        record_test FAIL "oauth2-${kind}:options-non-preflight" "https://${host}/not-preflight" "HTTP ${code:-none}"
     fi
 }
 

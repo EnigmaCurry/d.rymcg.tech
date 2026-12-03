@@ -192,9 +192,8 @@ rows (`app:check`):
   unauthorized client is denied.
 * **oauth2-proxy:** whoami behind OAuth2, driven by `lib/oauth2_flow.py`,
   plus a blank-group whoami (`whoami-oauth-open`) and a datetime instance
-  (`datetime-oauth`). datetime's template sets no
-  `traefik.http.services` label; its browser and `OPTIONS` routers still
-  set `service=<router>`.
+  (`datetime-oauth`). datetime declares no Traefik service, so its browser
+  and `OPTIONS` routers leave `service` unset and use the implicit one.
   * a browser navigation (`Sec-Fetch-Mode: navigate`, or `Accept: text/html`
     with no `Sec-Fetch-Mode`) redirects to Forgejo, and after login the
     browser is back on the path and query it asked for;
@@ -205,8 +204,8 @@ rows (`app:check`):
     group blank, that user gets in;
   * spoofed identity headers don't pass, and a client `Authorization:
     Bearer` token does;
-  * a CORS preflight `OPTIONS` reaches the app. A non-preflight `OPTIONS`
-    is recorded with the status Traefik actually returned;
+  * a CORS preflight `OPTIONS` (`Origin` and `Access-Control-Request-Method`)
+    reaches the app. Any other `OPTIONS` gets `401`;
   * the same browser redirect and API `401` are checked on datetime, and
     Traefik's log is checked for a missing-service error on those routers.
 

@@ -2,8 +2,9 @@
 ## oauth2_router_live.sh - Traefik-level checks for PRs #815, #816, and #817.
 ##
 ## Renders the real ytt templates and serves them with Traefik v3.7, a stub
-## forward-auth, whoami (explicit service port), nginx wearing datetime's
-## labels (no traefik.http.services port), and a stub Grimoire. No droplet
+## forward-auth, whoami (explicit service port 8000), a second whoami on the
+## image's default port wearing datetime's labels (no traefik.http.services
+## port), and a stub Grimoire. No droplet
 ## and no DigitalOcean. The droplet suite covers the same HTTP checks
 ## against Forgejo when oauth2-proxy is in the app list; it does not start
 ## this stack.
@@ -13,16 +14,10 @@
 ##        OAUTH2_LIVE_HTTP_PORT (default 18080)
 ##        OAUTH2_LIVE_HTTPS_PORT (default 18443)
 ##
-## On Traefik v3.7.20 two product bugs fail several checks. Leave them failing
-## until the routers change:
-##   * datetime has no traefik.http.services label. The browser and OPTIONS
-##     routers set service=<router> and Traefik drops them
-##     ("the service ... does not exist"), so a document navigation and a
-##     CORS preflight get the main router's 401 instead of a redirect or
-##     the app.
-##   * Grimoire with mTLS and GRIMOIRE_MCP_BYPASS_AUTH: the /mcp router omits
-##     tls.options. Traefik then applies default TLS options to every router
-##     on that Host, so / no longer requires a client certificate.
+## Grimoire with mTLS and GRIMOIRE_MCP_BYPASS_AUTH still omits tls.options on
+## the /mcp router. Traefik then applies default TLS options to every router
+## on that Host, so / no longer requires a client certificate. Those checks
+## stay failing until that router sets the same tls.options.
 
 set -euo pipefail
 
@@ -71,9 +66,9 @@ command -v ytt >/dev/null || die "ytt is not on PATH (need v0.44.3)"
 docker info >/dev/null 2>&1 || die "docker daemon is not reachable"
 
 TRAEFIK_VERSION=$(docker image inspect traefik:v3.7 --format '{{index .Config.Labels "org.opencontainers.image.version"}}' 2>/dev/null || true)
-NGINX_EXPOSE=$(docker image inspect nginx:alpine --format '{{json .Config.ExposedPorts}}' 2>/dev/null || echo unknown)
+WHOAMI_EXPOSE=$(docker image inspect traefik/whoami:v1.12.0 --format '{{json .Config.ExposedPorts}}' 2>/dev/null || echo unknown)
 echo "workdir ${D}"
-echo "traefik image org.opencontainers.image.version=${TRAEFIK_VERSION:-unknown} nginx ExposedPorts=${NGINX_EXPOSE}"
+echo "traefik image org.opencontainers.image.version=${TRAEFIK_VERSION:-unknown} whoami ExposedPorts=${WHOAMI_EXPOSE}"
 
 ## --- render the project templates ------------------------------------------------
 
@@ -188,10 +183,11 @@ if grep -q 'traefik.http.services.' "${D}/datetime.yaml"; then
 else
     check render-datetime-no-service-label 1 "datetime has no traefik.http.services label"
 fi
-if grep -q 'traefik.http.routers.datetime-oauth-datetime-browser.service=datetime-oauth-datetime' "${D}/datetime.yaml"; then
-    check render-datetime-browser-service-ref 1 "browser router service=datetime-oauth-datetime"
+if grep -q 'datetime-oauth-datetime-browser.service=' "${D}/datetime.yaml" || \
+   grep -q 'datetime-oauth-datetime-options.service=' "${D}/datetime.yaml"; then
+    check render-datetime-omits-service-ref 0 "browser or OPTIONS router still sets service="
 else
-    check render-datetime-browser-service-ref 0 "browser router does not reference the main router name"
+    check render-datetime-omits-service-ref 1 "implicit routers omit service= and use the container default"
 fi
 if grep -F 'grimoire-default-grimoire-mcp' "${D}/grimoire.yaml" | grep -q 'tls.options'; then
     check render-mcp-no-tls-options 0 "mcp router sets tls.options"
@@ -463,7 +459,9 @@ services:
     command: ["--port", "8000", "--name", "open"]
     networks: [oauth2live]
   datetime:
-    image: nginx:alpine
+    # datetime's labels declare no service port. whoami's default listen
+    # port is the image EXPOSE (80), and it answers OPTIONS with 200.
+    image: traefik/whoami:v1.12.0
     networks: [oauth2live]
   grimoire:
     image: python:3.12-alpine
@@ -618,21 +616,17 @@ PY
         -H 'Origin: https://example.com' \
         -H 'Access-Control-Request-Method: POST' \
         -H 'Access-Control-Request-Headers: authorization,content-type'
-    if auth_challenge; then
-        check "${kind}-options-preflight" 0 "HTTP ${CODE} location=$(hdr Location)"
-    elif [[ "${CODE}" == "200" || "${CODE}" == "204" || "${CODE}" == "405" ]]; then
-        check "${kind}-options-preflight" 1 "HTTP ${CODE} reached the app"
+    if [[ "${CODE}" == "200" ]]; then
+        check "${kind}-options-preflight" 1 "HTTP 200"
     else
-        check "${kind}-options-preflight" 0 "HTTP ${CODE}"
+        check "${kind}-options-preflight" 0 "HTTP ${CODE} location=$(hdr Location) body=$(head -c 60 "${BODY}" | tr '\n' ' ')"
     fi
 
     curl_do OPTIONS "${base}/not-preflight" --resolve "${res}" -H 'Accept: */*'
-    if auth_challenge; then
-        check "${kind}-options-non-preflight" 1 "HTTP ${CODE} auth-required"
-    elif [[ "${CODE}" == "000" ]]; then
-        check "${kind}-options-non-preflight" 0 "no response $(head -c 120 "${ERRF}")"
+    if [[ "${CODE}" == "401" ]]; then
+        check "${kind}-options-non-preflight" 1 "HTTP 401"
     else
-        check "${kind}-options-non-preflight" 1 "HTTP ${CODE} auth-skipped (Method OPTIONS, not only CORS preflight)"
+        check "${kind}-options-non-preflight" 0 "HTTP ${CODE} $(head -c 80 "${BODY}" | tr '\n' ' ')"
     fi
 }
 

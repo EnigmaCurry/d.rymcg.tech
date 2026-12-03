@@ -163,7 +163,7 @@
 #@     labels.append("traefik.http.routers.{}.entrypoints={}".format(browser_router, traefik_entrypoint))
 #@     labels.append("traefik.http.routers.{}.service={}".format(browser_router, router))
 #@     labels.append("traefik.http.routers.{}.middlewares={}".format(browser_router, ",".join(browser_mws)))
-#@     labels.append("traefik.http.routers.{}.rule=({}) && Method(`OPTIONS`)".format(options_router, router_rule))
+#@     labels.append("traefik.http.routers.{}.rule=({}) && Method(`OPTIONS`) && HeaderRegexp(`Origin`, `.+`) && HeaderRegexp(`Access-Control-Request-Method`, `.+`)".format(options_router, router_rule))
 #@     labels.append("traefik.http.routers.{}.priority={}".format(options_router, 701 + len(router_rule)))
 #@     labels.append("traefik.http.routers.{}.entrypoints={}".format(options_router, traefik_entrypoint))
 #@     labels.append("traefik.http.routers.{}.service={}".format(options_router, router))

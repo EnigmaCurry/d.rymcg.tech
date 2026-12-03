@@ -208,15 +208,6 @@ def main():
             "oauth2" in loc or "/login" in loc or "rd=" in loc
         )
 
-    def reached_app(response):
-        ## Not an auth challenge and not a login redirect. 405 is an app
-        ## that has no OPTIONS handler; that still means the router skipped auth.
-        if response.status_code == 401:
-            return False
-        if auth_redirect(response):
-            return False
-        return response.status_code in (200, 204, 405)
-
     ## 1. Signed out, as a browser: redirect through oauth2-proxy to Forgejo.
     s = session()
     r = s.get(args.app_url, headers=nav, timeout=30)
@@ -269,8 +260,8 @@ def main():
     checks.record("spoofed-headers-rejected", r.status_code == 401,
                   f"HTTP {r.status_code}")
 
-    ## 4. CORS preflight reaches the app. A non-preflight OPTIONS is recorded
-    ##    as whatever this router actually did (the rule is every OPTIONS).
+    ## 4. CORS preflight (Origin and Access-Control-Request-Method) reaches
+    ##    the app. Any other OPTIONS stays behind forward-auth and is 401.
     preflight = {
         "Accept": "*/*",
         "Origin": "https://example.com",
@@ -278,16 +269,12 @@ def main():
         "Access-Control-Request-Headers": "authorization,content-type",
     }
     r = unauth().options(args.app_url, headers=preflight, allow_redirects=False, timeout=30)
-    checks.record("options-preflight", reached_app(r),
+    checks.record("options-preflight", r.status_code == 200,
                   f"HTTP {r.status_code} location={r.headers.get('Location', '')[:40]}")
     r = unauth().options(args.app_url, headers={"Accept": "*/*"},
                          allow_redirects=False, timeout=30)
-    skipped = reached_app(r)
-    checks.record(
-        "options-non-preflight",
-        True,
-        f"HTTP {r.status_code} auth={'skipped' if skipped else 'required'}",
-    )
+    checks.record("options-non-preflight", r.status_code == 401,
+                  f"HTTP {r.status_code}")
 
     ## 5. A member logs in. The return URL keeps path and query (rd={url}).
     s = session()
