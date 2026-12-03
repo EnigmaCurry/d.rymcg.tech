@@ -55,6 +55,13 @@ that also needs `Authorization: Bearer ...` (an integration token, such
 as MCP) cannot send that header alongside HTTP Basic Auth. Use OAuth2
 or mTLS for those clients.
 
+OAuth2 forwards that bearer token. The shared `forward-auth` middleware
+copies identity headers from oauth2-proxy and leaves the client
+`Authorization` header in place, unless oauth2-proxy is configured to
+set `Authorization` itself (`OAUTH2_PROXY_SET_AUTHORIZATION_HEADER` or
+`OAUTH2_PROXY_SET_BASIC_AUTH`). The client still presents the
+oauth2-proxy session; the bearer token is Grimoire's integration token.
+
 ## Install
 
 ```
@@ -91,6 +98,8 @@ settings live in the volume.
   Behind the proxy, the client must also pass the proxy's auth. Do not
   combine that bearer token with HTTP Basic Auth: Traefik removes the
   `Authorization` header in that mode, so use OAuth2 or mTLS instead.
+  With OAuth2, forward-auth forwards the bearer token along with the
+  session cookie.
 
 ## Backup
 

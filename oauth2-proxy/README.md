@@ -92,6 +92,50 @@ permissions. (Note: this is a change from the older `traefik-forward-auth`
 setup, which emitted `X-Forwarded-User` — downstream apps configured to
 trust that header need to be pointed at `X-Auth-Request-Email` instead.)
 
+## Client Authorization headers
+
+`forward-auth` copies these response headers from `/oauth2/auth` onto the
+request that reaches the app:
+
+`X-Auth-Request-User`, `X-Auth-Request-Email`,
+`X-Auth-Request-Preferred-Username`, `X-Auth-Request-Groups`,
+`X-Forwarded-User`, `X-Forwarded-Email`,
+`X-Forwarded-Preferred-Username`, `X-Forwarded-Groups`, `Remote-User`,
+`Remote-Email`, `Remote-Groups`.
+
+Traefik replaces each listed header with the value oauth2-proxy returned,
+and clears it when oauth2-proxy sent nothing. That is what stops a client
+from spoofing the identity headers.
+
+`Authorization` is left off that list unless you opt in. oauth2-proxy does
+not send `Authorization` on `/oauth2/auth` while
+`OAUTH2_PROXY_SET_AUTHORIZATION_HEADER` and `OAUTH2_PROXY_SET_BASIC_AUTH`
+are false, so listing the name would delete a client
+`Authorization: Bearer ...` token before the app could see it. API keys
+and app integration tokens (for example Grimoire MCP) need that header to
+arrive intact. The session cookie is still what authenticates the user to
+the proxy.
+
+To have oauth2-proxy set `Authorization`, and have Traefik install that
+value in place of the client's, set one flag and reinstall (`make install`
+regenerates the middleware label; `make restart` does not):
+
+- `OAUTH2_PROXY_SET_AUTHORIZATION_HEADER=true` sends
+  `Authorization: Bearer <id_token>`.
+- `OAUTH2_PROXY_SET_BASIC_AUTH=true` sends `Authorization: Basic ...` for
+  the logged-in user. Set `OAUTH2_PROXY_BASIC_AUTH_PASSWORD` to the
+  password placed in that header.
+
+Enable at most one of them. Leave both false for the apps in this
+repository: they identify the user from `X-Auth-Request-Email` and
+`X-Auth-Request-Groups`.
+
+`OAUTH2_PROXY_PASS_AUTHORIZATION_HEADER` applies when oauth2-proxy proxies
+to its own upstream. This deployment answers `/oauth2/auth` with
+`static://202`, so that flag does not change the headers Traefik copies.
+Use `OAUTH2_PROXY_SET_AUTHORIZATION_HEADER` when the app should receive
+the ID token in `Authorization`.
+
 ## Logging out
 
 There is no logout endpoint wired up by default. Session cookies expire
