@@ -37,7 +37,8 @@ services:
       #@ router_public = "{}-public-{}-{}".format(project,instance,service)
       
       #! The host matching router rules:
-      - "traefik.http.routers.(@= router_public @).rule=Host(`(@= traefik_host @)`) || HostRegexp(`{subdomain:.+}.(@= traefik_host @)`)"
+      #@ router_rule = "Host(`" + str(traefik_host) + "`) || HostRegexp(`{subdomain:.+}." + str(traefik_host) + "`)"
+      - "traefik.http.routers.(@= router_public @).rule=(@= router_rule @)"
       - "traefik.http.routers.(@= router_public @).entrypoints=(@= traefik_entrypoint @)"
 
       - "traefik.http.routers.(@= router_public @).service=(@= router_public @)"
@@ -54,15 +55,23 @@ services:
       #@ if enable_oauth2:
       #@ oauth2_mw = "{}-oauth2".format(router_public)
       #@ oauth2_errors_mw = "{}-oauth2-errors".format(router_public)
+      #@ oauth2_group = authorized_group.strip()
+      #@ if len(oauth2_group) > 0:
       - "traefik.http.middlewares.(@= oauth2_mw @).plugin.headauth.header.name=X-Auth-Request-Groups"
-      - "traefik.http.middlewares.(@= oauth2_mw @).plugin.headauth.allowed[0]=(@= authorized_group @)"
+      - "traefik.http.middlewares.(@= oauth2_mw @).plugin.headauth.allowed[0]=(@= oauth2_group @)"
+      #@ end
+      #! Login redirect for browser document navigations. Traefik's errors
+      #! middleware rewrites every downstream 401, so it is attached only to
+      #! the browser router (see below), not to this one. {url} is the
+      #! escaped request URL (scheme, host, path, query); Traefik >= 3.5.2.
       - "traefik.http.middlewares.(@= oauth2_errors_mw @).errors.status=401"
       - "traefik.http.middlewares.(@= oauth2_errors_mw @).errors.service=oauth2-proxy@docker"
-      - "traefik.http.middlewares.(@= oauth2_errors_mw @).errors.query=/oauth2/start?rd=https%3A%2F%2F(@= traefik_host @)"
+      - "traefik.http.middlewares.(@= oauth2_errors_mw @).errors.query=/oauth2/start?rd={url}"
       - "traefik.http.middlewares.(@= oauth2_errors_mw @).errors.statusrewrites.401=302"
-      #@ public_middlewares.append("{}@docker".format(oauth2_errors_mw))
       #@ public_middlewares.append("forward-auth@docker")
+      #@ if len(oauth2_group) > 0:
       #@ public_middlewares.append("{}@docker".format(oauth2_mw))
+      #@ end
       #@ end
 
       #@ if enable_mtls_auth:
@@ -76,6 +85,43 @@ services:
       
       #! Apply all middlewares (do this at the end!)
       - "traefik.http.routers.(@= router_public @).middlewares=(@= ','.join(public_middlewares) @)"
+      #@ if enable_oauth2:
+      #@ browser_router = "{}-browser".format(router_public)
+      #@ options_router = "{}-options".format(router_public)
+      #@ browser_mws = []
+      #@ for mw in public_middlewares:
+      #@   if mw == "forward-auth@docker":
+      #@     browser_mws.append("{}@docker".format(oauth2_errors_mw))
+      #@   end
+      #@   browser_mws.append(mw)
+      #@ end
+      #@ options_mws = []
+      #@ for mw in public_middlewares:
+      #@   if mw != "forward-auth@docker" and not mw.endswith("-oauth2@docker"):
+      #@     options_mws.append(mw)
+      #@   end
+      #@ end
+      #! Document navigations redirect to login with the original URL.
+      #! XHR, API, and MCP clients do not match this rule, so they get a real 401.
+      - "traefik.http.routers.(@= browser_router @).rule=((@= router_rule @)) && !Method(`OPTIONS`) && (Header(`Sec-Fetch-Mode`, `navigate`) || Header(`Sec-Fetch-Dest`, `document`) || (HeaderRegexp(`Accept`, `text/html`) && !HeaderRegexp(`Sec-Fetch-Mode`, `.+`)))"
+      #! Priority floor is 700: above the longest expanded main rule in this repo
+      #! (547 characters at a 253-character DNS name) and below explicit bypasses
+      #! such as /mcp at 1000. len(router_rule) only ranks a longer sibling higher.
+      - "traefik.http.routers.(@= browser_router @).priority=(@= str(700 + len(router_rule)) @)"
+      - "traefik.http.routers.(@= browser_router @).entrypoints=(@= traefik_entrypoint @)"
+      - "traefik.http.routers.(@= browser_router @).service=(@= router_public @)"
+      - "traefik.http.routers.(@= browser_router @).middlewares=(@= ','.join(browser_mws) @)"
+      #! Preflight has no session cookie. Skip forward-auth and headauth so the app answers OPTIONS.
+      - "traefik.http.routers.(@= options_router @).rule=((@= router_rule @)) && Method(`OPTIONS`)"
+      - "traefik.http.routers.(@= options_router @).priority=(@= str(701 + len(router_rule)) @)"
+      - "traefik.http.routers.(@= options_router @).entrypoints=(@= traefik_entrypoint @)"
+      - "traefik.http.routers.(@= options_router @).service=(@= router_public @)"
+      - "traefik.http.routers.(@= options_router @).middlewares=(@= ','.join(options_mws) @)"
+      #@ if enable_mtls_auth:
+      - "traefik.http.routers.(@= browser_router @).tls.options=step_ca_mTLS@file"
+      - "traefik.http.routers.(@= options_router @).tls.options=step_ca_mTLS@file"
+      #@ end
+      #@ end
 
   console:
     #@ service = "console"
@@ -87,7 +133,8 @@ services:
       #@ router_console = "{}-console-{}-{}".format(project,instance,service)
 
       #! The host matching router rules:
-      - "traefik.http.routers.(@= router_console @).rule=Host(`(@= console_host @)`)"
+      #@ router_rule = "Host(`" + str(console_host) + "`)"
+      - "traefik.http.routers.(@= router_console @).rule=(@= router_rule @)"
       - "traefik.http.routers.(@= router_console @).entrypoints=(@= traefik_entrypoint @)"
 
       - "traefik.http.routers.(@= router_console @).service=(@= router_console @)"
@@ -104,15 +151,23 @@ services:
       #@ if enable_oauth2:
       #@ oauth2_mw = "{}-oauth2".format(router_console)
       #@ oauth2_errors_mw = "{}-oauth2-errors".format(router_console)
+      #@ oauth2_group = authorized_group.strip()
+      #@ if len(oauth2_group) > 0:
       - "traefik.http.middlewares.(@= oauth2_mw @).plugin.headauth.header.name=X-Auth-Request-Groups"
-      - "traefik.http.middlewares.(@= oauth2_mw @).plugin.headauth.allowed[0]=(@= authorized_group @)"
+      - "traefik.http.middlewares.(@= oauth2_mw @).plugin.headauth.allowed[0]=(@= oauth2_group @)"
+      #@ end
+      #! Login redirect for browser document navigations. Traefik's errors
+      #! middleware rewrites every downstream 401, so it is attached only to
+      #! the browser router (see below), not to this one. {url} is the
+      #! escaped request URL (scheme, host, path, query); Traefik >= 3.5.2.
       - "traefik.http.middlewares.(@= oauth2_errors_mw @).errors.status=401"
       - "traefik.http.middlewares.(@= oauth2_errors_mw @).errors.service=oauth2-proxy@docker"
-      - "traefik.http.middlewares.(@= oauth2_errors_mw @).errors.query=/oauth2/start?rd=https%3A%2F%2F(@= console_host @)"
+      - "traefik.http.middlewares.(@= oauth2_errors_mw @).errors.query=/oauth2/start?rd={url}"
       - "traefik.http.middlewares.(@= oauth2_errors_mw @).errors.statusrewrites.401=302"
-      #@ minio_console_middlewares.append("{}@docker".format(oauth2_errors_mw))
       #@ minio_console_middlewares.append("forward-auth@docker")
+      #@ if len(oauth2_group) > 0:
       #@ minio_console_middlewares.append("{}@docker".format(oauth2_mw))
+      #@ end
       #@ end
 
       #@ if enable_mtls_auth:
@@ -126,3 +181,40 @@ services:
 
       #! Apply all middlewares (do this at the end!)
       - "traefik.http.routers.(@= router_console @).middlewares=(@= ','.join(minio_console_middlewares) @)"
+      #@ if enable_oauth2:
+      #@ browser_router = "{}-browser".format(router_console)
+      #@ options_router = "{}-options".format(router_console)
+      #@ browser_mws = []
+      #@ for mw in minio_console_middlewares:
+      #@   if mw == "forward-auth@docker":
+      #@     browser_mws.append("{}@docker".format(oauth2_errors_mw))
+      #@   end
+      #@   browser_mws.append(mw)
+      #@ end
+      #@ options_mws = []
+      #@ for mw in minio_console_middlewares:
+      #@   if mw != "forward-auth@docker" and not mw.endswith("-oauth2@docker"):
+      #@     options_mws.append(mw)
+      #@   end
+      #@ end
+      #! Document navigations redirect to login with the original URL.
+      #! XHR, API, and MCP clients do not match this rule, so they get a real 401.
+      - "traefik.http.routers.(@= browser_router @).rule=((@= router_rule @)) && !Method(`OPTIONS`) && (Header(`Sec-Fetch-Mode`, `navigate`) || Header(`Sec-Fetch-Dest`, `document`) || (HeaderRegexp(`Accept`, `text/html`) && !HeaderRegexp(`Sec-Fetch-Mode`, `.+`)))"
+      #! Priority floor is 700: above the longest expanded main rule in this repo
+      #! (547 characters at a 253-character DNS name) and below explicit bypasses
+      #! such as /mcp at 1000. len(router_rule) only ranks a longer sibling higher.
+      - "traefik.http.routers.(@= browser_router @).priority=(@= str(700 + len(router_rule)) @)"
+      - "traefik.http.routers.(@= browser_router @).entrypoints=(@= traefik_entrypoint @)"
+      - "traefik.http.routers.(@= browser_router @).service=(@= router_console @)"
+      - "traefik.http.routers.(@= browser_router @).middlewares=(@= ','.join(browser_mws) @)"
+      #! Preflight has no session cookie. Skip forward-auth and headauth so the app answers OPTIONS.
+      - "traefik.http.routers.(@= options_router @).rule=((@= router_rule @)) && Method(`OPTIONS`)"
+      - "traefik.http.routers.(@= options_router @).priority=(@= str(701 + len(router_rule)) @)"
+      - "traefik.http.routers.(@= options_router @).entrypoints=(@= traefik_entrypoint @)"
+      - "traefik.http.routers.(@= options_router @).service=(@= router_console @)"
+      - "traefik.http.routers.(@= options_router @).middlewares=(@= ','.join(options_mws) @)"
+      #@ if enable_mtls_auth:
+      - "traefik.http.routers.(@= browser_router @).tls.options=step_ca_mTLS@file"
+      - "traefik.http.routers.(@= options_router @).tls.options=step_ca_mTLS@file"
+      #@ end
+      #@ end

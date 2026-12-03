@@ -103,7 +103,8 @@
 #@   middlewares = []
 #@   labels.append("backup-volume.stop-during-backup=true")
 #@   labels.append("traefik.enable=true")
-#@   labels.append("traefik.http.routers.{}.rule=Host(`{}`)".format(router, traefik_host))
+#@   router_rule = "Host(`" + str(traefik_host) + "`)"
+#@   labels.append("traefik.http.routers.{}.rule={}".format(router, router_rule))
 #@   labels.append("traefik.http.routers.{}.entrypoints={}".format(router, traefik_entrypoint))
 #@   middlewares.append("{}-ipallowlist".format(router))
 #@   labels.append("traefik.http.middlewares.{}-ipallowlist.ipallowlist.sourcerange={}".format(router, ip_sourcerange))
@@ -115,15 +116,19 @@
 #@   if enable_oauth2:
 #@     oauth2_mw = "{}-oauth2".format(router)
 #@     oauth2_errors_mw = "{}-oauth2-errors".format(router)
-#@     labels.append("traefik.http.middlewares.{}.plugin.headauth.header.name=X-Auth-Request-Groups".format(oauth2_mw))
-#@     labels.append("traefik.http.middlewares.{}.plugin.headauth.allowed[0]={}".format(oauth2_mw, authorized_group))
+#@     oauth2_group = authorized_group.strip()
+#@     if len(oauth2_group) > 0:
+#@       labels.append("traefik.http.middlewares.{}.plugin.headauth.header.name=X-Auth-Request-Groups".format(oauth2_mw))
+#@       labels.append("traefik.http.middlewares.{}.plugin.headauth.allowed[0]={}".format(oauth2_mw, oauth2_group))
+#@     end
 #@     labels.append("traefik.http.middlewares.{}.errors.status=401".format(oauth2_errors_mw))
 #@     labels.append("traefik.http.middlewares.{}.errors.service=oauth2-proxy@docker".format(oauth2_errors_mw))
-#@     labels.append("traefik.http.middlewares.{}.errors.query=/oauth2/start?rd=https%3A%2F%2F{}".format(oauth2_errors_mw, traefik_host))
+#@     labels.append("traefik.http.middlewares.{}.errors.query=/oauth2/start?rd={{url}}".format(oauth2_errors_mw))
 #@     labels.append("traefik.http.middlewares.{}.errors.statusrewrites.401=302".format(oauth2_errors_mw))
-#@     middlewares.append("{}@docker".format(oauth2_errors_mw))
 #@     middlewares.append("forward-auth@docker")
-#@     middlewares.append("{}@docker".format(oauth2_mw))
+#@     if len(oauth2_group) > 0:
+#@       middlewares.append("{}@docker".format(oauth2_mw))
+#@     end
 #@   end
 #@   if enable_mtls_auth:
 #@     labels.append("traefik.http.routers.{}.tls.options=step_ca_mTLS@file".format(router))
@@ -134,6 +139,40 @@
 #@     middlewares.append("mtls-header@file")
 #@   end
 #@   labels.append("traefik.http.routers.{}.middlewares={}".format(router, ",".join(middlewares)))
+#@   if enable_oauth2:
+#@     browser_router = "{}-browser".format(router)
+#@     options_router = "{}-options".format(router)
+#@     browser_mws = []
+#@     for mw in middlewares:
+#@       if mw == "forward-auth@docker":
+#@         browser_mws.append("{}@docker".format(oauth2_errors_mw))
+#@       end
+#@       browser_mws.append(mw)
+#@     end
+#@     options_mws = []
+#@     for mw in middlewares:
+#@       if mw != "forward-auth@docker" and not mw.endswith("-oauth2@docker"):
+#@         options_mws.append(mw)
+#@       end
+#@     end
+#@     labels.append("traefik.http.routers.{}.rule=({}) && !Method(`OPTIONS`) && (Header(`Sec-Fetch-Mode`, `navigate`) || Header(`Sec-Fetch-Dest`, `document`) || (HeaderRegexp(`Accept`, `text/html`) && !HeaderRegexp(`Sec-Fetch-Mode`, `.+`)))".format(browser_router, router_rule))
+#@     #! Priority floor is 700: above the longest expanded main rule in this repo
+#@     #! (547 characters at a 253-character DNS name) and below explicit bypasses
+#@     #! such as /mcp at 1000. len(router_rule) only ranks a longer sibling higher.
+#@     labels.append("traefik.http.routers.{}.priority={}".format(browser_router, 700 + len(router_rule)))
+#@     labels.append("traefik.http.routers.{}.entrypoints={}".format(browser_router, traefik_entrypoint))
+#@     labels.append("traefik.http.routers.{}.service={}".format(browser_router, router))
+#@     labels.append("traefik.http.routers.{}.middlewares={}".format(browser_router, ",".join(browser_mws)))
+#@     labels.append("traefik.http.routers.{}.rule=({}) && Method(`OPTIONS`)".format(options_router, router_rule))
+#@     labels.append("traefik.http.routers.{}.priority={}".format(options_router, 701 + len(router_rule)))
+#@     labels.append("traefik.http.routers.{}.entrypoints={}".format(options_router, traefik_entrypoint))
+#@     labels.append("traefik.http.routers.{}.service={}".format(options_router, router))
+#@     labels.append("traefik.http.routers.{}.middlewares={}".format(options_router, ",".join(options_mws)))
+#@     if enable_mtls_auth:
+#@       labels.append("traefik.http.routers.{}.tls.options=step_ca_mTLS@file".format(browser_router))
+#@       labels.append("traefik.http.routers.{}.tls.options=step_ca_mTLS@file".format(options_router))
+#@     end
+#@   end
 #@   labels.append("traefik.http.services.{}.loadbalancer.server.port={}".format(router, server_port))
 #@   if models_host_path != "":
 #@     volumes = ["{}:/models".format(models_host_path)]
