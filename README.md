@@ -5,7 +5,7 @@
 
 d.rymcg.tech is a collection of open-source Docker Compose projects
 and command line tools to manage your remote Docker services from your
-workstation.
+workstation or by an agent.
 
 ## Features
 
