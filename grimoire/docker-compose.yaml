@@ -7,7 +7,9 @@
 # unsupported: there is no built-in login. The access-control boundary is
 # the Traefik auth middleware rendered per-instance in
 # docker-compose.instance.yaml (basic auth, oauth2-proxy or mTLS), so no
-# ports are published here.
+# ports are published here. GRIMOIRE_MCP_BYPASS_AUTH can add a second
+# router for /mcp that keeps TLS and the IP allowlist and leaves that
+# path to Grimoire's Bearer integration tokens. See .env-dist.
 
 services:
   grimoire:
