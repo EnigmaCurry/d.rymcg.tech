@@ -1,0 +1,32 @@
+## Keep oauth2-proxy's authResponseHeaders list from drifting.
+## forward-auth-headers.sh and docker-compose.yaml each name the headers
+## Traefik copies from /oauth2/auth. The test renders both and fails if
+## they disagree, including the optional Authorization entry.
+
+name: Forward-auth headers
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+jobs:
+  forward-auth-headers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ytt
+        run: |
+          set -euo pipefail
+          version="$(jq -r '.dependencies.ytt.version' .tools.lock.json)"
+          arch="$(dpkg --print-architecture)"
+          mkdir -p "${RUNNER_TEMP}/bin"
+          curl -fsSL -o "${RUNNER_TEMP}/bin/ytt" \
+            "https://github.com/vmware-tanzu/carvel-ytt/releases/download/v${version}/ytt-linux-${arch}"
+          chmod 0755 "${RUNNER_TEMP}/bin/ytt"
+          echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
+          "${RUNNER_TEMP}/bin/ytt" version
+
+      - name: Check authResponseHeaders does not drift
+        run: oauth2-proxy/forward-auth-headers_test.sh

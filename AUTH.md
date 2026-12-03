@@ -9,13 +9,12 @@ OAuth2 uses [oauth2-proxy](https://github.com/EnigmaCurry/d.rymcg.tech/tree/mast
 to delegate authentication via OIDC to an external identity provider
 (eg. a self-deployed Forgejo instance). Accessing an app through OAuth2
 will require all users to login through that external service first.
-Once authenticated, they may be authorized access only if they are a
-member of the OIDC group configured for the app
-(`<APPNAME>_OAUTH2_AUTHORIZED_GROUP`). The group name is whatever the
-OIDC provider puts in the `groups` claim (a Forgejo team name, a
-GitHub org/team, etc.); membership is managed at the provider (no
-Traefik-side config, and no Traefik restart needed to add/remove
-users).
+Once authenticated, access can be limited to one OIDC group
+(`<APPNAME>_OAUTH2_AUTHORIZED_GROUP`). Leave that value blank to allow
+any authenticated IdP user. The group name is whatever the OIDC
+provider puts in the `groups` claim (a Forgejo team name, a GitHub
+org/team, etc.); membership is managed at the provider (no Traefik-side
+config, and no Traefik restart needed to add/remove users).
 
 The authenticated user's email address is forwarded to the app in the
 `X-Auth-Request-Email` header (and basic-auth / mTLS users end up in the
@@ -46,3 +45,17 @@ authorized access to the app only if their login name and password match one
 that you configured for the app. *Note:* Browsers themselves prompt the user
 for their login credentials, not a web page; so if someone is using a password
 manager, it likely won't be able to automate this type of login.
+
+## Upgrade
+
+Two auth changes from the forward-auth work need a reinstall before they
+take effect. `make restart` does not rewrite Traefik labels.
+
+- In `oauth2-proxy/`, run `make install`. That regenerates the
+  `authResponseHeaders` label on the `forward-auth` middleware so a
+  client `Authorization` header is preserved. See
+  [Client Authorization headers](oauth2-proxy/README.md#client-authorization-headers).
+- A blank `<APPNAME>_OAUTH2_AUTHORIZED_GROUP` allows any authenticated
+  IdP user. The previous templates attached a group check with an empty
+  allow list, which denied everyone. Run `make install` in each app that
+  leaves the group blank so its router drops that check.

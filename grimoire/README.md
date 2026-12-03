@@ -78,11 +78,16 @@ only:
 
 - TLS stays on, via the same `GRIMOIRE_TRAEFIK_ENTRYPOINT` as the app.
 - `GRIMOIRE_IP_SOURCERANGE` still applies.
-- The router's middleware list is that IP allowlist alone. oauth2-proxy,
-  the `401` to login redirect, HTTP basic auth, and the mTLS header check
-  stay on the main router. When mTLS is on, this router still sets the
-  same `tls.options`, so the client-certificate requirement applies to
-  `/` and `/mcp`.
+- The router's middleware list is only `GRIMOIRE_IP_SOURCERANGE`.
+  oauth2-proxy, the `401` to login redirect, and HTTP basic auth stay
+  on the main router. `GRIMOIRE_MTLS_AUTHORIZED_CERTS` (the cert-name
+  check) is not applied on `/mcp`.
+- When `GRIMOIRE_MTLS_AUTH=true`, this router sets
+  `tls.options=step_ca_mTLS@file`. Traefik enforces that at the TLS
+  handshake, before the path is known, so a client certificate signed
+  by Step-CA is required. The cert-name check is skipped, so any
+  Step-CA-signed client certificate passes, subject to the IP allowlist
+  and Grimoire's own Bearer token.
 - Grimoire still requires a valid Bearer integration token. A request
   without one gets `401` from Grimoire.
 
@@ -106,9 +111,12 @@ the line is missing, which keeps `/mcp` on the main router.
 
 Leave the setting `false` when every client can pass sentry auth.
 When it is `true`, the IP allowlist is the network control in front of
-the token check. Prefer a LAN or VPN `GRIMOIRE_IP_SOURCERANGE` when the
-host is reachable from the internet. `make install` prints a warning
-when the bypass is on and the allowlist contains `0.0.0.0/0`.
+the token check. When mTLS is also on, the handshake still requires a
+Step-CA client certificate, and `GRIMOIRE_MTLS_AUTHORIZED_CERTS` does
+not limit which of those certificates may call `/mcp`. Prefer a LAN or
+VPN `GRIMOIRE_IP_SOURCERANGE` when the host is reachable from the
+internet. `make install` prints a warning when the bypass is on and the
+allowlist contains `0.0.0.0/0` or `::/0`.
 
 Point the MCP client at `https://<domain>/mcp` with
 `Authorization: Bearer <integration token>` and no other credential.
