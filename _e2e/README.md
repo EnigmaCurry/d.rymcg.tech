@@ -190,12 +190,30 @@ rows (`app:check`):
 * **mosquitto** and **nats:** publish/subscribe with step-ca client certs.
   Also checked: a connection without a cert is refused, and an
   unauthorized client is denied.
-* **oauth2-proxy:** a second whoami instance (`whoami-oauth`) behind OAuth2,
-  driven like a browser by `lib/oauth2_flow.py`:
-  * signed out, you are redirected to Forgejo's login;
+* **oauth2-proxy:** whoami behind OAuth2, driven by `lib/oauth2_flow.py`,
+  plus a blank-group whoami (`whoami-oauth-open`) and a datetime instance
+  (`datetime-oauth`). datetime's template sets no
+  `traefik.http.services` label; its browser and `OPTIONS` routers still
+  set `service=<router>`.
+  * a browser navigation (`Sec-Fetch-Mode: navigate`, or `Accept: text/html`
+    with no `Sec-Fetch-Mode`) redirects to Forgejo, and after login the
+    browser is back on the path and query it asked for;
+  * an API client (`Accept: application/json` or `*/*`, no `Sec-Fetch-*`)
+    gets `401`, not a login redirect;
   * a team member gets in;
-  * a Forgejo user outside the team gets 403;
-  * spoofed identity headers don't pass.
+  * with a group set, a Forgejo user outside the team gets 403; with the
+    group blank, that user gets in;
+  * spoofed identity headers don't pass, and a client `Authorization:
+    Bearer` token does;
+  * a CORS preflight `OPTIONS` reaches the app. A non-preflight `OPTIONS`
+    is recorded with the status Traefik actually returned;
+  * the same browser redirect and API `401` are checked on datetime, and
+    Traefik's log is checked for a missing-service error on those routers.
+
+  `_e2e/oauth2_router_live.sh` runs the same router checks against a local
+  Traefik, and also Grimoire's `/mcp` bypass with mTLS on the main router
+  and not on the `/mcp` router. It needs Docker, not DigitalOcean. The
+  droplet suite does not start it.
 * **woodpecker:** an org member logs in through Forgejo; an outsider is refused.
 * **s3-proxy:** serves an object put into its bucket.
 * **nextcloud:** a restic backup's snapshot lands in minio.
