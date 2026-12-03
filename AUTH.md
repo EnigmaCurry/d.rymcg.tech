@@ -20,6 +20,11 @@ users).
 The authenticated user's email address is forwarded to the app in the
 `X-Auth-Request-Email` header (and basic-auth / mTLS users end up in the
 same header, so apps can trust one header regardless of the auth method).
+A client `Authorization` header, such as a Bearer API token, is forwarded
+to the app as well. oauth2-proxy replaces that header only when
+`OAUTH2_PROXY_SET_AUTHORIZATION_HEADER` or `OAUTH2_PROXY_SET_BASIC_AUTH`
+is enabled. See
+[oauth2-proxy](oauth2-proxy/README.md#client-authorization-headers).
 
 mTLS (Mutual TLS) is an extension of standard TLS where both the client and
 server authenticate each other using certificates. Accessing an app through
