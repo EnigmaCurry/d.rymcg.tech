@@ -134,13 +134,16 @@ services:
       #! /mcp only. Higher than the host router's implicit priority (its rule
       #! length) so Bearer clients are not caught by forward-auth, the
       #! 401-to-login rewrite, or basic auth (which strips Authorization).
-      #! The middleware list is only the IP allowlist. When mTLS is on, this
-      #! router still sets the same tls.options as the main router: TLS is
-      #! chosen at the handshake, before the path is known, and a router on
-      #! the same Host with different options makes Traefik drop client-cert
-      #! enforcement for every router. Grimoire still requires its own Bearer
-      #! token here. Path(`/mcp`) plus PathPrefix(`/mcp/`) matches the MCP
-      #! endpoint and a trailing slash, and does not match /mcp-other.
+      #! The middleware list is only the IP allowlist, so
+      #! GRIMOIRE_MTLS_AUTHORIZED_CERTS (the cert-name check) is skipped:
+      #! any Step-CA-signed client certificate passes, subject to the IP
+      #! allowlist and Grimoire's Bearer token. When mTLS is on, this
+      #! router still sets tls.options=step_ca_mTLS@file. TLS is chosen at
+      #! the handshake, before the path is known, and a router on the same
+      #! Host with different options makes Traefik drop client-cert
+      #! enforcement for every router. Path(`/mcp`) plus PathPrefix(`/mcp/`)
+      #! matches the MCP endpoint and a trailing slash, and does not match
+      #! /mcp-other.
       #@ mcp_router = "{}-mcp".format(router)
       - "traefik.http.routers.(@= mcp_router @).rule=Host(`(@= traefik_host @)`) && (Path(`/mcp`) || PathPrefix(`/mcp/`))"
       - "traefik.http.routers.(@= mcp_router @).priority=1000"

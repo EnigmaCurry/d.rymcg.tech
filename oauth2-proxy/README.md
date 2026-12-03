@@ -177,6 +177,23 @@ to its own upstream. This deployment answers `/oauth2/auth` with
 Use `OAUTH2_PROXY_SET_AUTHORIZATION_HEADER` when the app should receive
 the ID token in `Authorization`.
 
+## Upgrade
+
+Two changes need a reinstall before they take effect on an existing
+server. `make restart` does not rewrite Traefik labels.
+
+- In this directory, run `make install`. That regenerates the
+  `forward-auth` middleware's `authResponseHeaders` label. With
+  `OAUTH2_PROXY_SET_AUTHORIZATION_HEADER` and
+  `OAUTH2_PROXY_SET_BASIC_AUTH` left false, Traefik keeps the client
+  `Authorization` header. An install that still has the previous label,
+  which listed `Authorization`, clears that header before the app sees
+  it.
+- A blank `<APPNAME>_OAUTH2_AUTHORIZED_GROUP` allows any authenticated
+  IdP user. The previous app templates attached `headauth` with an empty
+  allow list, which denied everyone. Run `make install` in each app that
+  leaves the group blank so the rendered router drops that check.
+
 ## Logging out
 
 There is no logout endpoint wired up by default. Session cookies expire
