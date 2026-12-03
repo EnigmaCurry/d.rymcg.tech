@@ -113,10 +113,18 @@ browser router. A logged-in browser whose document request is answered
 can bounce back and loop. API routes are unaffected because those
 clients do not match the browser rule.
 
-Router priority is `len(rule) + 1` (OPTIONS) and `len(rule) + 2`
-(browser). Traefik's default priority is the length of the rule, so
-these sit just above their own router and below a longer sibling rule
-such as a path-specific router.
+Router priority is `701 + len(router_rule)` for OPTIONS and
+`700 + len(router_rule)` for the browser router. The floor of 700 is
+above the longest expanded main rule in this repo: MinIO's
+`Host || HostRegexp` rule is 547 characters when both names are the
+253-character DNS maximum. `len(router_rule)` is only a tie-break so a
+longer sibling rule (a path prefix on the same host) ranks above a
+shorter one. It is not compared with the hostname Traefik sees, because
+at render time that name is still a `${...}` placeholder.
+Explicit bypasses stay above this band: the error-pages catch-all is
+priority 10, registry's public routers are 100, and Grimoire's `/mcp`
+bypass is 1000. The highest value this formula produces here is under
+850.
 
 The `X-Auth-Request-Email` header sent to the app contains the logged-in
 user's email address (as reported by the IdP). Apps that trust this

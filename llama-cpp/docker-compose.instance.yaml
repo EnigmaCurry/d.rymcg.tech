@@ -156,12 +156,15 @@
 #@       end
 #@     end
 #@     labels.append("traefik.http.routers.{}.rule=({}) && !Method(`OPTIONS`) && (Header(`Sec-Fetch-Mode`, `navigate`) || Header(`Sec-Fetch-Dest`, `document`) || (HeaderRegexp(`Accept`, `text/html`) && !HeaderRegexp(`Sec-Fetch-Mode`, `.+`)))".format(browser_router, router_rule))
-#@     labels.append("traefik.http.routers.{}.priority={}".format(browser_router, len(router_rule) + 2))
+#@     #! Priority floor is 700: above the longest expanded main rule in this repo
+#@     #! (547 characters at a 253-character DNS name) and below explicit bypasses
+#@     #! such as /mcp at 1000. len(router_rule) only ranks a longer sibling higher.
+#@     labels.append("traefik.http.routers.{}.priority={}".format(browser_router, 700 + len(router_rule)))
 #@     labels.append("traefik.http.routers.{}.entrypoints={}".format(browser_router, traefik_entrypoint))
 #@     labels.append("traefik.http.routers.{}.service={}".format(browser_router, router))
 #@     labels.append("traefik.http.routers.{}.middlewares={}".format(browser_router, ",".join(browser_mws)))
 #@     labels.append("traefik.http.routers.{}.rule=({}) && Method(`OPTIONS`)".format(options_router, router_rule))
-#@     labels.append("traefik.http.routers.{}.priority={}".format(options_router, len(router_rule) + 1))
+#@     labels.append("traefik.http.routers.{}.priority={}".format(options_router, 701 + len(router_rule)))
 #@     labels.append("traefik.http.routers.{}.entrypoints={}".format(options_router, traefik_entrypoint))
 #@     labels.append("traefik.http.routers.{}.service={}".format(options_router, router))
 #@     labels.append("traefik.http.routers.{}.middlewares={}".format(options_router, ",".join(options_mws)))

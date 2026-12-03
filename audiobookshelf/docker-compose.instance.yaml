@@ -87,13 +87,16 @@ services:
       #! Document navigations redirect to login with the original URL.
       #! XHR, API, and MCP clients do not match this rule, so they get a real 401.
       - "traefik.http.routers.(@= browser_router @).rule=((@= router_rule @)) && !Method(`OPTIONS`) && (Header(`Sec-Fetch-Mode`, `navigate`) || Header(`Sec-Fetch-Dest`, `document`) || (HeaderRegexp(`Accept`, `text/html`) && !HeaderRegexp(`Sec-Fetch-Mode`, `.+`)))"
-      - "traefik.http.routers.(@= browser_router @).priority=(@= str(len(router_rule) + 2) @)"
+      #! Priority floor is 700: above the longest expanded main rule in this repo
+      #! (547 characters at a 253-character DNS name) and below explicit bypasses
+      #! such as /mcp at 1000. len(router_rule) only ranks a longer sibling higher.
+      - "traefik.http.routers.(@= browser_router @).priority=(@= str(700 + len(router_rule)) @)"
       - "traefik.http.routers.(@= browser_router @).entrypoints=(@= traefik_entrypoint @)"
       - "traefik.http.routers.(@= browser_router @).service=(@= router @)"
       - "traefik.http.routers.(@= browser_router @).middlewares=(@= ','.join(browser_mws) @)"
       #! Preflight has no session cookie. Skip forward-auth and headauth so the app answers OPTIONS.
       - "traefik.http.routers.(@= options_router @).rule=((@= router_rule @)) && Method(`OPTIONS`)"
-      - "traefik.http.routers.(@= options_router @).priority=(@= str(len(router_rule) + 1) @)"
+      - "traefik.http.routers.(@= options_router @).priority=(@= str(701 + len(router_rule)) @)"
       - "traefik.http.routers.(@= options_router @).entrypoints=(@= traefik_entrypoint @)"
       - "traefik.http.routers.(@= options_router @).service=(@= router @)"
       - "traefik.http.routers.(@= options_router @).middlewares=(@= ','.join(options_mws) @)"
