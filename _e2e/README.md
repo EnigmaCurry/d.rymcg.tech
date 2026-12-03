@@ -244,10 +244,10 @@ rows (`app:check`):
   ```
 
   `grimoire` depends on `step-ca`, so listing `grimoire` is enough for the
-  basic-auth mTLS suite. Traefik is restarted after it bootstraps step-ca,
-  and the suite waits until that process is newer than
-  `step_ca_intermediate.crt`, which is when `step_ca_mTLS@file` is actually
-  loaded (the file provider does not watch by default).
+  basic-auth mTLS suite. Traefik restarts itself after the step-ca bootstrap
+  (the file provider does not watch by default). The suite waits for that
+  reload: the running process must be newer than `step_ca_intermediate.crt`,
+  which is when `step_ca_mTLS@file` is actually loaded.
 * **woodpecker:** an org member logs in through Forgejo; an outsider is refused.
 * **s3-proxy:** serves an object put into its bucket.
 * **nextcloud:** a restic backup's snapshot lands in minio.

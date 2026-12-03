@@ -1123,7 +1123,12 @@ ok=1
 check mcp-initialize ${ok} "HTTP ${CODE}"
 
 t=$(container_of traefik traefik)
-docker logs "${t}" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "${d}/traefik.log"
+since=$(docker inspect -f '{{.State.StartedAt}}' "${t}" 2>/dev/null || true)
+if [ -n "${since}" ]; then
+  docker logs --since "${since}" "${t}" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "${d}/traefik.log" || true
+else
+  : > "${d}/traefik.log"
+fi
 tls_lines=$(grep -E ' ERR | WRN ' "${d}/traefik.log" | grep -iE 'TLS option|different TLS|default TLSOptions' | grep -i grimoire | head -n 1 | cut -c1-160 || true)
 [ -z "${tls_lines}" ]
 check tls-options-log $? "${tls_lines:-no TLS-options conflict on the grimoire host}"
@@ -1143,14 +1148,20 @@ if __DO_OAUTH__; then
   redirect=$(loc)
   [ "${CODE}" = 401 ] && ! grep -qiE 'oauth2|/login' <<<"${redirect}"
   check oauth-api-401 $? "HTTP ${CODE}"
+  ## goniszewski/grimoire:1.4.0 installs curl (its healthcheck uses it).
+  ## A POST with no Origin is non-browser local traffic. This request still
+  ## sends the instance's CORS origin, the same value the default instance
+  ## sends through Traefik, so an origin allowlist cannot reject it:
+  oorigin=$(_scripts/dotenv -f __OAUTH_ENV__ get GRIMOIRE_CORS_ORIGINS 2>/dev/null || true)
+  oorigin=${oorigin%%,*}
+  [ -n "${oorigin}" ] || oorigin="https://${oauth_host}"
   oc=$(container_of grimoire_oauth grimoire)
   body=$(docker exec "${oc}" curl -fsS -X POST http://127.0.0.1:3210/integration-tokens \
-    -H 'Content-Type: application/json' -d "{\"name\":\"e2e-oauth-$(date +%s)\"}" 2>/dev/null) || body=""
+    -H 'Content-Type: application/json' -H "Origin: ${oorigin}" \
+    -d "{\"name\":\"e2e-oauth-$(date +%s)\"}" 2>"${d}/oauth-token.err") || body=""
   otoken=$(printf '%s' "${body}" | jq -r '.data.token // empty' 2>/dev/null || true)
   [[ "${otoken}" == limp_it_* ]]
   check oauth-integration-token $? "${otoken:0:8}"
-  oorigin=$(_scripts/dotenv -f __OAUTH_ENV__ get GRIMOIRE_CORS_ORIGINS 2>/dev/null || true)
-  oorigin=${oorigin%%,*}
   req POST "https://${oauth_host}/mcp" --resolve "${oauth_host}:443:${ip}" \
     --cert "${d}/e2e.crt" --key "${d}/e2e.key" \
     -H "Origin: ${oorigin}" -H 'Content-Type: application/json' --data-binary @"${d}/init.json"

@@ -1074,11 +1074,9 @@ app_test_vars() {
         ## (the client certs of mosquitto and nats are one level deeper):
         step-ca)
             ## Client certs are one label deeper than the test domain. Grimoire's
-            ## names are included only when that app is selected, so a run that
-            ## does not install it does not rewrite an existing CA policy:
-            local allow="*.${root},*.clients.mosquitto.${root},*.clients.nats.${root}"
-            [[ ",${E2E_APPS}," == *,grimoire,* ]] && allow+=",*.clients.grimoire.${root}"
-            echo "STEP_CA_AUTHORITY_POLICY_X509_ALLOW_DNS=${allow}" ;;
+            ## wildcard stays in the policy even when grimoire is not selected,
+            ## so adding or removing it from the app list does not reinstall step-ca:
+            echo "STEP_CA_AUTHORITY_POLICY_X509_ALLOW_DNS=*.${root},*.clients.mosquitto.${root},*.clients.nats.${root},*.clients.grimoire.${root}" ;;
         ## mTLS in front of the whole host, including /mcp. HTTP basic auth is
         ## the sentry; /mcp skips it (GRIMOIRE_MCP_BYPASS_AUTH) and Grimoire
         ## checks the bearer token itself. The hash is filled in before
@@ -1533,8 +1531,25 @@ printf "%-36s\0" e2eprobe >&3; IFS= read -r -t 5 -N 1 b <&3 || exit 1; printf "%
         PROBE_URL="https://${host}/"
         local kflag=""
         [[ "${E2E_ACME_CA}" == *staging* ]] && kflag="-k"
-        ## The certs are issued after install. Before that, CODE=nocert and
-        ## this probe fails, which is what makes the first run install:
+        ## The client cert is --not-after 1h. Reissue it when it is missing or
+        ## expires within 5 minutes, before this probe. An expired cert fails
+        ## the handshake and would reinstall a grimoire that is already fine.
+        ## Issuance needs step-ca; if that is not up yet, the probe below
+        ## reports nocert and the first install proceeds:
+        local cert_state
+        cert_state=$(e2e_remote_sh "set +e
+d=\$HOME/.cache/e2e-grimoire
+if [ -f \"\${d}/e2e.crt\" ] && openssl x509 -in \"\${d}/e2e.crt\" -checkend 300 -noout >/dev/null 2>&1; then
+  echo fresh
+else
+  echo stale
+fi" 2>/dev/null || echo stale)
+        if [[ "${cert_state}" != *fresh* ]]; then
+            e2e_remote_sh "$(client_certs_snippet "${E2E_GRIMOIRE_CERT_DIR}" \
+                "e2e.clients.${host}" "outsider.clients.${host}")" >/dev/null 2>&1 || true
+        fi
+        ## Before the first install the cert may still be absent. CODE=nocert
+        ## fails this probe, which is what makes that run install:
         out=$(e2e_remote_sh "set +e
 d=\$HOME/.cache/e2e-grimoire
 if [ ! -f \"\${d}/e2e.crt\" ]; then echo CODE=nocert; exit 0; fi
