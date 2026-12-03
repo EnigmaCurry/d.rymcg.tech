@@ -47,6 +47,9 @@ services:
       #@ enabled_middlewares.append("{}-basicauth".format(router))
       - "traefik.http.middlewares.(@= router @)-basicauth.basicauth.users=(@= http_auth @)"
       - "traefik.http.middlewares.(@= router @)-basicauth.basicauth.headerField=X-Auth-Request-Email"
+      #! Grimoire rejects any Authorization header that is not a Bearer integration token.
+      #! Drop Traefik's Basic credential before the request is forwarded.
+      - "traefik.http.middlewares.(@= router @)-basicauth.basicauth.removeheader=true"
       #@ end
 
       #@ if enable_oauth2:

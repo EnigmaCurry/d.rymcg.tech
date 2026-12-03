@@ -47,6 +47,14 @@ Anything that talks to the daemon (the web UI, the bookmarklet, the REST
 API, MCP) is reached through the same authenticated URL, because the
 daemon serves the frontend and the API from one origin.
 
+When HTTP Basic Auth is enabled, Traefik strips the `Authorization`
+header before forwarding the request. Grimoire rejects a non-Bearer
+`Authorization` header (`Authorization must use a bearer integration
+token`), so the Basic credential must not be passed through. A client
+that also needs `Authorization: Bearer ...` (an integration token, such
+as MCP) cannot send that header alongside HTTP Basic Auth. Use OAuth2
+or mTLS for those clients.
+
 ## Install
 
 ```
@@ -80,7 +88,9 @@ settings live in the volume.
 - REST API reference: <https://github.com/goniszewski/grimoire/blob/main/API.md>
 - MCP: `https://<domain>/mcp`, with a bearer token created under
   **Settings → Browser Integration** (or `POST /integration-tokens`).
-  Behind the proxy, the client must also pass the proxy's auth.
+  Behind the proxy, the client must also pass the proxy's auth. Do not
+  combine that bearer token with HTTP Basic Auth: Traefik removes the
+  `Authorization` header in that mode, so use OAuth2 or mTLS instead.
 
 ## Backup
 
