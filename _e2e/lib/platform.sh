@@ -29,6 +29,13 @@ E2E_OIDC_APP=e2e-oauth2-proxy
 ## The whoami instance protected by OAuth2 (separate from the plain whoami):
 E2E_OAUTH2_INSTANCE=oauth
 E2E_OAUTH2_HOST() { echo "whoami-oauth.${E2E_ROOT_DOMAIN}"; }
+## Same app with a blank authorized group: any authenticated user is allowed.
+E2E_OAUTH2_OPEN_INSTANCE=oauth-open
+E2E_OAUTH2_OPEN_HOST() { echo "whoami-oauth-open.${E2E_ROOT_DOMAIN}"; }
+## datetime defines no traefik.http.services label. Its browser and OPTIONS
+## routers still set service=<router>, which is the case #817 has to survive.
+E2E_DATETIME_OAUTH_INSTANCE=oauth
+E2E_DATETIME_OAUTH_HOST() { echo "datetime-oauth.${E2E_ROOT_DOMAIN}"; }
 
 ## The whoami instance published as a Tor hidden service (by the tor app):
 E2E_TOR_INSTANCE=tor
@@ -283,11 +290,32 @@ make -C whoami install instance=${inst}
 make -C whoami wait TIMEOUT=${E2E_TIMEOUT} instance=${inst}"
 }
 
+install_datetime_oauth() {
+    ## datetime with OAuth2. The template has no explicit Traefik service,
+    ## so the browser router's service=<router> label is the implicit-service case:
+    local inst="${E2E_DATETIME_OAUTH_INSTANCE}" host
+    host=$(E2E_DATETIME_OAUTH_HOST)
+    local envf="datetime/.env_${E2E_NAME}_${inst}"
+    echo "Installing datetime instance '${inst}' (${host}) ..."
+    e2e_remote_sh "test -f ${envf} || make -C datetime config-dist instance=${inst}
+_scripts/reconfigure ${envf} DATETIME_TRAEFIK_HOST=${host} DATETIME_INSTANCE=${inst} \
+  DATETIME_OAUTH2=true DATETIME_OAUTH2_AUTHORIZED_GROUP=${E2E_OIDC_ORG}:${E2E_OIDC_TEAM} \
+  DATETIME_IP_SOURCERANGE=${APP_SOURCERANGE}
+make -C datetime override instance=${inst}
+make -C datetime install instance=${inst}
+make -C datetime wait TIMEOUT=${E2E_TIMEOUT} instance=${inst}"
+}
+
 platform_setup_oauth2_whoami() {
     ## whoami with OAuth2 turned on, authorized for the e2e team only:
     install_whoami_instance "${E2E_OAUTH2_INSTANCE}" "$(E2E_OAUTH2_HOST)" \
         WHOAMI_OAUTH2=true "WHOAMI_OAUTH2_AUTHORIZED_GROUP=${E2E_OIDC_ORG}:${E2E_OIDC_TEAM}" \
         "WHOAMI_IP_SOURCERANGE=${APP_SOURCERANGE}"
+    ## Blank group: forward-auth still runs, headauth does not.
+    install_whoami_instance "${E2E_OAUTH2_OPEN_INSTANCE}" "$(E2E_OAUTH2_OPEN_HOST)" \
+        WHOAMI_OAUTH2=true "WHOAMI_OAUTH2_AUTHORIZED_GROUP=" \
+        "WHOAMI_IP_SOURCERANGE=${APP_SOURCERANGE}"
+    install_datetime_oauth
 }
 
 platform_setup_tor_whoami() {
@@ -379,6 +407,8 @@ app_functional_tests() {
         mosquitto) test_mosquitto ;;
         nats) test_nats ;;
         oauth2-proxy) test_oauth2 oauth2-proxy "https://$(E2E_OAUTH2_HOST)/"
+                      test_oauth2 oauth2-open "https://$(E2E_OAUTH2_OPEN_HOST)/"
+                      test_oauth2_routers
                       test_oauth2_proxy_step_ca ;;
         woodpecker) test_oauth2 woodpecker "https://woodpecker.${E2E_ROOT_DOMAIN}/" ;;
         s3-proxy) test_s3_proxy ;;
@@ -567,10 +597,16 @@ grep -qi 'permissions violation' ${d}/denied; check subject-denied \$? \"sub for
 }
 
 test_oauth2() {
-    ## test_oauth2 <oauth2-proxy|woodpecker> <url> - the login flow runs from
-    ## this machine (outside the droplet), like a browser would: see
-    ## oauth2_flow.py for the checks:
+    ## test_oauth2 <oauth2-proxy|oauth2-open|woodpecker> <url> - the login flow
+    ## runs from this machine (outside the droplet), like a browser would: see
+    ## oauth2_flow.py for the checks. oauth2-open is the blank-group whoami.
     local target="$1" url="$2" out name st detail
+    local py_target="${target}"
+    local extra=()
+    if [[ "${target}" == "oauth2-open" ]]; then
+        py_target=oauth2-proxy
+        extra=(--blank-group)
+    fi
     local member_pw outsider_pw
     member_pw=$(platform_get OIDC_MEMBER_PASSWORD)
     outsider_pw=$(platform_get OIDC_OUTSIDER_PASSWORD)
@@ -578,8 +614,9 @@ test_oauth2() {
     [[ "${E2E_ACME_CA}" == *staging* ]] && insecure=(--insecure)
     out=$(E2E_MEMBER_PASSWORD="${member_pw}" E2E_OUTSIDER_PASSWORD="${outsider_pw}" \
           uv run --quiet --no-project --with requests python3 -I "${E2E_DIR}/lib/oauth2_flow.py" \
-          --target "${target}" --app-url "${url}" --root-domain "${E2E_ROOT_DOMAIN}" --ip "${DROPLET_IP}" \
-          --member "${E2E_OIDC_MEMBER}" --outsider "${E2E_OIDC_OUTSIDER}" "${insecure[@]}" 2>&1 || true)
+          --target "${py_target}" --app-url "${url}" --root-domain "${E2E_ROOT_DOMAIN}" --ip "${DROPLET_IP}" \
+          --member "${E2E_OIDC_MEMBER}" --outsider "${E2E_OIDC_OUTSIDER}" \
+          "${extra[@]}" "${insecure[@]}" 2>&1 || true)
     echo "${out}" | grep -v '^CHECK ' || true
     if ! grep -q '^CHECK ' <<< "${out}"; then
         record_test FAIL "${target}:login-flow" "${url}" "test script failed"
@@ -588,6 +625,87 @@ test_oauth2() {
     while read -r _ name st detail; do
         record_test "${st}" "${target}:${name}" "${url}" "${detail}"
     done < <(grep '^CHECK ' <<< "${out}")
+}
+
+test_oauth2_routers() {
+    ## Browser redirect vs API 401 on an explicit-service app (whoami) and an
+    ## implicit-service app (datetime). Also CORS preflight vs a plain OPTIONS.
+    local insecure=()
+    [[ "${E2E_ACME_CA}" == *staging* ]] && insecure=(-k)
+    _oauth_router_probe explicit "$(E2E_OAUTH2_HOST)" "${insecure[@]}"
+    _oauth_router_probe implicit "$(E2E_DATETIME_OAUTH_HOST)" "${insecure[@]}"
+    _oauth_router_logs
+}
+
+_oauth_router_probe() {
+    ## _oauth_router_probe <explicit|implicit> <host> [curl args...]
+    local kind="$1" host="$2"
+    shift 2
+    local url="https://${host}/return?x=1&y=two"
+    local hdr code loc
+    hdr=$(curl -sS -D - -o /dev/null --max-time 20 "$@" \
+        --resolve "${host}:443:${DROPLET_IP}" \
+        -H 'Accept: text/html' -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Dest: document' \
+        "${url}" 2>&1 || true)
+    code=$(grep -m1 -E '^HTTP/' <<< "${hdr}" | awk '{print $2}')
+    loc=$(grep -i -m1 '^location:' <<< "${hdr}" | cut -d' ' -f2- | tr -d '\r')
+    if [[ "${code}" =~ ^30[12378]$ ]] && grep -qiE 'oauth2|/login|rd=' <<< "${loc}"; then
+        record_test PASS "oauth2-${kind}:browser-302" "${url}" "HTTP ${code} ${loc:0:70}"
+    else
+        record_test FAIL "oauth2-${kind}:browser-302" "${url}" "HTTP ${code:-none} ${loc:0:70}"
+    fi
+    hdr=$(curl -sS -D - -o /dev/null --max-time 20 "$@" \
+        --resolve "${host}:443:${DROPLET_IP}" \
+        -H 'Accept: application/json' "${url}" 2>&1 || true)
+    code=$(grep -m1 -E '^HTTP/' <<< "${hdr}" | awk '{print $2}')
+    loc=$(grep -i -m1 '^location:' <<< "${hdr}" | cut -d' ' -f2- | tr -d '\r')
+    if [[ "${code}" == "401" ]] && ! grep -qiE 'oauth2|/login' <<< "${loc}"; then
+        record_test PASS "oauth2-${kind}:api-401" "${url}" "HTTP ${code}"
+    else
+        record_test FAIL "oauth2-${kind}:api-401" "${url}" "HTTP ${code:-none} location=${loc:0:50}"
+    fi
+    hdr=$(curl -sS -D - -o /dev/null --max-time 20 -X OPTIONS "$@" \
+        --resolve "${host}:443:${DROPLET_IP}" \
+        -H 'Origin: https://example.com' -H 'Access-Control-Request-Method: POST' \
+        -H 'Access-Control-Request-Headers: authorization' \
+        "https://${host}/" 2>&1 || true)
+    code=$(grep -m1 -E '^HTTP/' <<< "${hdr}" | awk '{print $2}')
+    loc=$(grep -i -m1 '^location:' <<< "${hdr}" | cut -d' ' -f2- | tr -d '\r')
+    local challenged=0
+    [[ "${code}" == "401" ]] && challenged=1
+    [[ "${code}" =~ ^30 ]] && grep -qiE 'oauth2|/login' <<< "${loc}" && challenged=1
+    if [[ "${challenged}" == "1" ]]; then
+        record_test FAIL "oauth2-${kind}:options-preflight" "https://${host}/" "HTTP ${code} ${loc:0:50}"
+    elif [[ -n "${code}" ]]; then
+        record_test PASS "oauth2-${kind}:options-preflight" "https://${host}/" "HTTP ${code} (reached the app)"
+    else
+        record_test FAIL "oauth2-${kind}:options-preflight" "https://${host}/" "no response"
+    fi
+    hdr=$(curl -sS -D - -o /dev/null --max-time 20 -X OPTIONS "$@" \
+        --resolve "${host}:443:${DROPLET_IP}" \
+        "https://${host}/not-preflight" 2>&1 || true)
+    code=$(grep -m1 -E '^HTTP/' <<< "${hdr}" | awk '{print $2}')
+    if [[ "${code}" == "401" ]]; then
+        record_test PASS "oauth2-${kind}:options-non-preflight" "https://${host}/not-preflight" "HTTP 401"
+    else
+        record_test FAIL "oauth2-${kind}:options-non-preflight" "https://${host}/not-preflight" "HTTP ${code:-none}"
+    fi
+}
+
+_oauth_router_logs() {
+    ## Traefik drops a router whose service label points nowhere. That shows
+    ## up here, and as a failed browser-302 above.
+    local out
+    out=$(e2e_remote_sh "c=\$(docker ps -q --filter label=com.docker.compose.project=traefik --filter label=com.docker.compose.service=traefik | head -n 1)
+test -n \"\${c}\" || { echo 'NO_TRAEFIK'; exit 0; }
+docker logs \"\${c}\" 2>&1 | grep -E 'datetime-oauth-datetime|whoami-oauth-whoami|whoami-oauth-open-whoami' | grep -iE 'error|does not exist|port is missing|could not' | tail -n 20" 2>/dev/null || true)
+    if grep -q 'NO_TRAEFIK' <<< "${out}"; then
+        record_test FAIL oauth2-routers:traefik-log "traefik://logs" "traefik container not found"
+    elif [[ -n "${out// }" ]]; then
+        record_test FAIL oauth2-routers:traefik-log "traefik://logs" "${out:0:160}"
+    else
+        record_test PASS oauth2-routers:traefik-log "traefik://logs" "no service errors for the oauth routers"
+    fi
 }
 
 test_s3_proxy() {

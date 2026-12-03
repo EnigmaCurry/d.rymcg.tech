@@ -17,17 +17,19 @@ wizard by default.
   `auth.${ROOT_DOMAIN}`).
 - Registers a Traefik middleware named `forward-auth@docker` that guards
   any app router it's applied to.
-- On an unauthenticated request, redirects the user to the upstream OIDC
-  provider (Forgejo) to log in.
+- On an unauthenticated browser navigation, redirects the user to the
+  upstream OIDC provider to log in. Other clients receive `401`.
 - On success, sets a session cookie scoped to `.${ROOT_DOMAIN}` so a single
   login covers every app on this server.
 - Emits `X-Auth-Request-Email`, `X-Auth-Request-User`,
   `X-Auth-Request-Preferred-Username`, and `X-Auth-Request-Groups` headers
   into the request going to the downstream app, so apps can identify the
-  logged-in user from a trusted header. Each protected app defines its
-  own inline group-membership check middleware that reads
-  `X-Auth-Request-Groups` and rejects the request if the user isn't a
-  member of the configured OIDC group.
+  logged-in user from a trusted header. When an app sets
+  `<APPNAME>_OAUTH2_AUTHORIZED_GROUP`, it also attaches a group-membership
+  check that reads `X-Auth-Request-Groups` and rejects the request if the
+  user isn't a member of that group. A blank group skips that check:
+  `forward-auth` still requires a login, and any authenticated user is
+  allowed.
 
 ## Configuration
 
@@ -68,22 +70,61 @@ make logs
 
 ## How the middleware is used by apps
 
-Apps enable sentry auth by setting `<APPNAME>_OAUTH2=true` and
-`<APPNAME>_OAUTH2_AUTHORIZED_GROUP=<groupname>` in their `.env`, then
-reinstalling. Each app's ytt template renders three Traefik middlewares
-onto its router:
-
-- `oauth2-errors` (per-app) — catches 401 responses from forward-auth and
-  redirects the browser to the sign-in flow.
-- `forward-auth@docker` (this container) — identity check via oauth2-proxy.
-- `<app>-oauth2` (per-app) — group-membership check reading
-  `X-Auth-Request-Groups`, rejecting requests whose user isn't a member
-  of `<APPNAME>_OAUTH2_AUTHORIZED_GROUP`.
+Apps enable sentry auth by setting `<APPNAME>_OAUTH2=true` in their
+`.env`, then reinstalling. `<APPNAME>_OAUTH2_AUTHORIZED_GROUP` is
+optional. Leave it blank to allow every authenticated user. Set it to
+require membership in one OIDC group.
 
 The group name is matched against whatever your OIDC provider puts in
 the `groups` claim: a Forgejo team name, a GitHub org or `org:team`, a
-GitLab group path, etc. Membership is managed entirely at the provider —
-adding/removing users doesn't require any Traefik change.
+GitLab group path, an Authentik group, etc. Membership is managed
+entirely at the provider — adding/removing users doesn't require any
+Traefik change. Providers that do not emit a `groups` claim (Authentik's
+default blueprint is one) need the group left blank, or every login
+ends in `403`.
+
+Each app's ytt template renders the same routers:
+
+- The main router carries `forward-auth@docker` (the identity check) and,
+  only when a group is set, `<app>-oauth2` (the `headauth` check on
+  `X-Auth-Request-Groups`). An unauthenticated API, MCP, or XHR client
+  gets forward-auth's `401`, including any `WWW-Authenticate` header.
+  A `401` from the app itself is returned unchanged.
+- A higher-priority **browser** router matches document navigations
+  (`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`, or
+  `Accept: text/html` when `Sec-Fetch-Mode` is absent). It adds the
+  per-app `oauth2-errors` middleware, which rewrites that `401` to a
+  `302` at `/oauth2/start?rd={url}`. `{url}` is Traefik's escaped
+  request URL (scheme, host, path, and query), so login returns to the
+  original deep link instead of the site root. This needs Traefik
+  `v3.5.2` or newer; this repo's image is `traefik:v3.7`. On `v3.7.13`
+  and later the scheme also follows `X-Forwarded-Proto`.
+- A higher-priority **OPTIONS** router matches the same host rule with
+  `Method(OPTIONS)` and does not attach forward-auth or headauth. Browser
+  CORS preflights are sent with no session cookie; the app answers them
+  itself. `skip-auth-preflight` on oauth2-proxy does not help here:
+  Traefik's forwardAuth subrequest defaults to `GET`, so oauth2-proxy
+  never sees `OPTIONS`.
+
+Traefik's `errors` middleware cannot tell a forward-auth `401` from a
+`401` produced by the app. That is why the redirect lives only on the
+browser router. A logged-in browser whose document request is answered
+`401` by the app is still sent through login, and a still-valid session
+can bounce back and loop. API routes are unaffected because those
+clients do not match the browser rule.
+
+Router priority is `701 + len(router_rule)` for OPTIONS and
+`700 + len(router_rule)` for the browser router. The floor of 700 is
+above the longest expanded main rule in this repo: MinIO's
+`Host || HostRegexp` rule is 547 characters when both names are the
+253-character DNS maximum. `len(router_rule)` is only a tie-break so a
+longer sibling rule (a path prefix on the same host) ranks above a
+shorter one. It is not compared with the hostname Traefik sees, because
+at render time that name is still a `${...}` placeholder.
+Explicit bypasses stay above this band: the error-pages catch-all is
+priority 10, registry's public routers are 100, and Grimoire's `/mcp`
+bypass is 1000. The highest value this formula produces here is under
+850.
 
 The `X-Auth-Request-Email` header sent to the app contains the logged-in
 user's email address (as reported by the IdP). Apps that trust this
@@ -91,6 +132,50 @@ header can use it to identify the user and enforce their own fine-grained
 permissions. (Note: this is a change from the older `traefik-forward-auth`
 setup, which emitted `X-Forwarded-User` — downstream apps configured to
 trust that header need to be pointed at `X-Auth-Request-Email` instead.)
+
+## Client Authorization headers
+
+`forward-auth` copies these response headers from `/oauth2/auth` onto the
+request that reaches the app:
+
+`X-Auth-Request-User`, `X-Auth-Request-Email`,
+`X-Auth-Request-Preferred-Username`, `X-Auth-Request-Groups`,
+`X-Forwarded-User`, `X-Forwarded-Email`,
+`X-Forwarded-Preferred-Username`, `X-Forwarded-Groups`, `Remote-User`,
+`Remote-Email`, `Remote-Groups`.
+
+Traefik replaces each listed header with the value oauth2-proxy returned,
+and clears it when oauth2-proxy sent nothing. That is what stops a client
+from spoofing the identity headers.
+
+`Authorization` is left off that list unless you opt in. oauth2-proxy does
+not send `Authorization` on `/oauth2/auth` while
+`OAUTH2_PROXY_SET_AUTHORIZATION_HEADER` and `OAUTH2_PROXY_SET_BASIC_AUTH`
+are false, so listing the name would delete a client
+`Authorization: Bearer ...` token before the app could see it. API keys
+and app integration tokens (for example Grimoire MCP) need that header to
+arrive intact. The session cookie is still what authenticates the user to
+the proxy.
+
+To have oauth2-proxy set `Authorization`, and have Traefik install that
+value in place of the client's, set one flag and reinstall (`make install`
+regenerates the middleware label; `make restart` does not):
+
+- `OAUTH2_PROXY_SET_AUTHORIZATION_HEADER=true` sends
+  `Authorization: Bearer <id_token>`.
+- `OAUTH2_PROXY_SET_BASIC_AUTH=true` sends `Authorization: Basic ...` for
+  the logged-in user. Set `OAUTH2_PROXY_BASIC_AUTH_PASSWORD` to the
+  password placed in that header.
+
+Enable at most one of them. Leave both false for the apps in this
+repository: they identify the user from `X-Auth-Request-Email` and
+`X-Auth-Request-Groups`.
+
+`OAUTH2_PROXY_PASS_AUTHORIZATION_HEADER` applies when oauth2-proxy proxies
+to its own upstream. This deployment answers `/oauth2/auth` with
+`static://202`, so that flag does not change the headers Traefik copies.
+Use `OAUTH2_PROXY_SET_AUTHORIZATION_HEADER` when the app should receive
+the ID token in `Authorization`.
 
 ## Logging out
 

@@ -1,0 +1,14 @@
+#! Override for forward-auth's authResponseHeaders.
+#! `make override` / `make install` fills auth_response_headers from
+#! forward-auth-headers.sh. That list always includes the identity headers.
+#! It includes Authorization only when oauth2-proxy is configured to set
+#! that header (OAUTH2_PROXY_SET_AUTHORIZATION_HEADER or
+#! OAUTH2_PROXY_SET_BASIC_AUTH). Listing Authorization otherwise makes
+#! Traefik delete a client Bearer token.
+
+#@ load("@ytt:data", "data")
+#@yaml/text-templated-strings
+services:
+  oauth2-proxy:
+    labels:
+      - "traefik.http.middlewares.forward-auth.forwardAuth.authResponseHeaders=(@= data.values.auth_response_headers @)"
