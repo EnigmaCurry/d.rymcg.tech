@@ -5,7 +5,7 @@
 
 d.rymcg.tech is a collection of open-source Docker Compose projects
 and command line tools to manage your remote Docker services from your
-workstation.
+workstation or by an agent.
 
 ## Features
 
@@ -138,6 +138,10 @@ Follow these topical guides to get started:
  * [RCLONE.md](RCLONE.md) - create Docker volumes on top of remote/cloud storage (S3, SFTP, Dropbox, etc.)
  * [ARCHIVE.md](ARCHIVE.md) - how to archive and restore all Docker images offline.
  * [_e2e/README.md](_e2e/README.md) - automated end-to-end test / installer that provisions a DigitalOcean droplet and installs the full stack (or just a workstation).
+ * [_scripts/drtctl/README.md](_scripts/drtctl/README.md) - non-interactive helper for a server that keeps the repo and `.env` files on the host (the same sworkstation model as `_e2e`). DigitalOcean is the first provider. Assistant instructions: [DRTCTL_AGENT.md](DRTCTL_AGENT.md). A shell-capable assistant can set up a new server from this prompt:
+
+   > Read https://raw.githubusercontent.com/EnigmaCurry/d.rymcg.tech/master/DRTCTL_AGENT.md and set up a new d.rymcg.tech server for you to manage as my agent.
+   
  * [LICENSE.txt](LICENSE.txt) - the license for this project.
  * [Portable Docker: Build and Deploy Anywhere with WireGuard Tunneling](https://book.rymcg.tech/portable-docker/index.html) - a book about running a public Docker server at home, or while roaming, behind restrictive NAT routers, with the help from a public wireguard sentry server running in the cloud.
 

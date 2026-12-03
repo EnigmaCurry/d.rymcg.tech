@@ -8,6 +8,10 @@ command.
 Note: this doc leaves out a lot of important bits. Read the main
 [d.rymcg.tech README](README.md) to fill in those gaps!
 
+Gumdrop keeps configuration on the workstation. For a server where the
+d.rymcg.tech checkout and every `.env` file live on the droplet, use
+[drtctl](_scripts/drtctl/README.md) instead.
+
 ## Prerequisites
 
  * A DigitalOcean account with a
