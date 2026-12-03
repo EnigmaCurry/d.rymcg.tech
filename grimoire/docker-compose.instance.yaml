@@ -133,17 +133,23 @@ services:
       #@ if mcp_bypass_auth:
       #! /mcp only. Higher than the host router's implicit priority (its rule
       #! length) so Bearer clients are not caught by forward-auth, the
-      #! 401-to-login rewrite, basic auth (which strips Authorization), or
-      #! mTLS. TLS still comes from the entrypoint. The IP allowlist is the
-      #! one defined above. Grimoire requires its own Bearer token here.
-      #! Path(`/mcp`) plus PathPrefix(`/mcp/`) matches the MCP endpoint and
-      #! a trailing slash, and does not match a sibling such as /mcp-other.
+      #! 401-to-login rewrite, or basic auth (which strips Authorization).
+      #! The middleware list is only the IP allowlist. When mTLS is on, this
+      #! router still sets the same tls.options as the main router: TLS is
+      #! chosen at the handshake, before the path is known, and a router on
+      #! the same Host with different options makes Traefik drop client-cert
+      #! enforcement for every router. Grimoire still requires its own Bearer
+      #! token here. Path(`/mcp`) plus PathPrefix(`/mcp/`) matches the MCP
+      #! endpoint and a trailing slash, and does not match /mcp-other.
       #@ mcp_router = "{}-mcp".format(router)
       - "traefik.http.routers.(@= mcp_router @).rule=Host(`(@= traefik_host @)`) && (Path(`/mcp`) || PathPrefix(`/mcp/`))"
       - "traefik.http.routers.(@= mcp_router @).priority=1000"
       - "traefik.http.routers.(@= mcp_router @).entrypoints=(@= traefik_entrypoint @)"
       - "traefik.http.routers.(@= mcp_router @).service=(@= router @)"
       - "traefik.http.routers.(@= mcp_router @).middlewares=(@= router @)-ipallowlist"
+      #@ if enable_mtls_auth:
+      - "traefik.http.routers.(@= mcp_router @).tls.options=step_ca_mTLS@file"
+      #@ end
       #@ end
 
       #! Homepage (portal):

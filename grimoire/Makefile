@@ -94,8 +94,8 @@ install-hook-pre:
 	fi; \
 	MCP_BYPASS=$$(${BIN}/dotenv -f ${ENV_FILE} get GRIMOIRE_MCP_BYPASS_AUTH 2>/dev/null || true); \
 	IP_RANGE=$$(${BIN}/dotenv -f ${ENV_FILE} get GRIMOIRE_IP_SOURCERANGE 2>/dev/null || true); \
-	if [[ "$${MCP_BYPASS}" == "true" && "$${IP_RANGE}" == *"0.0.0.0/0"* ]]; then \
-		echo "Warning: GRIMOIRE_MCP_BYPASS_AUTH=true and GRIMOIRE_IP_SOURCERANGE allows every IPv4 address." >&2; \
+	if [[ "$${MCP_BYPASS}" == "true" && ( "$${IP_RANGE}" == *"0.0.0.0/0"* || "$${IP_RANGE}" == *"::/0"* ) ]]; then \
+		echo "Warning: GRIMOIRE_MCP_BYPASS_AUTH=true and GRIMOIRE_IP_SOURCERANGE allows every IPv4 or IPv6 address (0.0.0.0/0 or ::/0)." >&2; \
 		echo "  /mcp skips sentry auth. A Grimoire Bearer integration token is the only check on that path." >&2; \
 		echo "  Set GRIMOIRE_IP_SOURCERANGE to your LAN or VPN if this host is reachable from the internet." >&2; \
 	fi

@@ -14,11 +14,6 @@
 ##        OAUTH2_LIVE_HTTP_PORT (default 18080)
 ##        OAUTH2_LIVE_HTTPS_PORT (default 18443)
 ##
-## Grimoire with mTLS and GRIMOIRE_MCP_BYPASS_AUTH still omits tls.options on
-## the /mcp router. Traefik then applies default TLS options to every router
-## on that Host, so / no longer requires a client certificate. Those checks
-## stay failing until that router sets the same tls.options.
-
 set -euo pipefail
 
 ROOT=$(readlink -f "$(dirname "${BASH_SOURCE[0]}")/..")
@@ -189,10 +184,10 @@ if grep -q 'datetime-oauth-datetime-browser.service=' "${D}/datetime.yaml" || \
 else
     check render-datetime-omits-service-ref 1 "implicit routers omit service= and use the container default"
 fi
-if grep -F 'grimoire-default-grimoire-mcp' "${D}/grimoire.yaml" | grep -q 'tls.options'; then
-    check render-mcp-no-tls-options 0 "mcp router sets tls.options"
+if grep -q 'traefik.http.routers.grimoire-default-grimoire-mcp.tls.options=step_ca_mTLS@file' "${D}/grimoire.yaml"; then
+    check render-mcp-tls-options 1 "mcp router sets the same step_ca_mTLS options"
 else
-    check render-mcp-no-tls-options 1 "mcp router has no tls.options label"
+    check render-mcp-tls-options 0 "mcp router missing tls.options while mTLS is on"
 fi
 if grep -q 'traefik.http.routers.grimoire-default-grimoire.tls.options=step_ca_mTLS@file' "${D}/grimoire.yaml"; then
     check render-main-tls-options 1 "main router sets step_ca_mTLS@file"

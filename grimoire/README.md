@@ -79,8 +79,10 @@ only:
 - TLS stays on, via the same `GRIMOIRE_TRAEFIK_ENTRYPOINT` as the app.
 - `GRIMOIRE_IP_SOURCERANGE` still applies.
 - The router's middleware list is that IP allowlist alone. oauth2-proxy,
-  the `401` to login redirect, HTTP basic auth, and mTLS stay on the
-  main router.
+  the `401` to login redirect, HTTP basic auth, and the mTLS header check
+  stay on the main router. When mTLS is on, this router still sets the
+  same `tls.options`, so the client-certificate requirement applies to
+  `/` and `/mcp`.
 - Grimoire still requires a valid Bearer integration token. A request
   without one gets `401` from Grimoire.
 
