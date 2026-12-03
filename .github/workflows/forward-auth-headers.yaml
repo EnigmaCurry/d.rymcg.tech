@@ -10,6 +10,9 @@ on:
   push:
     branches: [master]
 
+permissions:
+  contents: read
+
 jobs:
   forward-auth-headers:
     runs-on: ubuntu-latest
@@ -20,11 +23,20 @@ jobs:
         run: |
           set -euo pipefail
           version="$(jq -r '.dependencies.ytt.version' .tools.lock.json)"
-          arch="$(dpkg --print-architecture)"
+          # Hex digest of the upstream ytt-linux-amd64 binary for the ytt
+          # version in .tools.lock.json (currently 0.44.3). The lock file's
+          # sha256 field is Nix SRI, used by pkgs.fetchurl for script-wizard,
+          # and sha256sum -c cannot read that form. Pin the hex digest here
+          # and update it in the same change that bumps the ytt version.
+          # Published checksum:
+          # https://github.com/carvel-dev/ytt/releases/download/v0.44.3/checksums.txt
+          ytt_sha256="c047bd7084beea2b4a585b13148d7c1084ee6c4aee8a68592fc8ed7d75ecebc5"
+          dest="${RUNNER_TEMP}/ytt-linux-amd64"
           mkdir -p "${RUNNER_TEMP}/bin"
-          curl -fsSL -o "${RUNNER_TEMP}/bin/ytt" \
-            "https://github.com/vmware-tanzu/carvel-ytt/releases/download/v${version}/ytt-linux-${arch}"
-          chmod 0755 "${RUNNER_TEMP}/bin/ytt"
+          curl -fsSL -o "${dest}" \
+            "https://github.com/vmware-tanzu/carvel-ytt/releases/download/v${version}/ytt-linux-amd64"
+          printf '%s  %s\n' "${ytt_sha256}" "${dest}" | sha256sum -c -
+          install -m 0755 "${dest}" "${RUNNER_TEMP}/bin/ytt"
           echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
           "${RUNNER_TEMP}/bin/ytt" version
 
