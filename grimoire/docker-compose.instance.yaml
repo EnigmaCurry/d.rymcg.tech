@@ -18,6 +18,9 @@
 #@ authorized_group = data.values.authorized_group
 #@ enable_mtls_auth = data.values.enable_mtls_auth == "true"
 #@ mtls_authorized_certs = data.values.mtls_authorized_certs
+#! Headless MCP clients send opaque Bearer tokens. A second router can
+#! skip sentry auth on /mcp only. Default off. See GRIMOIRE_MCP_BYPASS_AUTH.
+#@ mcp_bypass_auth = data.values.mcp_bypass_auth == "true"
 #@ homepage_labels_enable = data.values.homepage_labels_enable == "true"
 #@ homepage_group_grimoire = data.values.homepage_group_grimoire
 #@ homepage_name_grimoire = data.values.homepage_name_grimoire
@@ -80,6 +83,22 @@ services:
 
       #! Apply all middlewares (do this at the end!)
       - "traefik.http.routers.(@= router @).middlewares=(@= ','.join(enabled_middlewares) @)"
+
+      #@ if mcp_bypass_auth:
+      #! /mcp only. Higher than the host router's implicit priority (its rule
+      #! length) so Bearer clients are not caught by forward-auth, the
+      #! 401-to-login rewrite, basic auth (which strips Authorization), or
+      #! mTLS. TLS still comes from the entrypoint. The IP allowlist is the
+      #! one defined above. Grimoire requires its own Bearer token here.
+      #! Path(`/mcp`) plus PathPrefix(`/mcp/`) matches the MCP endpoint and
+      #! a trailing slash, and does not match a sibling such as /mcp-other.
+      #@ mcp_router = "{}-mcp".format(router)
+      - "traefik.http.routers.(@= mcp_router @).rule=Host(`(@= traefik_host @)`) && (Path(`/mcp`) || PathPrefix(`/mcp/`))"
+      - "traefik.http.routers.(@= mcp_router @).priority=1000"
+      - "traefik.http.routers.(@= mcp_router @).entrypoints=(@= traefik_entrypoint @)"
+      - "traefik.http.routers.(@= mcp_router @).service=(@= router @)"
+      - "traefik.http.routers.(@= mcp_router @).middlewares=(@= router @)-ipallowlist"
+      #@ end
 
       #! Homepage (portal):
       #! See https://gethomepage.dev/configs/docker/#automatic-service-discovery

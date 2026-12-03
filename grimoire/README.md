@@ -43,17 +43,68 @@ The only way to leave the URL open is to set `GRIMOIRE_ALLOW_NO_AUTH=true`
 on purpose, in the env file or as a make variable
 (`make install GRIMOIRE_ALLOW_NO_AUTH=true`).
 
-Anything that talks to the daemon (the web UI, the bookmarklet, the REST
-API, MCP) is reached through the same authenticated URL, because the
-daemon serves the frontend and the API from one origin.
+The web UI, the bookmarklet, and the bookmarks API are reached through
+that authenticated URL. The daemon serves the frontend and the API from
+one origin.
 
-When HTTP Basic Auth is enabled, Traefik strips the `Authorization`
-header before forwarding the request. Grimoire rejects a non-Bearer
-`Authorization` header (`Authorization must use a bearer integration
-token`), so the Basic credential must not be passed through. A client
-that also needs `Authorization: Bearer ...` (an integration token, such
-as MCP) cannot send that header alongside HTTP Basic Auth. Use OAuth2
-or mTLS for those clients.
+HTTP basic auth removes the `Authorization` header before the request
+is forwarded. Grimoire rejects any `Authorization` header that is not a
+Bearer integration token, so the basic-auth credential must not be
+passed through. A headless client that needs
+`Authorization: Bearer ...` uses the `/mcp` router below.
+
+### Headless MCP (`/mcp`)
+
+Grimoire's MCP endpoint is `https://<domain>/mcp`. It authenticates
+with an opaque Bearer integration token (`limp_it_...`), created under
+**Settings → Browser Integration** or with `POST /integration-tokens`.
+`--skip-jwt-bearer-tokens` only skips OIDC-signed JWTs, so it does not
+admit these tokens.
+
+With `GRIMOIRE_OAUTH2=true`, the main router's oauth2-proxy
+`forward-auth` middleware answers a Bearer-only request (no browser
+session cookie) with a login redirect (`302`). It also removes
+`Authorization` before Grimoire sees it. HTTP basic auth removes that
+header too, so the same client fails there for a different reason.
+
+`GRIMOIRE_MCP_BYPASS_AUTH` defaults to `false`. Set it to `true` to add
+a higher-priority Traefik router that matches `/mcp` and `/mcp/...`
+only:
+
+- TLS stays on, via the same `GRIMOIRE_TRAEFIK_ENTRYPOINT` as the app.
+- `GRIMOIRE_IP_SOURCERANGE` still applies.
+- The router's middleware list is that IP allowlist alone. oauth2-proxy,
+  the `401` to login redirect, HTTP basic auth, and mTLS stay on the
+  main router.
+- Grimoire still requires a valid Bearer integration token. A request
+  without one gets `401` from Grimoire.
+
+The web UI, the bookmarks API, and `POST /integration-tokens` stay on
+the main router, behind the sentry auth you configured.
+
+```
+make reconfigure var=GRIMOIRE_MCP_BYPASS_AUTH=true
+make install
+```
+
+`make config` asks when you run it in a terminal. The default answer
+is no. A non-interactive `make config` leaves an existing value as it
+is, and writes `false` only when the line is missing.
+
+If `reconfigure` reports that `GRIMOIRE_MCP_BYPASS_AUTH` is not in the
+env file, that file was created before this setting existed. Run
+`make config`, or append `GRIMOIRE_MCP_BYPASS_AUTH=false` and run
+`reconfigure` again. `make install` appends the `false` default when
+the line is missing, which keeps `/mcp` on the main router.
+
+Leave the setting `false` when every client can pass sentry auth.
+When it is `true`, the IP allowlist is the network control in front of
+the token check. Prefer a LAN or VPN `GRIMOIRE_IP_SOURCERANGE` when the
+host is reachable from the internet. `make install` prints a warning
+when the bypass is on and the allowlist contains `0.0.0.0/0`.
+
+Point the MCP client at `https://<domain>/mcp` with
+`Authorization: Bearer <integration token>` and no other credential.
 
 ## Install
 
@@ -86,11 +137,10 @@ settings live in the volume.
 ## Local integrations
 
 - REST API reference: <https://github.com/goniszewski/grimoire/blob/main/API.md>
-- MCP: `https://<domain>/mcp`, with a bearer token created under
-  **Settings → Browser Integration** (or `POST /integration-tokens`).
-  Behind the proxy, the client must also pass the proxy's auth. Do not
-  combine that bearer token with HTTP Basic Auth: Traefik removes the
-  `Authorization` header in that mode, so use OAuth2 or mTLS instead.
+- MCP: `https://<domain>/mcp` with a Bearer integration token. With
+  sentry auth enabled, set `GRIMOIRE_MCP_BYPASS_AUTH=true` so headless
+  clients are not sent through oauth2-proxy or HTTP basic auth. See
+  [Headless MCP](#headless-mcp-mcp) above.
 
 ## Backup
 
