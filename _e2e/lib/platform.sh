@@ -1045,14 +1045,20 @@ req() {
     -X "${method}" "$@" "${url}" 2>"${d}/err" || true)
   [ -n "${CODE}" ] || CODE=000
 }
-wa() { awk 'BEGIN{IGNORECASE=1} /^WWW-Authenticate:/ { sub(/\r$/,""); sub(/^[^:]*:[[:space:]]*/,""); print; exit }' "${d}/hdr"; }
-loc() { awk 'BEGIN{IGNORECASE=1} /^Location:/ { sub(/\r$/,""); sub(/^[^:]*:[[:space:]]*/,""); print; exit }' "${d}/hdr"; }
+## Debian /usr/bin/mawk ignores BEGIN{IGNORECASE=1}, and HTTP/2 writes
+## header names in lowercase. Match the lowercased line instead.
+wa() { awk '{ line=$0; sub(/\r$/, "", line); low=tolower(line); if (index(low, "www-authenticate:")==1) { sub(/^[^:]*:[[:space:]]*/, "", line); print line; exit } }' "${d}/hdr"; }
+loc() { awk '{ line=$0; sub(/\r$/, "", line); low=tolower(line); if (index(low, "location:")==1) { sub(/^[^:]*:[[:space:]]*/, "", line); print line; exit } }' "${d}/hdr"; }
 snip() { tr '\n' ' ' < "${d}/body" | cut -c1-80; }
+mcp_accept='Accept: application/json, text/event-stream'
 
+## instance=@GRIMOIRE_INSTANCE. config-dist leaves GRIMOIRE_INSTANCE blank
+## for the default instance, so the router is grimoire--grimoire (empty
+## instance between the dashes). A named instance is grimoire-<name>-grimoire.
 labels=$(docker inspect -f '{{json .Config.Labels}}' "$(container_of grimoire grimoire)" 2>/dev/null || true)
-printf '%s' "${labels}" | grep -q 'grimoire-default-grimoire.tls.options":"step_ca_mTLS@file'
+printf '%s' "${labels}" | grep -q 'grimoire--grimoire.tls.options":"step_ca_mTLS@file'
 check router-tls $? "main router tls.options"
-printf '%s' "${labels}" | grep -q 'grimoire-default-grimoire-mcp.tls.options":"step_ca_mTLS@file'
+printf '%s' "${labels}" | grep -q 'grimoire--grimoire-mcp.tls.options":"step_ca_mTLS@file'
 check mcp-router-tls $? "mcp router tls.options=step_ca_mTLS@file"
 
 no_cert() {
@@ -1080,7 +1086,11 @@ check no-cert-root $? "handshake rejected (curl ${CODE})"
 no_cert POST "https://${host}/mcp"
 check no-cert-mcp $? "handshake rejected (curl ${CODE})"
 
-req GET "https://${host}/" --resolve "${host}:443:${ip}" --cert "${d}/outsider.crt" --key "${d}/outsider.key"
+## basicauth is listed before mtlsauth, so an outsider cert with no
+## password is 401 from basic auth. Present the valid password so the
+## request reaches the cert-name check and comes back 403.
+req GET "https://${host}/" --resolve "${host}:443:${ip}" \
+  --cert "${d}/outsider.crt" --key "${d}/outsider.key" -u "e2e:${pw}"
 [ "${CODE}" = 403 ]
 check outsider-403 $? "HTTP ${CODE} $(snip)"
 
@@ -1109,15 +1119,19 @@ check integration-token $? "HTTP ${CODE} ${token:0:8}"
 
 req POST "https://${host}/mcp" --resolve "${host}:443:${ip}" \
   --cert "${d}/e2e.crt" --key "${d}/e2e.key" \
-  -H "Origin: ${origin}" -H 'Content-Type: application/json' --data-binary @"${d}/init.json"
+  -H "Origin: ${origin}" -H "${mcp_accept}" -H 'Content-Type: application/json' \
+  --data-binary @"${d}/init.json"
 challenge=$(wa)
 [ "${CODE}" = 401 ] && grep -qi bearer <<<"${challenge}" && grep -qiE 'integration-token|littleimp' "${d}/body"
 check mcp-no-bearer $? "HTTP ${CODE} ${challenge}"
 
+## Grimoire 1.4.0 answers 406 unless Accept lists both application/json
+## and text/event-stream. A successful initialize is 200 text/event-stream
+## whose body still contains the JSON-RPC result.
 req POST "https://${host}/mcp" --resolve "${host}:443:${ip}" \
   --cert "${d}/e2e.crt" --key "${d}/e2e.key" \
-  -H "Authorization: Bearer ${token}" -H "Origin: ${origin}" -H 'Content-Type: application/json' \
-  --data-binary @"${d}/init.json"
+  -H "Authorization: Bearer ${token}" -H "Origin: ${origin}" -H "${mcp_accept}" \
+  -H 'Content-Type: application/json' --data-binary @"${d}/init.json"
 ok=1
 [ "${CODE}" = 200 ] && grep -q '"result"' "${d}/body" && grep -Eq 'protocolVersion|serverInfo' "${d}/body" && ok=0
 check mcp-initialize ${ok} "HTTP ${CODE}"
@@ -1164,15 +1178,16 @@ if __DO_OAUTH__; then
   check oauth-integration-token $? "${otoken:0:8}"
   req POST "https://${oauth_host}/mcp" --resolve "${oauth_host}:443:${ip}" \
     --cert "${d}/e2e.crt" --key "${d}/e2e.key" \
-    -H "Origin: ${oorigin}" -H 'Content-Type: application/json' --data-binary @"${d}/init.json"
+    -H "Origin: ${oorigin}" -H "${mcp_accept}" -H 'Content-Type: application/json' \
+    --data-binary @"${d}/init.json"
   challenge=$(wa)
   redirect=$(loc)
   [ "${CODE}" = 401 ] && grep -qi bearer <<<"${challenge}" && ! grep -qiE 'oauth2|/login' <<<"${redirect}"
   check oauth-mcp-no-bearer $? "HTTP ${CODE} ${challenge}"
   req POST "https://${oauth_host}/mcp" --resolve "${oauth_host}:443:${ip}" \
     --cert "${d}/e2e.crt" --key "${d}/e2e.key" \
-    -H "Authorization: Bearer ${otoken}" -H "Origin: ${oorigin}" -H 'Content-Type: application/json' \
-    --data-binary @"${d}/init.json"
+    -H "Authorization: Bearer ${otoken}" -H "Origin: ${oorigin}" -H "${mcp_accept}" \
+    -H 'Content-Type: application/json' --data-binary @"${d}/init.json"
   ok=1
   [ "${CODE}" = 200 ] && grep -q '"result"' "${d}/body" && grep -Eq 'protocolVersion|serverInfo' "${d}/body" && ok=0
   check oauth-mcp-initialize ${ok} "HTTP ${CODE}"

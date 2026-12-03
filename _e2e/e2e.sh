@@ -593,9 +593,17 @@ or configure a domain that is already delegated to DigitalOcean."
 firewall_sync_inbound() {
     ## Bring an existing firewall (from an older e2e.sh) in line with the
     ## rules phase_provision creates: 80/443 open, 22/2890 source range only.
-    ## Rules are swapped one port at a time (add first, then remove):
-    local rules port
-    rules=$(doctl compute firewall get "${FIREWALL_ID}" --format InboundRules --no-header | tr ' ' '\n')
+    ## Rules are swapped one port at a time (add first, then remove).
+    ## doctl 1.x prints "protocol:tcp,ports:80,address:…". doctl 2.12.2
+    ## appends ",action:allow". An exact compare then misses, the add is
+    ## ignored as a duplicate, and the following remove deletes the live
+    ## 22/80/443/2890 rules. Strip that suffix before comparing or removing:
+    local rules port rule
+    rules=$(doctl compute firewall get "${FIREWALL_ID}" --format InboundRules --no-header | tr ' ' '\n' \
+        | while read -r rule; do
+            [[ -n "${rule}" ]] || continue
+            printf '%s\n' "${rule%,action:allow}"
+          done)
     for port in 80 443; do
         if ! grep -qxF "protocol:tcp,ports:${port}${open_all}" <<< "${rules}"; then
             echo "Opening firewall tcp/${port} to everyone (Traefik limits each app) ..."
@@ -1287,7 +1295,9 @@ if grep -q \"^\${prefix}_PUBLIC_IP_ADDRESS=\" ${app}/.env-dist; then
 fi
 ## Image versions follow .env-dist (an existing env file may be older):
 $(versions_snippet "${app}" apply)
-${test_vars}$(app_platform_pre_override "${app}")make -C ${app} override instance=default
+## Command substitution drops trailing newlines, so override starts on the next line:
+${test_vars}$(app_platform_pre_override "${app}")
+make -C ${app} override instance=default
 $(app_pre_install "${app}")
 $(app_platform_pre_install "${app}")
 make -C ${app} install instance=default
