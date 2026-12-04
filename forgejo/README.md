@@ -1,9 +1,9 @@
 # Forgejo
 
 [Forgejo](https://forgejo.org/) is a git repository host, similar to GitHub, but
-entirely self-hosted. Forgejo also functions as an OIDC identity provider, to facilitate
-single sign-on for other applications, via
-[oauth2-proxy](../oauth2-proxy).
+entirely self-hosted. Users can sign in with [Authentik](../authentik)
+(OpenID Connect). Forgejo's own OAuth2 applications stay available for
+apps that talk to Forgejo directly, such as Woodpecker.
 
 ## Configuration
 
@@ -23,9 +23,34 @@ but make sure you also copy the added variable names to the
 ### Authentication and Authorization
 
 See [AUTH.md](../AUTH.md) for information on adding external authentication on
-top of your app. *Note:* You can't add Oauth2 on top of Forgejo because Forgejo
-would then try to access itself to see if the user had access to Forgejo, but
-it couldn't access itself without access - this recursion wouldn't work.
+top of your app. Forgejo's Traefik router stays direct: there is no
+oauth2-proxy middleware in front of it, so git and API clients are not
+sent through a browser login. *Note:* You can't add Oauth2 on top of
+Forgejo because Forgejo would then try to access itself to see if the
+user had access to Forgejo, but it couldn't access itself without
+access - this recursion wouldn't work.
+
+### Authentik login
+
+When this Docker context has an Authentik config
+(`authentik/.env_<context>_default` with a Forgejo client id and secret),
+`make install` registers an OIDC authentication source named `authentik`
+(`auth_source.sh`, after the local root account exists). The source is
+skipped when Authentik is not configured.
+
+Authentik users in `forgejo-users` or `forgejo-admins` can sign in.
+`forgejo-admins` is also Forgejo site admin (`--admin-group`). A user in
+neither group is denied by Authentik's application policy before Forgejo
+creates an account. New users are auto-registered
+(`ENABLE_AUTO_REGISTRATION`). An existing local account, including
+`root`, is not taken over unless that account's password is entered
+(`ACCOUNT_LINKING=login`). Local sign-in stays enabled
+(`ENABLE_INTERNAL_SIGNIN`) so `root` remains a break-glass login.
+
+Forgejo's outbound discovery and token requests use the image CA bundle.
+Set `FORGEJO_EXTRA_CA_CERT_URLS` when Authentik's certificate is not a
+public CA (Let's Encrypt staging, for example) and reinstall so the
+image is rebuilt.
 
 ## Initial setup
 

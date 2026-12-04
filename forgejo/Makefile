@@ -40,6 +40,7 @@ shell:
 install-hook:
 	@make --no-print-directory wait
 	@ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} bash ./admin_user.sh ensure-root
+	@ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} bash ./auth_source.sh ensure
 
 .PHONY: admin-user # Create another Forgejo admin account (prints its password)
 admin-user:

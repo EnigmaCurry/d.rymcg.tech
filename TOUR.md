@@ -399,40 +399,14 @@ OAUTH2_PROXY_COOKIE_DOMAIN: Enter the cookie domain name (ie ROOT domain) (eg. e
 : widgets.example.com
 
 ? Select the OIDC provider to use
-> forgejo
-
-OAUTH2_PROXY_FORGEJO_DOMAIN: Enter your forgejo domain name (eg. git.example.com)
-
-: git.widgets.example.com
+> authentik
 
 ```
 
-At this point it will open your browser to the forgejo instance,
-possibly asking you to sign in, and then you need to create a new
-OAuth2 application:
-
- * Look for the box labeled `Manage OAuth2 applications`.
- * Create a new application name: `widgets.example.com`
- * Redirect URI: `https://auth.widgets.example.com/oauth2/callback`
- * Select `Confidential client`.
- * Click `Create application`.
-
-This will show you two things:
-
- * Client ID
- * Client secret
-
-Copy both of these and fill in the values back in your terminal:
-
-```
-OAUTH2_PROXY_CLIENT_ID: Copy and paste the OAuth2 client ID here
-
-: 38d6c7f7-c712-43a9-967c-27888819e85f
-
-OAUTH2_PROXY_CLIENT_SECRET: Copy and paste the OAuth2 client secret here
-
-: gto_4g54tazy7oyslypqhr7z7khundcmtwezlkdeyghe7ctj7k4gltvq
-```
+Install [Authentik](authentik/README.md) first (`d make authentik config`
+and `d make authentik install`). Choosing `authentik` copies the issuer
+and the oauth2-proxy client from that config. The issuer looks like
+`https://id.widgets.example.com/application/o/oauth2-proxy/`.
 
 Now install oauth2-proxy:
 
@@ -442,9 +416,8 @@ d make oauth2-proxy install
 
 With OAuth2 sentry authorization enabled, users are authorized to
 access apps only if they are a member of the OIDC group configured for
-that app. Group membership lives in your OIDC provider — for Forgejo,
-create a team (e.g. `admin`) in Forgejo's UI and add yourself as a
-member. No Traefik config or restart needed.
+that app. Group membership lives in Authentik: create a group and add
+the user. No Traefik config or restart needed.
 
 Now reconfigure the whoami app to require authentication:
 

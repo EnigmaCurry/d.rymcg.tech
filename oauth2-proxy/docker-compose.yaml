@@ -42,6 +42,13 @@ services:
       - OAUTH2_PROXY_CLIENT_ID=${OAUTH2_PROXY_CLIENT_ID}
       - OAUTH2_PROXY_CLIENT_SECRET=${OAUTH2_PROXY_CLIENT_SECRET}
       - OAUTH2_PROXY_SCOPE=${OAUTH2_PROXY_SCOPE}
+      ## Authentik's profile scope returns group names in `groups`. headauth
+      ## reads them from X-Auth-Request-Groups. Empty skips the claim.
+      - OAUTH2_PROXY_OIDC_GROUPS_CLAIM=${OAUTH2_PROXY_OIDC_GROUPS_CLAIM:-}
+      ## Optional. When set, /oauth2/sign_out redirects here instead of `rd`.
+      ## Leave empty and use `make logout-url` so `rd` reaches Authentik's
+      ## end-session endpoint. `{id_token}` is substituted by oauth2-proxy.
+      - OAUTH2_PROXY_BACKEND_LOGOUT_URL=${OAUTH2_PROXY_BACKEND_LOGOUT_URL:-}
       - OAUTH2_PROXY_EMAIL_DOMAINS=${OAUTH2_PROXY_EMAIL_DOMAINS}
     labels:
       - "backup-volume.stop-during-backup=true"

@@ -7,9 +7,8 @@ d.rymcg.tech replacement for the older, unmaintained
 [traefik-forward-auth](https://github.com/thomseddon/traefik-forward-auth).
 
 By default, it delegates authentication to a self-hosted
-[Forgejo](../forgejo) instance via OIDC discovery. Any OIDC provider works
-(GitHub, Google, Keycloak, etc.); only Forgejo is wired into the config
-wizard by default.
+[Authentik](../authentik) instance via OIDC discovery. The config wizard
+also keeps an `other-oidc` choice for any other issuer.
 
 ## What this container does
 
@@ -33,8 +32,10 @@ wizard by default.
 
 ## Configuration
 
-Follow the directions to deploy [forgejo](../forgejo), create a root account,
-and login.
+Install [Authentik](../authentik) in this Docker context first
+(`make authentik config` and `make authentik install`). That creates the
+`oauth2-proxy` OAuth2 client and writes its id and secret into
+`authentik/.env_<context>_default`.
 
 Now in this directory (`oauth2-proxy`), run:
 
@@ -48,13 +49,18 @@ The wizard will:
 1. Prompt for the auth domain (default `auth.${ROOT_DOMAIN}`) and cookie
    domain (default `${ROOT_DOMAIN}`).
 2. Generate a random cookie encryption secret.
-3. Prompt for the Forgejo domain (default `git.${ROOT_DOMAIN}`).
-4. Open your browser to the Forgejo OAuth2 applications page and ask you
-   to register a new OAuth2 application. Use:
-   - **Application Name:** the auth host (or anything you like)
-   - **Redirect URI:** `https://auth.<your-root-domain>/oauth2/callback`
-   - **Confidential:** yes
-5. Prompt for the resulting Client ID and Client Secret.
+3. Ask for the OIDC provider. **authentik** (the default) copies the
+   issuer, client id, and client secret from the Authentik config.
+   **other-oidc** asks you to paste an issuer URL and client.
+4. Set the scope to `openid email profile` and the groups claim to
+   `groups`, which is what Authentik's profile scope returns.
+
+The issuer URL must match Authentik's discovery document, including the
+trailing slash:
+
+```
+https://id.example.com/application/o/oauth2-proxy/
+```
 
 Then install:
 
@@ -76,12 +82,12 @@ optional. Leave it blank to allow every authenticated user. Set it to
 require membership in one OIDC group.
 
 The group name is matched against whatever your OIDC provider puts in
-the `groups` claim: a Forgejo team name, a GitHub org or `org:team`, a
-GitLab group path, an Authentik group, etc. Membership is managed
+the `groups` claim. With Authentik that is the group name itself
+(`OAUTH2_PROXY_OIDC_GROUPS_CLAIM=groups`). Membership is managed
 entirely at the provider — adding/removing users doesn't require any
-Traefik change. Providers that do not emit a `groups` claim (Authentik's
-default blueprint is one) need the group left blank, or every login
-ends in `403`.
+Traefik change. A provider that does not emit a `groups` claim needs
+the group left blank, or every login ends in `403`. Authentik's profile
+scope does emit it.
 
 Each app's ytt template renders the same routers:
 
@@ -196,27 +202,24 @@ server. `make restart` does not rewrite Traefik labels.
 
 ## Logging out
 
-There is no logout endpoint wired up by default. Session cookies expire
-after `OAUTH2_PROXY_COOKIE_EXPIRE` (default `12h`).
+`make logout-url` prints a browser URL that clears the oauth2-proxy
+session cookie and then ends the Authentik session:
 
-Logging out of a single-sign-on chain is inherently multi-step (clear the
-session cookie here, then also log out of Forgejo, then also invalidate
-any downstream app sessions). It's rarely worth implementing well. The
-recommended approach is the same as with the old traefik-forward-auth:
-don't rely on logout. Manage your session via your browser instead:
+```
+https://<auth host>/oauth2/sign_out?rd=https%3A%2F%2F<id host>%2Fapplication%2Fo%2Foauth2-proxy%2Fend-session%2F
+```
 
- * Use incognito/private windows for a fresh session.
- * Configure your browser to clear cookies on close.
- * Use [Firefox Multi-Account
-   Containers](https://support.mozilla.org/en-US/kb/containers) to
-   separate identities per tab.
+`rd` is allowed because `OAUTH2_PROXY_WHITELIST_DOMAINS` includes the
+cookie domain. After that URL, the next visit to an app asks Authentik
+to log in again.
 
-If you truly need server-side session revocation later, oauth2-proxy
-supports Redis-backed sessions, which allow deleting a session key to
-invalidate it immediately. That doesn't invalidate the user's Forgejo
-session, though — they'd get bounced through OIDC and silently re-issued
-a new session unless Forgejo also forces re-auth. Deep logout is not
-solved by any single component in this chain.
+`OAUTH2_PROXY_BACKEND_LOGOUT_URL` is passed through to oauth2-proxy's
+`--backend-logout-url` (v7.15). Leave it empty. When it is set,
+`/oauth2/sign_out` redirects there instead of honoring `rd`. The value
+may contain `{id_token}` if a provider requires an id_token_hint.
+
+Session cookies still expire after `OAUTH2_PROXY_COOKIE_EXPIRE`
+(default `12h`) if the user never visits the logout URL.
 
 ## Step-CA
 

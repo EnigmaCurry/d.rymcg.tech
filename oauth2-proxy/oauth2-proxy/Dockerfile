@@ -10,7 +10,7 @@ RUN ([[ "$STEP_CA_ENABLED" == "true" ]] && [[ "$STEP_CA_ZERO_CERTS" == "true" ]]
 RUN ([[ "$STEP_CA_ENABLED" == "true" ]] && [[ "$STEP_CA_ZERO_CERTS" != "true" ]] && \
     cat /root/.step/certs/root_ca.crt >> /etc/ssl/certs/ca-certificates.crt) || true
 ## Extra trusted root CAs (optional): a comma-separated list of PEM URLs,
-## e.g. the Let's Encrypt staging roots, so a test Forgejo with a staging
+## e.g. the Let's Encrypt staging roots, so Authentik or Forgejo with a staging
 ## certificate can be used as the OIDC provider:
 ARG EXTRA_CA_CERT_URLS
 RUN set -e; for url in $(echo "${EXTRA_CA_CERT_URLS}" | tr "," " "); do \

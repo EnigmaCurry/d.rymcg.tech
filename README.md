@@ -170,15 +170,15 @@ Install these core services as needed:
 * [oauth2-proxy](oauth2-proxy#readme)
   * A Traefik OIDC forward-auth middleware backed by
     [oauth2-proxy](https://github.com/oauth2-proxy/oauth2-proxy).
-  * Required if you want OAuth2/OIDC authentication. You'll combine
-    this with your Forgejo instance (or another external OIDC
-    provider) to add authentication to any of your apps.
+  * Required if you want OAuth2/OIDC authentication. The default
+    provider is Authentik. The wizard also accepts another OIDC issuer.
   * Must be installed on every server that you want to enforce OAuth
-    on (but they could all share a single external Forgejo instance).
+    on (one Authentik instance on that server is enough).
 * [Authentik](authentik#readme)
-  * An OIDC identity provider (PostgreSQL, one instance per server).
-  * Not wired into oauth2-proxy yet. Forgejo is still the provider
-    those apps use. See
+  * The OIDC identity provider for oauth2-proxy and for Forgejo login
+    (PostgreSQL, one instance per server).
+  * Forgejo's own OAuth2 applications stay available for apps that
+    talk to Forgejo directly, such as Woodpecker. See
     [issue #800](https://github.com/EnigmaCurry/d.rymcg.tech/issues/800).
 * [Step-CA](step-ca) 
   * A self-hosted Certificate Authority (CA).
