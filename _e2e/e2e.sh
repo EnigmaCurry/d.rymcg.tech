@@ -1071,6 +1071,15 @@ ensure_app_entrypoints() {
     fi
 }
 
+app_public_host() {
+    ## app_public_host <app> - HTTPS hostname the suite should probe.
+    ## Authentik's default host is id.<root>, not authentik.<root>.
+    case "$1" in
+        authentik) echo "id.${E2E_ROOT_DOMAIN}" ;;
+        *) echo "$1.${E2E_ROOT_DOMAIN}" ;;
+    esac
+}
+
 app_test_vars() {
     ## app_test_vars <app> - print extra VAR=value settings (one per line)
     ## that an app needs to start without outside services. A value of
@@ -1097,14 +1106,32 @@ app_test_vars() {
         ## Platform: the OIDC provider. config-dist skips the hook that sets
         ## ROOT_URL; the admin account is created by 'make install':
         forgejo) echo "FORGEJO__server__ROOT_URL=https://forgejo.${root}"
-                 echo "FORGEJO_ADMIN_USER=root" ;;
+                 echo "FORGEJO_ADMIN_USER=root"
+                 ## Outbound OIDC to Authentik. Staging certs are not public.
+                 if [[ "${E2E_ACME_CA}" == *staging* ]]; then
+                     echo "FORGEJO_EXTRA_CA_CERT_URLS=${LE_STAGING_ROOTS}"
+                 else
+                     echo "FORGEJO_EXTRA_CA_CERT_URLS="
+                 fi ;;
+        authentik)
+            echo "AUTHENTIK_TRAEFIK_HOST=id.${root}"
+            echo "AUTHENTIK_OAUTH2_PROXY_HOST=oauth2-proxy.${root}"
+            echo "AUTHENTIK_FORGEJO_HOST=forgejo.${root}"
+            echo "AUTHENTIK_REQUIRE_MFA=false"
+            ## Tighter than the shared allowlist: the workstation can log in
+            ## and use OIDC, and is refused /if/admin and /api/v3/admin.
+            echo "AUTHENTIK_ADMIN_IP_SOURCERANGE=${DROPLET_IP}/32,${DOCKER_POOL_CIDR}" ;;
         oauth2-proxy)
             echo "OAUTH2_PROXY_COOKIE_DOMAIN=${root}"
-            echo "OAUTH2_PROXY_FORGEJO_DOMAIN=forgejo.${root}"
-            echo "OAUTH2_PROXY_OIDC_ISSUER_URL=https://forgejo.${root}"
-            echo "OAUTH2_PROXY_CLIENT_ID=@platform:OIDC_CLIENT_ID"
-            echo "OAUTH2_PROXY_CLIENT_SECRET=@platform:OIDC_CLIENT_SECRET"
-            ## It fetches Forgejo's OIDC discovery doc itself, over HTTPS:
+            echo "OAUTH2_PROXY_SELECTED_PROVIDER=authentik"
+            echo "OAUTH2_PROXY_PROVIDER=oidc"
+            echo "OAUTH2_PROXY_OIDC_ISSUER_URL=https://id.${root}/application/o/oauth2-proxy/"
+            echo "OAUTH2_PROXY_SCOPE=openid email profile"
+            echo "OAUTH2_PROXY_OIDC_GROUPS_CLAIM=groups"
+            echo "OAUTH2_PROXY_BACKEND_LOGOUT_URL="
+            echo "OAUTH2_PROXY_CLIENT_ID=@authentik:AUTHENTIK_OAUTH2_PROXY_CLIENT_ID"
+            echo "OAUTH2_PROXY_CLIENT_SECRET=@authentik:AUTHENTIK_OAUTH2_PROXY_CLIENT_SECRET"
+            ## It fetches Authentik's OIDC discovery doc itself, over HTTPS:
             if [[ "${E2E_ACME_CA}" == *staging* ]]; then
                 echo "OAUTH2_PROXY_EXTRA_CA_CERT_URLS=${LE_STAGING_ROOTS}"
             else
@@ -1258,7 +1285,8 @@ app_config_current_extra() {
 
 install_app() {
     local app="$1"
-    local host="${app}.${E2E_ROOT_DOMAIN}"
+    local host
+    host=$(app_public_host "${app}")
     local test_vars name
     test_vars=$(app_test_vars_snippet "${app}" apply)$'\n'
     local cmd env_file="${app}/.env_${E2E_NAME}_default"
@@ -1329,8 +1357,11 @@ app_deps() {
         mosquitto|nats) echo "step-ca" ;;
         ## (oauth2-proxy copies Traefik's step-ca trust, which needs step-ca
         ## set up first when it's selected):
-        oauth2-proxy) echo "forgejo"
+        oauth2-proxy) echo "authentik"
                       [[ ",${E2E_APPS}," == *,step-ca,* ]] && echo "step-ca" ;;
+        ## Authentik is Forgejo's OIDC client config. Woodpecker still uses
+        ## Forgejo's own OAuth2 apps and does not need Authentik itself.
+        forgejo) echo "authentik" ;;
         ## mTLS client certs, and Traefik's step_ca_mTLS options, come from step-ca.
         ## OAuth2 sentry is a second instance, only when oauth2-proxy is selected:
         grimoire) echo "step-ca"
@@ -1420,6 +1451,7 @@ probe_target() {
         grimoire) PROBE_KIND=grimoire; PROBE_EXPECT=401 ;;
         ## oauth2-proxy's health endpoint (everything else needs a login):
         oauth2-proxy) PROBE_PATH="ping" ;;
+        authentik) PROBE_PATH="-/health/live/" ;;
         ## The S3 API answers / with 403 to anonymous requests:
         minio) PROBE_PATH="minio/health/live" ;;
         ## MQTT over TLS on the host's own port, with a step-ca certificate
@@ -1469,7 +1501,8 @@ probe_app() {
     ## recording anything. Sets PROBE_STATUS/PROBE_URL/PROBE_CODE/PROBE_ISSUER
     ## and returns 0 on PASS:
     local app="$1"
-    local host="${app}.${E2E_ROOT_DOMAIN}"
+    local host
+    host=$(app_public_host "${app}")
     probe_target "${app}"
     local info out final
     if [[ "${PROBE_KIND}" == "stun" ]]; then

@@ -6,8 +6,9 @@
 ## OIDC provider (Forgejo) with an OAuth2 app registered in it. This file:
 ##
 ##   * sets up those providers after they install (app_post_setup): step-ca's
-##     fingerprint and Traefik's step_ca_mTLS trust; Forgejo's test users,
-##     org/team, and OAuth2 app; grimoire's client certificates,
+##     fingerprint and Traefik's step_ca_mTLS trust; Authentik's test users
+##     and groups; Forgejo's local users, org/team, and Woodpecker OAuth2
+##     app; grimoire's client certificates,
 ##   * prepares the apps that use them (app_platform_pre_install): one-time
 ##     step-ca tokens, the mosquitto ACL, grimoire's basic-auth hash,
 ##   * runs functional tests once an app's route verifies (app_functional_tests):
@@ -99,7 +100,7 @@ app_platform_sourcerange() {
     ## app_platform_sourcerange <app> - extra CIDRs (beyond the test's source
     ## range) for providers that other containers reach via the public IP:
     case "$1" in
-        step-ca|forgejo|grimoire) echo "${DROPLET_IP}/32,${DOCKER_POOL_CIDR}" ;;
+        step-ca|forgejo|grimoire|authentik) echo "${DROPLET_IP}/32,${DOCKER_POOL_CIDR}" ;;
     esac
 }
 
@@ -122,6 +123,7 @@ app_post_setup() {
     case "$1" in
         step-ca) platform_setup_step_ca ;;
         grimoire) platform_setup_grimoire ;;
+        authentik) platform_setup_authentik ;;
         forgejo) platform_setup_forgejo ;;
         oauth2-proxy) platform_setup_oauth2_whoami ;;
         minio) platform_setup_minio ;;
@@ -198,10 +200,44 @@ docker logs --tail 30 \$(container_of traefik traefik) 2>&1 | grep -i 'step-ca\\
 exit 1"
 }
 
+platform_setup_authentik() {
+    ## Users and groups for oauth2-proxy (e2e:allowed) and Forgejo OIDC
+    ## (forgejo-users / forgejo-admins). Runs inside the server container so
+    ## the admin API is not subject to the public admin CIDR.
+    echo "Seeding Authentik users and groups ..."
+    e2e_remote_sh "$(platform_remote_prelude)
+c=\$(container_of authentik server)
+test -n \"\${c}\"
+for i in \$(seq 1 60); do
+  docker exec \"\${c}\" python -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:9000/-/health/live/\")' && break
+  echo 'Waiting for Authentik ...'
+  sleep 2
+done
+ensure_pw() {
+  local var=\$1 pw
+  pw=\$(pget \${var})
+  if [ -z \"\${pw}\" ]; then pw=\$(openssl rand -hex 16); pset \${var} \"\${pw}\"; fi
+}
+ensure_pw OIDC_MEMBER_PASSWORD
+ensure_pw OIDC_OUTSIDER_PASSWORD
+ensure_pw OIDC_ADMIN_PASSWORD
+ensure_pw AK_MEMBER_PASSWORD
+ensure_pw AK_ADMIN_PASSWORD
+ensure_pw AK_OUTSIDER_PASSWORD
+docker exec -i \\
+  -e E2E_ROOT_DOMAIN=${E2E_ROOT_DOMAIN} \\
+  -e OIDC_MEMBER_PASSWORD=\"\$(pget OIDC_MEMBER_PASSWORD)\" \\
+  -e OIDC_OUTSIDER_PASSWORD=\"\$(pget OIDC_OUTSIDER_PASSWORD)\" \\
+  -e OIDC_ADMIN_PASSWORD=\"\$(pget OIDC_ADMIN_PASSWORD)\" \\
+  -e AK_MEMBER_PASSWORD=\"\$(pget AK_MEMBER_PASSWORD)\" \\
+  -e AK_ADMIN_PASSWORD=\"\$(pget AK_ADMIN_PASSWORD)\" \\
+  -e AK_OUTSIDER_PASSWORD=\"\$(pget AK_OUTSIDER_PASSWORD)\" \\
+  \"\${c}\" python - < _e2e/lib/authentik_seed.py"
+}
+
 platform_setup_forgejo() {
-    echo "Setting up Forgejo as the OIDC provider (users, org/team, OAuth2 app) ..."
+    echo "Setting up Forgejo local users (Woodpecker) and the root break-glass password ..."
     local host="forgejo.${E2E_ROOT_DOMAIN}"
-    local redirect="https://oauth2-proxy.${E2E_ROOT_DOMAIN}/oauth2/callback"
     e2e_remote_sh "$(platform_remote_prelude)
 ## Wait for the CLI (the database may still be migrating):
 for i in \$(seq 1 30); do fj admin user list >/dev/null 2>&1 && break; sleep 2; done
@@ -229,8 +265,8 @@ api() {
        -u ${E2E_OIDC_ADMIN}:\"\$(pget OIDC_ADMIN_PASSWORD)\" \\
        -H 'Content-Type: application/json' -X \"\$1\" \"https://${host}/api/v1\$2\" \${3:+-d \"\$3\"}
 }
-## Org + team. Forgejo's OIDC 'groups' claim lists the user's orgs and
-## <org>:<team> memberships:
+## Org + team. Woodpecker allows WOODPECKER_ORGS (this org). oauth2-proxy
+## groups come from Authentik, not from this team:
 api GET /orgs/${E2E_OIDC_ORG} >/dev/null 2>&1 || \\
   api POST /orgs '{\"username\":\"${E2E_OIDC_ORG}\",\"visibility\":\"public\"}' >/dev/null
 team_id=\$(api GET /orgs/${E2E_OIDC_ORG}/teams | jq -r '.[] | select(.name==\"${E2E_OIDC_TEAM}\") | .id')
@@ -261,8 +297,13 @@ oauth_app() {
     echo \"OAuth2 app \${name} already registered (client id \${client_id}).\"
   fi
 }
-oauth_app ${E2E_OIDC_APP} ${redirect} OIDC
-oauth_app e2e-woodpecker https://woodpecker.${E2E_ROOT_DOMAIN}/authorize WOODPECKER"
+oauth_app e2e-woodpecker https://woodpecker.${E2E_ROOT_DOMAIN}/authorize WOODPECKER
+## Local root stays a break-glass login. Authentik users named ak-* are
+## created by OIDC auto-registration, not here.
+root_pw=\$(pget OIDC_ROOT_PASSWORD)
+if [ -z \"\${root_pw}\" ]; then root_pw=\$(openssl rand -hex 16); pset OIDC_ROOT_PASSWORD \"\${root_pw}\"; fi
+fj admin user change-password --username root --password \"\${root_pw}\" --must-change-password=false >/dev/null
+echo 'Forgejo root password stored for the break-glass check.'"
 }
 
 minio_prelude() {
@@ -526,10 +567,12 @@ app_functional_tests() {
     case "$1" in
         mosquitto) test_mosquitto ;;
         nats) test_nats ;;
+        authentik) test_authentik ;;
         oauth2-proxy) test_oauth2 oauth2-proxy "https://$(E2E_OAUTH2_HOST)/"
                       test_oauth2 oauth2-open "https://$(E2E_OAUTH2_OPEN_HOST)/"
                       test_oauth2_routers
                       test_oauth2_proxy_step_ca ;;
+        forgejo) test_forgejo_oidc ;;
         woodpecker) test_oauth2 woodpecker "https://woodpecker.${E2E_ROOT_DOMAIN}/" ;;
         s3-proxy) test_s3_proxy ;;
         copyparty) test_copyparty ;;
@@ -715,6 +758,90 @@ rc=0; nb nats \${srv} \${as_out} pub e2e.test outsider >/dev/null 2>&1 || rc=\$?
 ## 4. An authorized user subscribing outside its subjects: denied:
 nb nats \${srv} \${as_e2e} sub forbidden.test --count 1 > ${d}/denied 2>&1 || true
 grep -qi 'permissions violation' ${d}/denied; check subject-denied \$? \"sub forbidden.test\""
+}
+
+test_authentik() {
+    ## From this workstation: health and both OIDC discovery documents are
+    ## reachable, and the admin UI/API are refused by the admin CIDR. Login
+    ## and OIDC are on the main router, so they are not that 403.
+    local host="id.${E2E_ROOT_DOMAIN}"
+    local insecure=()
+    [[ "${E2E_ACME_CA}" == *staging* ]] && insecure=(-k)
+    local resolve=(--resolve "${host}:443:${DROPLET_IP}")
+    local url code issuer expect slug
+    auth_http_code() {
+        local code
+        code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 \
+            "${resolve[@]}" "${insecure[@]}" "$1" || true)
+        echo "${code:-000}"
+    }
+    url="https://${host}/-/health/live/"
+    code=$(auth_http_code "${url}")
+    if [[ "${code}" == "200" ]]; then
+        record_test PASS authentik:health "${url}" "HTTP 200"
+    else
+        record_test FAIL authentik:health "${url}" "HTTP ${code}"
+    fi
+    for slug in oauth2-proxy forgejo; do
+        url="https://${host}/application/o/${slug}/.well-known/openid-configuration"
+        issuer=$(curl -sS --max-time 20 "${resolve[@]}" "${insecure[@]}" "${url}" | jq -r '.issuer // empty' 2>/dev/null || true)
+        expect="https://${host}/application/o/${slug}/"
+        if [[ "${issuer}" == "${expect}" || "${issuer}/" == "${expect}" ]]; then
+            record_test PASS "authentik:discovery-${slug}" "${url}" "${issuer}"
+        else
+            record_test FAIL "authentik:discovery-${slug}" "${url}" "issuer=${issuer:-none}"
+        fi
+    done
+    for url in "https://${host}/if/admin/" "https://${host}/api/v3/admin/version/"; do
+        code=$(auth_http_code "${url}")
+        if [[ "${code}" == "403" ]]; then
+            record_test PASS authentik:admin-cidr "${url}" "HTTP 403"
+        else
+            record_test FAIL authentik:admin-cidr "${url}" "HTTP ${code} (expected 403 from outside the admin CIDR)"
+        fi
+    done
+    url="https://${host}/api/v3/flows/executor/default-authentication-flow/"
+    code=$(auth_http_code "${url}")
+    if [[ "${code}" != "403" && "${code}" != "000" ]]; then
+        record_test PASS authentik:login-open "${url}" "HTTP ${code}"
+    else
+        record_test FAIL authentik:login-open "${url}" "HTTP ${code}"
+    fi
+}
+
+test_forgejo_oidc() {
+    ## Authentik is Forgejo's OIDC source. ak-member is auto-registered,
+    ## ak-admin becomes site admin, ak-outsider is denied by Authentik,
+    ## and local root still signs in.
+    local url="https://forgejo.${E2E_ROOT_DOMAIN}/"
+    if e2e_remote_sh "$(platform_remote_prelude)
+fj admin auth list | awk 'NR>1 {print \$2}' | grep -qx authentik" >/dev/null; then
+        record_test PASS forgejo:auth-source "${url}" "authentik"
+    else
+        record_test FAIL forgejo:auth-source "${url}" "authentik source missing"
+        return
+    fi
+    local member_pw outsider_pw admin_pw root_pw out name st detail
+    member_pw=$(platform_get AK_MEMBER_PASSWORD)
+    outsider_pw=$(platform_get AK_OUTSIDER_PASSWORD)
+    admin_pw=$(platform_get AK_ADMIN_PASSWORD)
+    root_pw=$(platform_get OIDC_ROOT_PASSWORD)
+    local insecure=()
+    [[ "${E2E_ACME_CA}" == *staging* ]] && insecure=(--insecure)
+    out=$(E2E_MEMBER_PASSWORD="${member_pw}" E2E_OUTSIDER_PASSWORD="${outsider_pw}" \
+          E2E_ADMIN_PASSWORD="${admin_pw}" E2E_ROOT_PASSWORD="${root_pw}" \
+          uv run --quiet --no-project --with requests python3 -I "${E2E_DIR}/lib/oauth2_flow.py" \
+          --target forgejo-oidc --app-url "${url}" --root-domain "${E2E_ROOT_DOMAIN}" --ip "${DROPLET_IP}" \
+          --member ak-member --outsider ak-outsider --admin ak-admin \
+          "${insecure[@]}" 2>&1 || true)
+    echo "${out}" | grep -v '^CHECK ' || true
+    if ! grep -q '^CHECK ' <<< "${out}"; then
+        record_test FAIL forgejo:oidc-login "${url}" "test script failed"
+        return
+    fi
+    while read -r _ name st detail; do
+        record_test "${st}" "forgejo:${name}" "${url}" "${detail}"
+    done < <(grep '^CHECK ' <<< "${out}")
 }
 
 test_oauth2() {

@@ -175,9 +175,30 @@ first (see `app_deps` in `e2e.sh`).
 | Provider | Set up by e2e | Used by |
 |---|---|---|
 | step-ca | init (keeps the admin provisioner password it prints once), x509 policy for the test domain, root fingerprint, one-time tokens, Traefik reload so `step_ca_mTLS@file` is loaded | mosquitto, nats, grimoire |
-| forgejo | admin + test users (`e2e-admin`, `e2e-member`, `e2e-outsider`), org `e2e` / team `allowed`, OAuth2 apps | oauth2-proxy, woodpecker |
+| authentik | OIDC issuer at `id.<root>`, users `e2e-member` / `e2e-outsider` / `e2e-admin` and `ak-member` / `ak-admin` / `ak-outsider`, groups `e2e:allowed`, `forgejo-users`, `forgejo-admins`. Admin UI and `/api/v3/admin` are limited to the droplet and the Docker bridge; login and OIDC stay on the shared allowlist | oauth2-proxy, forgejo |
+| forgejo | local users for Woodpecker (`e2e-admin`, `e2e-member`, `e2e-outsider`), org `e2e` / team `allowed`, Woodpecker's OAuth2 app, and an Authentik OIDC source. The Traefik router stays direct (no oauth2-proxy in front) | woodpecker, and itself as an Authentik client |
 | minio | one bucket and user per consumer | s3-proxy, nextcloud backups |
 | sysbox runtime | `sysbox-ce` installed on the droplet | sysbox-systemd |
+
+## Authentik as the identity provider
+
+Configure a full-suite test whose git ref is this branch (the droplet
+clones `E2E_GIT_REF`; `master` does not include this wiring yet). Use
+Let's Encrypt staging or production. Then run:
+
+```bash
+_e2e/e2e.sh make authentik config
+## git ref: cursor/add-authentik-oidc-9554
+
+_e2e/e2e.sh make authentik full --apps authentik,oauth2-proxy,forgejo,grimoire
+```
+
+`oauth2-proxy` pulls in authentik and installs the whoami and datetime
+OAuth instances. `forgejo` pulls in authentik and registers the OIDC
+source. `grimoire` pulls in step-ca and, because oauth2-proxy is listed,
+the `grimoire-oauth` instance (mTLS, basic-or-oauth sentry, and `/mcp`).
+The admin CIDR check expects the runner to be outside the droplet: it
+curls `id.<root>` from the workstation.
 
 Values the platform produces (fingerprint, passwords, client secrets,
 S3 keys) are kept on the droplet in
@@ -190,24 +211,39 @@ rows (`app:check`):
 * **mosquitto** and **nats:** publish/subscribe with step-ca client certs.
   Also checked: a connection without a cert is refused, and an
   unauthorized client is denied.
-* **oauth2-proxy:** whoami behind OAuth2, driven by `lib/oauth2_flow.py`,
-  plus a blank-group whoami (`whoami-oauth-open`) and a datetime instance
-  (`datetime-oauth`). datetime declares no Traefik service, so its browser
-  and `OPTIONS` routers leave `service` unset and use the implicit one.
+* **authentik:** `/-/health/live/`, OIDC discovery for the `oauth2-proxy`
+  and `forgejo` clients, `/if/admin` and `/api/v3/admin` refused from the
+  workstation (admin CIDR is the droplet plus the Docker bridge), and the
+  login flow executor still answering.
+* **oauth2-proxy** (Authentik is the issuer): whoami behind OAuth2, driven
+  by `lib/oauth2_flow.py`, plus a blank-group whoami (`whoami-oauth-open`)
+  and a datetime instance (`datetime-oauth`). datetime declares no Traefik
+  service, so its browser and `OPTIONS` routers leave `service` unset and
+  use the implicit one.
   * a browser navigation (`Sec-Fetch-Mode: navigate`, or `Accept: text/html`
-    with no `Sec-Fetch-Mode`) redirects to Forgejo, and after login the
-    browser is back on the path and query it asked for;
+    with no `Sec-Fetch-Mode`) redirects to `id.<root>`, and after the
+    Authentik flow the browser is back on the path and query it asked for;
   * an API client (`Accept: application/json` or `*/*`, no `Sec-Fetch-*`)
     gets `401`, not a login redirect;
-  * a team member gets in;
-  * with a group set, a Forgejo user outside the team gets 403; with the
-    group blank, that user gets in;
+  * an Authentik user in group `e2e:allowed` gets in;
+  * with a group set, an Authentik user outside that group gets 403; with
+    the group blank, that user gets in;
   * spoofed identity headers don't pass, and a client `Authorization:
     Bearer` token does;
+  * `https://oauth2-proxy.<root>/oauth2/sign_out?rd=<authentik end-session>`
+    ends the session, and the next visit asks Authentik to log in again;
   * a CORS preflight `OPTIONS` (`Origin` and `Access-Control-Request-Method`)
     reaches the app. Any other `OPTIONS` gets `401`;
   * the same browser redirect and API `401` are checked on datetime, and
     Traefik's log is checked for a missing-service error on those routers.
+* **forgejo** (Authentik is the OIDC client; the router stays direct):
+  * the `authentik` authentication source is registered;
+  * `ak-member` (group `forgejo-users`) signs in through Authentik and is
+    auto-registered, and is not a site admin;
+  * `ak-admin` (group `forgejo-admins`) becomes a site admin;
+  * `ak-outsider` (neither group) is denied by Authentik's application
+    policy;
+  * local `root` still signs in with the password stored in the platform env.
 
   `_e2e/oauth2_router_live.sh` runs the same router checks against a local
   Traefik, including Grimoire's `/mcp` bypass with `step_ca_mTLS@file` on
@@ -239,12 +275,14 @@ rows (`app:check`):
   ```bash
   d e2e make mtls config
   d e2e make mtls full --apps grimoire
-  ## Also install oauth2-proxy (and Forgejo) and check the OAuth2 sentry:
+  ## Also install oauth2-proxy (and Authentik) and check the OAuth2 sentry:
   d e2e make mtls full --apps grimoire,oauth2-proxy
   ```
 
   `grimoire` depends on `step-ca`, so listing `grimoire` is enough for the
-  basic-auth mTLS suite. Traefik restarts itself after the step-ca bootstrap
+  basic-auth mTLS suite. With `oauth2-proxy` in the list, that instance's
+  sentry is Authentik (oauth2-proxy depends on authentik). The mTLS and
+  `/mcp` checks are unchanged. Traefik restarts itself after the step-ca bootstrap
   (the file provider does not watch by default). The suite waits for that
   reload: the running process must be newer than `step_ca_intermediate.crt`,
   which is when `step_ca_mTLS@file` is actually loaded.

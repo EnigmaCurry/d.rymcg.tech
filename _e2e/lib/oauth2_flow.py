@@ -1,15 +1,19 @@
 """oauth2_flow.py - drive the OAuth2 login flow like a browser would.
 
-App (whoami behind oauth2-proxy) -> oauth2-proxy /oauth2/start -> Forgejo
-login -> Forgejo grant page -> oauth2-proxy /oauth2/callback -> back to the
-app. Browser navigations send Sec-Fetch-Mode: navigate so they take the
-login redirect; API-shaped requests are checked for a raw 401. Prints one
-line per check:
+oauth2-proxy (Authentik):
+  app -> /oauth2/start -> Authentik flow executor -> callback -> app.
+Woodpecker still logs in through Forgejo's own HTML form.
+forgejo-oidc signs into Forgejo itself with Authentik, and also checks
+the local root break-glass form.
+
+Browser navigations send Sec-Fetch-Mode: navigate so they take the login
+redirect; API-shaped requests are checked for a raw 401. Prints one line
+per check:
 
     CHECK <name> <PASS|FAIL> <detail>
 
-Passwords come from the environment (E2E_MEMBER_PASSWORD, E2E_OUTSIDER_PASSWORD)
-so they never appear in a process listing. Run with:
+Passwords come from the environment so they never appear in a process
+listing. Run with:
 
     uv run --no-project --with requests python3 -I oauth2_flow.py --help
 """
@@ -19,7 +23,7 @@ import os
 import socket
 import sys
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 import requests
 
@@ -99,6 +103,80 @@ class Checks:
             self.failed = True
 
 
+class AuthentikDenied(Exception):
+    """Authentik refused the application (policy), not a transport error."""
+
+
+def authentik_login(session, app_url, username, password, log, headers=None):
+    """Complete Authentik's flow executor, then follow its redirect.
+
+    The browser lands on https://id.<root>/if/flow/<slug>/. The executor
+    is the JSON API at /api/v3/flows/executor/<slug>/ with that query string.
+    Stages used here: ak-stage-identification, ak-stage-password, then
+    xak-flow-redirect. An access-denied stage raises AuthentikDenied.
+    """
+    r = session.get(app_url, headers=headers, timeout=30)
+    log(f"{username}: landed {r.status_code} {r.url}")
+    parsed = urlparse(r.url)
+    if not (parsed.hostname or "").startswith("id."):
+        return r, r
+    dest = _drive_authentik(session, r.url, username, password, log)
+    final = session.get(dest, headers=headers, timeout=30)
+    log(f"{username}: back {final.status_code} {final.url}")
+    return r, final
+
+
+def _flow_headers(session):
+    headers = {"Accept": "application/json"}
+    csrf = session.cookies.get("authentik_csrf")
+    if csrf:
+        headers["X-Authentik-CSRF"] = csrf
+    return headers
+
+
+def _drive_authentik(session, page_url, username, password, log):
+    parsed = urlparse(page_url)
+    base = f"{parsed.scheme}://{parsed.netloc}"
+    slug = "default-authentication-flow"
+    if "/if/flow/" in parsed.path:
+        rest = parsed.path.split("/if/flow/", 1)[1].strip("/")
+        if rest:
+            slug = rest.split("/")[0]
+    exec_url = f"{base}/api/v3/flows/executor/{slug}/"
+    if parsed.query:
+        exec_url += "?" + parsed.query
+    resp = session.get(exec_url, headers=_flow_headers(session), timeout=30)
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise RuntimeError(
+            f"authentik flow was not JSON at {exec_url} (HTTP {resp.status_code})"
+        ) from exc
+    for _ in range(8):
+        component = data.get("component", "")
+        log(f"{username}: flow {component}")
+        if component == "xak-flow-redirect":
+            return urljoin(exec_url, data.get("to") or "/")
+        if component in ("ak-stage-access-denied", "ak-stage-flow-error"):
+            raise AuthentikDenied(data.get("error_message") or component)
+        if component == "ak-stage-identification":
+            payload = {"uid_field": username}
+        elif component == "ak-stage-password":
+            payload = {"password": password}
+        else:
+            raise RuntimeError(f"unexpected authentik stage {component} for {username}")
+        resp = session.post(exec_url, json=payload, headers=_flow_headers(session), timeout=30)
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise RuntimeError(
+                f"authentik flow POST was not JSON (HTTP {resp.status_code})"
+            ) from exc
+        if data.get("response_errors"):
+            raise RuntimeError(f"authentik rejected {username}: {data['response_errors']}")
+    raise RuntimeError(f"authentik flow did not finish for {username}")
+
+
 def login(session, app_url, username, password, log, headers=None):
     """Run the whole flow as <username>. Returns (login page, final response)."""
     r = session.get(app_url, headers=headers, timeout=30)
@@ -157,16 +235,85 @@ def woodpecker_checks(args, checks, session, log, member_pw, outsider_pw):
         checks.record("outsider-refused", False, e)
 
 
+def forgejo_user(session, base):
+    r = session.get(f"{base}/api/v1/user", timeout=30)
+    try:
+        body = r.json()
+    except ValueError:
+        body = {}
+    return r.status_code, body
+
+
+def forgejo_oidc_checks(args, checks, session, log, member_pw, outsider_pw):
+    """Forgejo as an Authentik OIDC client, plus the local root login."""
+    base = args.app_url.rstrip("/")
+    start = f"{base}/user/oauth2/authentik"
+    nav = dict(BROWSER_HEADERS)
+    admin = args.admin
+    admin_pw = os.environ.get("E2E_ADMIN_PASSWORD", "")
+    root_pw = os.environ.get("E2E_ROOT_PASSWORD", "")
+
+    s = session()
+    try:
+        _, final = authentik_login(s, start, args.member, member_pw, log, headers=nav)
+        code, body = forgejo_user(s, base)
+        ok = (code == 200 and body.get("login") == args.member and not body.get("is_admin"))
+        checks.record(
+            "member-registered",
+            ok,
+            f"HTTP {code} login={body.get('login', '-')} admin={body.get('is_admin')} via {urlparse(final.url).hostname}",
+        )
+    except Exception as e:  # noqa: BLE001
+        checks.record("member-registered", False, e)
+
+    s = session()
+    try:
+        authentik_login(s, start, admin, admin_pw, log, headers=nav)
+        code, body = forgejo_user(s, base)
+        ok = code == 200 and body.get("login") == admin and bool(body.get("is_admin"))
+        checks.record(
+            "admin-group",
+            ok,
+            f"HTTP {code} login={body.get('login', '-')} admin={body.get('is_admin')}",
+        )
+    except Exception as e:  # noqa: BLE001
+        checks.record("admin-group", False, e)
+
+    s = session()
+    try:
+        authentik_login(s, start, args.outsider, outsider_pw, log, headers=nav)
+        code, body = forgejo_user(s, base)
+        checks.record(
+            "outsider-denied",
+            False,
+            f"login succeeded HTTP {code} login={body.get('login', '-')}",
+        )
+    except AuthentikDenied as e:
+        checks.record("outsider-denied", True, e)
+    except Exception as e:  # noqa: BLE001
+        checks.record("outsider-denied", False, e)
+
+    s = session()
+    try:
+        login(s, f"{base}/user/login", "root", root_pw, log, headers=nav)
+        code, body = forgejo_user(s, base)
+        ok = code == 200 and body.get("login") == "root" and bool(body.get("is_admin"))
+        checks.record("root-break-glass", ok, f"HTTP {code} login={body.get('login', '-')}")
+    except Exception as e:  # noqa: BLE001
+        checks.record("root-break-glass", False, e)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--target", choices=["oauth2-proxy", "woodpecker"],
+    p.add_argument("--target", choices=["oauth2-proxy", "woodpecker", "forgejo-oidc"],
                    default="oauth2-proxy",
-                   help="oauth2-proxy: an app behind it; woodpecker: its own OAuth2 login")
+                   help="oauth2-proxy: Authentik via oauth2-proxy; woodpecker: Forgejo HTML login; forgejo-oidc: Forgejo as an Authentik client")
     p.add_argument("--app-url", required=True)
     p.add_argument("--root-domain", required=True)
     p.add_argument("--ip", required=True, help="droplet IP to pin DNS to")
-    p.add_argument("--member", required=True, help="user in the authorized team")
-    p.add_argument("--outsider", required=True, help="user not in the team")
+    p.add_argument("--member", required=True, help="user in the authorized group")
+    p.add_argument("--outsider", required=True, help="user not in the group")
+    p.add_argument("--admin", default="ak-admin", help="Authentik user in forgejo-admins")
     p.add_argument("--insecure", action="store_true", help="accept staging certs")
     p.add_argument("--blank-group", action="store_true",
                    help="authorized group is blank: any logged-in user is allowed")
@@ -195,6 +342,11 @@ def main():
     if args.target == "woodpecker":
         woodpecker_checks(args, checks, session, log, member_pw, outsider_pw)
         sys.exit(1 if checks.failed else 0)
+    if args.target == "forgejo-oidc":
+        if not os.environ.get("E2E_ADMIN_PASSWORD") or not os.environ.get("E2E_ROOT_PASSWORD"):
+            sys.exit("E2E_ADMIN_PASSWORD and E2E_ROOT_PASSWORD must be set")
+        forgejo_oidc_checks(args, checks, session, log, member_pw, outsider_pw)
+        sys.exit(1 if checks.failed else 0)
 
     nav = dict(BROWSER_HEADERS)
     return_url = args.app_url.rstrip("/") + "/return?x=1&y=two"
@@ -208,13 +360,14 @@ def main():
             "oauth2" in loc or "/login" in loc or "rd=" in loc
         )
 
-    ## 1. Signed out, as a browser: redirect through oauth2-proxy to Forgejo.
+    ## 1. Signed out, as a browser: redirect through oauth2-proxy to Authentik.
+    id_host = f"id.{args.root_domain}"
     s = session()
     r = s.get(args.app_url, headers=nav, timeout=30)
     hops = " -> ".join(f"{h.status_code}:{urlparse(h.url).hostname}" for h in r.history)
     checks.record(
         "signed-out-redirect",
-        urlparse(r.url).hostname != app_host and "/user/login" in r.url,
+        urlparse(r.url).hostname == id_host,
         f"{hops} -> {r.status_code} {urlparse(r.url).path}",
     )
 
@@ -276,10 +429,10 @@ def main():
     checks.record("options-non-preflight", r.status_code == 401,
                   f"HTTP {r.status_code}")
 
-    ## 5. A member logs in. The return URL keeps path and query (rd={url}).
+    ## 5. A member logs in through Authentik. The return URL keeps path and query.
     s = session()
     try:
-        _, r = login(s, return_url, args.member, member_pw, log, headers=nav)
+        _, r = authentik_login(s, return_url, args.member, member_pw, log, headers=nav)
         final = urlparse(r.url)
         ok = (r.status_code == 200 and final.hostname == app_host
               and f"X-Auth-Request-Email: {member_email}" in r.text)
@@ -313,13 +466,33 @@ def main():
         )
     except Exception as e:  # noqa: BLE001 - report any failure as a check
         checks.record("member-allowed", False, e)
+        s = None
 
-    ## 7. A valid Forgejo user outside the team. A set group is 403. A blank
+    ## 6b. sign_out?rd=Authentik end-session must force a new login.
+    if s is not None:
+        try:
+            end = f"https://{id_host}/application/o/oauth2-proxy/end-session/"
+            signout = (
+                f"https://oauth2-proxy.{args.root_domain}/oauth2/sign_out?rd="
+                + quote(end, safe="")
+            )
+            gone = s.get(signout, headers=nav, timeout=30)
+            log(f"sign_out -> {gone.status_code} {gone.url}")
+            again = s.get(args.app_url, headers=nav, timeout=30)
+            checks.record(
+                "signed-out-again",
+                urlparse(again.url).hostname == id_host and member_email not in again.text,
+                f"{urlparse(again.url).hostname}{urlparse(again.url).path}",
+            )
+        except Exception as e:  # noqa: BLE001
+            checks.record("signed-out-again", False, e)
+
+    ## 7. An Authentik user outside the group. A set group is 403. A blank
     ##    group admits them.
     outsider_email = f"{args.outsider}@{args.root_domain}"
     s = session()
     try:
-        _, r = login(s, args.app_url, args.outsider, outsider_pw, log, headers=nav)
+        _, r = authentik_login(s, args.app_url, args.outsider, outsider_pw, log, headers=nav)
         on_app = urlparse(r.url).hostname == app_host
         if args.blank_group:
             checks.record(
