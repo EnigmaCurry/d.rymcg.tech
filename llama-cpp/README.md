@@ -136,19 +136,49 @@ Prompts you for model sources. Supports:
 
 A model directory (as used by unsloth and most current GGUF repos, where
 each quant lives in its own folder) is downloaded as one unit into
-`/models/<directory>/`, so every shard of a split GGUF stays together. For
-multimodal models, the repository's vision projector (`mmproj-*.gguf`) is
-offered after the model finishes and is placed in the same directory;
-llama.cpp pairs them automatically. Direct URLs are saved as flat files at
-the root of `/models/`, so add split models through the repository listing
-instead.
+`/models/<model>-<quant>/`, so every shard of a split GGUF stays together.
+The repository's model name prefixes the quant folder name, because the
+folder alone (`UD-Q4_K_XL`, `Q4_K_M`) is not a usable model name:
+`unsloth/Qwen4-35B-A3B-GGUF` + `UD-Q4_K_XL` becomes
+`/models/Qwen4-35B-A3B-UD-Q4_K_XL/`. You are shown that name and can change
+it before the download starts.
+
+For multimodal models, the repository's vision projector (`mmproj-*.gguf`)
+is offered after the model finishes and is placed in the same directory;
+llama.cpp pairs them automatically. If the projector is already at the root
+of `/models/`, it is linked into the model directory instead of downloaded
+again. Direct URLs are saved as flat files at the root of `/models/`, so add
+split models through the repository listing instead.
 
 Interrupted downloads resume where they left off.
 
-For gated/private models, set `LLAMA_HF_TOKEN` in your `.env` file.
+For gated/private models, set `LLAMA_HF_TOKEN` in your `.env` file. It is
+passed to `curl` through its config stream, so it never appears in a
+process list.
 
 After downloading, run `make restart` to make the new model available
 in llama.cpp.
+
+#### Organizing Existing Models
+
+```
+make organize-models
+```
+
+Models downloaded before the per-directory layout (plain `.gguf` files at
+the root of `/models/`) can be moved into place in one step. The target
+prints a plan first, then:
+
+- moves each model (and all its shards) into `/models/<model>/`
+- moves sidecar metadata files along with the model
+- links each matching `mmproj-*.gguf` into every model directory it belongs
+  to (a projector can serve several variants, e.g. Q6_K and Q8_0)
+- rewrites the `model`/`mmproj` paths in `models.ini`, after saving a
+  timestamped backup of it
+
+Already-organized models are left alone, so it is safe to run more than
+once. Restart afterwards. Use `make organize-models ARGS=--dry-run` to see
+the plan without changing anything.
 
 #### Listing Models
 

@@ -55,12 +55,24 @@ TMPDIR=$(mktemp -d)
 trap 'rm -rf "${TMPDIR}"' EXIT
 TREE="${TMPDIR}/tree.tsv"
 
-# Optional HuggingFace authentication. Kept as an array so the token
-# (which may contain spaces or quotes) survives word splitting.
-auth_args=()
-if [[ -n "${HF_TOKEN}" ]]; then
-    auth_args=(-H "Authorization: Bearer ${HF_TOKEN}")
-fi
+# Optional HuggingFace authentication. The token is fed to curl through a
+# config file on stdin (-K -) instead of the command line, so it never shows
+# up in a process list inside the container.
+hf_curl() {
+    if [[ -n "${HF_TOKEN}" ]]; then
+        printf 'header = "Authorization: Bearer %s"\n' "${HF_TOKEN}" | curl -K - "$@"
+    else
+        curl "$@"
+    fi
+}
+
+hf_curl_in_container() {
+    if [[ -n "${HF_TOKEN}" ]]; then
+        printf 'header = "Authorization: Bearer %s"\n' "${HF_TOKEN}" | compose_exec curl -K - "$@"
+    else
+        compose_exec curl "$@"
+    fi
+}
 
 compose_exec() {
     ${COMPOSE} exec -T "${SERVICE}" "$@"
@@ -84,6 +96,13 @@ url_path() {
     echo "${1// /%20}"
 }
 
+remote_size_of() {
+    ## remote_size_of URL → Content-Length of the final object, if reported.
+    hf_curl -sIL "$1" 2>/dev/null \
+        | tr -d '\r' \
+        | awk 'tolower($1) == "content-length:" { size = $2 } END { print size }'
+}
+
 download_file() {
     ## download_file URL RELPATH
     ## RELPATH is relative to /models/ inside the container.
@@ -97,22 +116,40 @@ download_file() {
         compose_exec mkdir -p "/models/${parent}"
     fi
 
-    # Check if model already exists
+    # Check if the file is already there. A complete file is skipped; a
+    # partial file (interrupted download) is resumed in place.
     if compose_exec test -f "${dest}" 2>/dev/null; then
-        local size
-        size=$(compose_exec stat -c%s "${dest}" 2>/dev/null || echo 0)
-        echo "⚠ ${rel} already exists ($(human_size "${size}"))."
-        if ! confirm n "Re-download and overwrite?"; then
+        local local_size remote_size
+        local_size=$(compose_exec stat -c%s "${dest}" 2>/dev/null || echo 0)
+        remote_size=$(remote_size_of "${url}")
+
+        if [[ -n "${remote_size}" && "${local_size}" == "${remote_size}" ]]; then
+            echo "✓ Already downloaded: ${rel} ($(human_size "${local_size}"))"
             return 0
         fi
-        compose_exec rm -f "${dest}"
+
+        local detail=""
+        if [[ -n "${remote_size}" ]]; then
+            detail=" of $(human_size "${remote_size}")"
+        fi
+        echo "⚠ ${rel} already exists ($(human_size "${local_size}")${detail})."
+        if ! confirm y "Resume or overwrite?"; then
+            return 0
+        fi
+        if [[ -n "${remote_size}" && "${local_size}" -gt "${remote_size}" ]]; then
+            compose_exec rm -f "${dest}"
+        fi
     fi
 
-    echo "Downloading ${rel}..."
+    if [[ -n "${remote_size}" && "${local_size}" -lt "${remote_size}" ]]; then
+        echo "Resuming ${rel}..."
+    else
+        echo "Downloading ${rel}..."
+    fi
 
     # -C - resumes an interrupted download instead of starting over.
-    if ! compose_exec curl -L -f --progress-bar --retry 3 --retry-delay 5 -C - \
-            -o "${dest}" "${auth_args[@]}" "${url}"; then
+    if ! hf_curl_in_container -L -f --progress-bar --retry 3 --retry-delay 5 -C - \
+            -o "${dest}" "${url}"; then
         fault "Download failed: ${rel}"
     fi
 
@@ -145,7 +182,7 @@ hf_tree() {
 
         local hdr="${TMPDIR}/headers"
         local body="${TMPDIR}/body"
-        if ! curl -sS -L -f -D "${hdr}" -o "${body}" "${auth_args[@]}" "${url}"; then
+        if ! hf_curl -sS -L -f -D "${hdr}" -o "${body}" "${url}"; then
             fault "Could not fetch the file list for '${repo}'. Check the repository name, or set LLAMA_HF_TOKEN for private/gated repos."
         fi
 
@@ -219,16 +256,41 @@ group_files() {
     awk -F'\t' -v prefix="$1/" 'index($1, prefix) == 1 { print $1 }' "${TREE}"
 }
 
+repo_model_name() {
+    ## repo_model_name REPO → model name embedded in the repository name.
+    ## unsloth/Qwen4-35B-A3B-GGUF → Qwen4-35B-A3B
+    local base="${1##*/}"
+    base="${base%-GGUF}"
+    base="${base%-gguf}"
+    echo "${base}"
+}
+
+model_dir_name() {
+    ## model_dir_name REPO DIR → unique model directory name.
+    ## Repositories keep each quant in a subdirectory named after the quant
+    ## only (UD-Q4_K_XL, Q4_K_M, ...), which is not a usable model name, so
+    ## the repository's model name is prefixed. A subdirectory that already
+    ## contains the model name is kept as-is, and nesting is flattened with
+    ## dashes because llama.cpp only scans one level of subdirectories.
+    local repo_model
+    repo_model=$(repo_model_name "$1")
+    local flat="${2//\//-}"
+    if [[ "${flat,,}" == "${repo_model,,}"* ]]; then
+        echo "${flat}"
+    else
+        echo "${repo_model}-${flat}"
+    fi
+}
+
 dest_rel() {
-    ## dest_rel REPO_PATH → path relative to /models inside the container.
-    ## llama.cpp only scans the first level of subdirectories, so a nested
-    ## repository directory is joined into a single directory name.
-    local rel="$1"
+    ## dest_rel REPO PATH → path relative to /models inside the container.
+    local repo="$1"
+    local rel="$2"
     if [[ "${rel}" != */* ]]; then
         echo "${rel}"
     else
         local dir="${rel%/*}"
-        echo "${dir//\//-}/${rel##*/}"
+        echo "$(model_dir_name "${repo}" "${dir}")/${rel##*/}"
     fi
 }
 
@@ -271,13 +333,22 @@ download_group() {
     local repo="$1"
     local dir="$2"
     local file
-    local dest_dir="${dir//\//-}"
+    local dest_dir
+    dest_dir=$(model_dir_name "${repo}" "${dir}")
+
+    if [[ -t 0 ]]; then
+        local answer=""
+        read -e -p "Directory name in /models [${dest_dir}]: " answer || true
+        if [[ -n "${answer}" ]]; then
+            dest_dir="${answer//\//-}"
+        fi
+    fi
 
     local files=()
     mapfile -t files < <(group_files "${dir}")
     for file in "${files[@]}"; do
         [[ -z "${file}" ]] && continue
-        download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${file}")" "$(dest_rel "${file}")"
+        download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${file}")" "${dest_dir}/${file##*/}"
     done
 
     local first_shard
@@ -286,7 +357,7 @@ download_group() {
     echo "Model directory: /models/${dest_dir}/"
     echo "Add this section to models.ini (make manage-model-configs):"
     echo "  [${dest_dir}]"
-    echo "  model = /models/$(dest_rel "${first_shard}")"
+    echo "  model = /models/${dest_dir}/${first_shard##*/}"
 
     offer_mmproj "${repo}" "${dest_dir}"
 }
@@ -333,7 +404,17 @@ offer_mmproj() {
     fi
 
     name="${projectors[$((selection - 1))]}"
-    download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${name}")" "${dir}/${name}"
+    if compose_exec test -f "/models/${name}" 2>/dev/null; then
+        # Already downloaded at the root of /models: link it into the model
+        # directory instead of spending bandwidth on a second copy.
+        compose_exec mkdir -p "/models/${dir}"
+        if ! compose_exec ln "/models/${name}" "/models/${dir}/${name}" 2>/dev/null; then
+            compose_exec cp "/models/${name}" "/models/${dir}/${name}"
+        fi
+        echo "✓ Linked existing ${name} into /models/${dir}/"
+    else
+        download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${name}")" "${dir}/${name}"
+    fi
     echo "  mmproj = /models/${dir}/${name}"
 }
 
@@ -375,7 +456,7 @@ download_from_hf() {
         else
             local idx=$(( selection - ${#GROUP_KEYS[@]} - 1 ))
             path="${LOOSE_PATHS[${idx}]}"
-            download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${path}")" "$(dest_rel "${path}")"
+            download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${path}")" "$(dest_rel "${repo}" "${path}")"
         fi
         return 0
     fi
@@ -390,14 +471,14 @@ download_from_hf() {
     done
 
     if awk -F'\t' -v p="${spec}" '$1 == p { found = 1 } END { exit !found }' "${TREE}"; then
-        download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${spec}")" "$(dest_rel "${spec}")"
+        download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${spec}")" "$(dest_rel "${repo}" "${spec}")"
         return 0
     fi
 
     mapfile -t matches < <(awk -F'\t' -v s="${spec}" 'index($1, s) > 0 { print $1 }' "${TREE}")
     if [[ ${#matches[@]} -eq 1 ]]; then
         path="${matches[0]}"
-        download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${path}")" "$(dest_rel "${path}")"
+        download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${path}")" "$(dest_rel "${repo}" "${path}")"
         return 0
     fi
 
