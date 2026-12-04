@@ -1,0 +1,167 @@
+#! This is a ytt template file for docker-compose.override.yaml
+#! References:
+#!   https://carvel.dev/ytt
+#!   https://docs.docker.com/compose/extends/#adding-and-overriding-configuration
+#!   https://github.com/enigmacurry/d.rymcg.tech#overriding-docker-composeyaml-per-instance
+
+#! ### Standard project vars:
+#@ load("@ytt:data", "data")
+#@ project = data.values.project
+#@ instance = data.values.instance
+#@ context = data.values.context
+#@ traefik_host = data.values.traefik_host
+#@ traefik_entrypoint = data.values.traefik_entrypoint
+#@ ip_sourcerange = data.values.ip_sourcerange
+#@ enable_http_auth = len(data.values.http_auth.strip()) > 0
+#@ http_auth = data.values.http_auth
+#@ enable_oauth2 = data.values.oauth2 == "true"
+#@ authorized_group = data.values.authorized_group
+#@ enable_mtls_auth = data.values.enable_mtls_auth == "true"
+#@ mtls_authorized_certs = data.values.mtls_authorized_certs
+#! Headless MCP clients send opaque Bearer tokens. A second router can
+#! skip sentry auth on /mcp only. Default off. See GRIMOIRE_MCP_BYPASS_AUTH.
+#@ mcp_bypass_auth = data.values.mcp_bypass_auth == "true"
+#@ homepage_labels_enable = data.values.homepage_labels_enable == "true"
+#@ homepage_group_grimoire = data.values.homepage_group_grimoire
+#@ homepage_name_grimoire = data.values.homepage_name_grimoire
+#@ homepage_icon_grimoire = data.values.homepage_icon_grimoire
+#@ homepage_description_grimoire = data.values.homepage_description_grimoire
+#@ homepage_show_stats_grimoire = data.values.homepage_show_stats_grimoire
+#@ enabled_middlewares = []
+
+#@yaml/text-templated-strings
+services:
+  grimoire:
+    #@ service = "grimoire"
+    labels:
+      - "backup-volume.stop-during-backup=true"
+      #! Services must opt-in to be proxied by Traefik:
+      - "traefik.enable=true"
+
+      #! 'router' is the fully qualified key in traefik for this router/service: project + instance + service
+      #@ router = "{}-{}-{}".format(project,instance,service)
+
+      #! The host matching router rule:
+      #@ router_rule = "Host(`" + str(traefik_host) + "`)"
+      - "traefik.http.routers.(@= router @).rule=(@= router_rule @)"
+      - "traefik.http.routers.(@= router @).entrypoints=(@= traefik_entrypoint @)"
+      #@ enabled_middlewares.append("{}-ipallowlist".format(router))
+      - "traefik.http.middlewares.(@= router @)-ipallowlist.ipallowlist.sourcerange=(@= ip_sourcerange @)"
+      #@ if enable_http_auth:
+      #@ enabled_middlewares.append("{}-basicauth".format(router))
+      - "traefik.http.middlewares.(@= router @)-basicauth.basicauth.users=(@= http_auth @)"
+      - "traefik.http.middlewares.(@= router @)-basicauth.basicauth.headerField=X-Auth-Request-Email"
+      #! Grimoire rejects any Authorization header that is not a Bearer integration token.
+      #! Drop Traefik's Basic credential before the request is forwarded.
+      - "traefik.http.middlewares.(@= router @)-basicauth.basicauth.removeheader=true"
+      #@ end
+
+      #@ if enable_oauth2:
+      #@ oauth2_mw = "{}-oauth2".format(router)
+      #@ oauth2_errors_mw = "{}-oauth2-errors".format(router)
+      #@ oauth2_group = authorized_group.strip()
+      #@ if len(oauth2_group) > 0:
+      - "traefik.http.middlewares.(@= oauth2_mw @).plugin.headauth.header.name=X-Auth-Request-Groups"
+      - "traefik.http.middlewares.(@= oauth2_mw @).plugin.headauth.allowed[0]=(@= oauth2_group @)"
+      #@ end
+      #! Login redirect for browser document navigations. Traefik's errors
+      #! middleware rewrites every downstream 401, so it is attached only to
+      #! the browser router (see below), not to this one. {url} is the
+      #! escaped request URL (scheme, host, path, query); Traefik >= 3.5.2.
+      - "traefik.http.middlewares.(@= oauth2_errors_mw @).errors.status=401"
+      - "traefik.http.middlewares.(@= oauth2_errors_mw @).errors.service=oauth2-proxy@docker"
+      - "traefik.http.middlewares.(@= oauth2_errors_mw @).errors.query=/oauth2/start?rd={url}"
+      - "traefik.http.middlewares.(@= oauth2_errors_mw @).errors.statusrewrites.401=302"
+      #@ enabled_middlewares.append("forward-auth@docker")
+      #@ if len(oauth2_group) > 0:
+      #@ enabled_middlewares.append("{}@docker".format(oauth2_mw))
+      #@ end
+      #@ end
+
+      #@ if enable_mtls_auth:
+      - "traefik.http.routers.(@= router @).tls.options=step_ca_mTLS@file"
+        #@ if len(mtls_authorized_certs):
+      - "traefik.http.middlewares.mtlsauth-(@= router @).plugin.certauthz.domains=(@= mtls_authorized_certs @)"
+        #@ enabled_middlewares.append("mtlsauth-{}".format(router))
+        #@ end
+        #@ enabled_middlewares.append("mtls-header@file")
+      #@ end
+
+      #! The daemon listens on 3210 inside the container:
+      - "traefik.http.services.(@= router @).loadbalancer.server.port=3210"
+
+      #! Apply all middlewares (do this at the end!)
+      - "traefik.http.routers.(@= router @).middlewares=(@= ','.join(enabled_middlewares) @)"
+      #@ if enable_oauth2:
+      #@ browser_router = "{}-browser".format(router)
+      #@ options_router = "{}-options".format(router)
+      #@ browser_mws = []
+      #@ for mw in enabled_middlewares:
+      #@   if mw == "forward-auth@docker":
+      #@     browser_mws.append("{}@docker".format(oauth2_errors_mw))
+      #@   end
+      #@   browser_mws.append(mw)
+      #@ end
+      #@ options_mws = []
+      #@ for mw in enabled_middlewares:
+      #@   if mw != "forward-auth@docker" and not mw.endswith("-oauth2@docker"):
+      #@     options_mws.append(mw)
+      #@   end
+      #@ end
+      #! Document navigations redirect to login with the original URL.
+      #! XHR, API, and MCP clients do not match this rule, so they get a real 401.
+      - "traefik.http.routers.(@= browser_router @).rule=((@= router_rule @)) && !Method(`OPTIONS`) && (Header(`Sec-Fetch-Mode`, `navigate`) || Header(`Sec-Fetch-Dest`, `document`) || (HeaderRegexp(`Accept`, `text/html`) && !HeaderRegexp(`Sec-Fetch-Mode`, `.+`)))"
+      #! Priority floor is 700: above the longest expanded main rule in this repo
+      #! (547 characters at a 253-character DNS name) and below explicit bypasses
+      #! such as /mcp at 1000. len(router_rule) only ranks a longer sibling higher.
+      - "traefik.http.routers.(@= browser_router @).priority=(@= str(700 + len(router_rule)) @)"
+      - "traefik.http.routers.(@= browser_router @).entrypoints=(@= traefik_entrypoint @)"
+      - "traefik.http.routers.(@= browser_router @).service=(@= router @)"
+      - "traefik.http.routers.(@= browser_router @).middlewares=(@= ','.join(browser_mws) @)"
+      #! CORS preflight (Origin and Access-Control-Request-Method) has no session cookie. Other OPTIONS stay behind forward-auth.
+      - "traefik.http.routers.(@= options_router @).rule=((@= router_rule @)) && Method(`OPTIONS`) && HeaderRegexp(`Origin`, `.+`) && HeaderRegexp(`Access-Control-Request-Method`, `.+`)"
+      - "traefik.http.routers.(@= options_router @).priority=(@= str(701 + len(router_rule)) @)"
+      - "traefik.http.routers.(@= options_router @).entrypoints=(@= traefik_entrypoint @)"
+      - "traefik.http.routers.(@= options_router @).service=(@= router @)"
+      - "traefik.http.routers.(@= options_router @).middlewares=(@= ','.join(options_mws) @)"
+      #@ if enable_mtls_auth:
+      - "traefik.http.routers.(@= browser_router @).tls.options=step_ca_mTLS@file"
+      - "traefik.http.routers.(@= options_router @).tls.options=step_ca_mTLS@file"
+      #@ end
+      #@ end
+
+      #@ if mcp_bypass_auth:
+      #! /mcp only. Higher than the host router's implicit priority (its rule
+      #! length) so Bearer clients are not caught by forward-auth, the
+      #! 401-to-login rewrite, or basic auth (which strips Authorization).
+      #! The middleware list is only the IP allowlist, so
+      #! GRIMOIRE_MTLS_AUTHORIZED_CERTS (the cert-name check) is skipped:
+      #! any Step-CA-signed client certificate passes, subject to the IP
+      #! allowlist and Grimoire's Bearer token. When mTLS is on, this
+      #! router still sets tls.options=step_ca_mTLS@file. TLS is chosen at
+      #! the handshake, before the path is known, and a router on the same
+      #! Host with different options makes Traefik drop client-cert
+      #! enforcement for every router. Path(`/mcp`) plus PathPrefix(`/mcp/`)
+      #! matches the MCP endpoint and a trailing slash, and does not match
+      #! /mcp-other.
+      #@ mcp_router = "{}-mcp".format(router)
+      - "traefik.http.routers.(@= mcp_router @).rule=Host(`(@= traefik_host @)`) && (Path(`/mcp`) || PathPrefix(`/mcp/`))"
+      - "traefik.http.routers.(@= mcp_router @).priority=1000"
+      - "traefik.http.routers.(@= mcp_router @).entrypoints=(@= traefik_entrypoint @)"
+      - "traefik.http.routers.(@= mcp_router @).service=(@= router @)"
+      - "traefik.http.routers.(@= mcp_router @).middlewares=(@= router @)-ipallowlist"
+      #@ if enable_mtls_auth:
+      - "traefik.http.routers.(@= mcp_router @).tls.options=step_ca_mTLS@file"
+      #@ end
+      #@ end
+
+      #! Homepage (portal):
+      #! See https://gethomepage.dev/configs/docker/#automatic-service-discovery
+      #@ if homepage_labels_enable:
+      - homepage.group=(@= homepage_group_grimoire @)
+      - homepage.name=(@= homepage_name_grimoire @)
+      - homepage.icon=(@= homepage_icon_grimoire @)
+      - homepage.href=https://(@= traefik_host @)
+      - homepage.description=(@= homepage_description_grimoire or traefik_host @)
+      - homepage.showStats=(@= homepage_show_stats_grimoire @)
+      #@ end

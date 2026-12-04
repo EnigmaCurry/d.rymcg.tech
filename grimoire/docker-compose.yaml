@@ -1,0 +1,64 @@
+# Grimoire (https://github.com/goniszewski/grimoire) is a local-first,
+# single-user bookmark manager. One Bun daemon serves both the React
+# frontend and the REST/MCP API on port 3210, and keeps everything (SQLite
+# database, settings, backups) in /data.
+#
+# Upstream builds it loopback-first and documents public exposure as
+# unsupported: there is no built-in login. The access-control boundary is
+# the Traefik auth middleware rendered per-instance in
+# docker-compose.instance.yaml (basic auth, oauth2-proxy or mTLS), so no
+# ports are published here. GRIMOIRE_MCP_BYPASS_AUTH can add a second
+# router for /mcp that keeps TLS and the IP allowlist and leaves that
+# path to Grimoire's Bearer integration tokens. See .env-dist.
+
+services:
+  grimoire:
+    image: ${GRIMOIRE_IMAGE}
+    environment:
+      # The image has no tzdata; the zoneinfo directory is mounted below.
+      - TZ=${DEFAULT_TIMEZONE:-Etc/UTC}
+      # The daemon must listen on all container interfaces for Traefik to
+      # reach it; nothing is published to the host.
+      - HOST=0.0.0.0
+      - PORT=3210
+      - DATA_DIR=/data
+      - XDG_CONFIG_HOME=/data/config
+      - HOME=/data
+      - NODE_ENV=production
+      - LOG_FORMAT=json
+      # Exact browser origin(s) trusted for write requests through the
+      # reverse proxy. Set by `make config`; see .env-dist.
+      - CORS_ORIGINS=${GRIMOIRE_CORS_ORIGINS}
+      ## Optional first-start AI defaults (Settings -> AI wins once set):
+      ## - LLM_BASE_URL=
+      ## - LLM_API_KEY=
+      ## - LLM_MODEL=
+      ## - EMBEDDING_BASE_URL=
+      ## - EMBEDDING_API_KEY=
+      ## - EMBEDDING_MODEL=
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Good practice to not allow unprivileged processes to use ports <1024:
+    sysctls:
+      - net.ipv4.ip_unprivileged_port_start=1024
+    restart: unless-stopped
+    # The image ships a 5s start period, which can elapse before the first
+    # boot finishes creating/migrating the SQLite database:
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:3210/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    volumes:
+      - ${HOST_ZONEINFO:-/usr/share/zoneinfo}:/usr/share/zoneinfo:ro
+      - grimoire-data:/data
+    # All labels are defined in the template: docker-compose.instance.yaml
+    # The labels will merge together here from the template output:
+    #   docker-compose.override_{DOCKER_CONTEXT}_{INSTANCE}.yaml
+    labels: []
+
+volumes:
+  grimoire-data:

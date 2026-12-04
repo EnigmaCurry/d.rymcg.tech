@@ -14,6 +14,12 @@ config-hook:
 	@${BIN}/reconfigure_choose ${ENV_FILE} OAUTH2_PROXY_SELECTED_PROVIDER "Select the OIDC provider to use" "forgejo"
 	@test "forgejo" == $$(${BIN}/dotenv -f ${ENV_FILE} get OAUTH2_PROXY_SELECTED_PROVIDER) && ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} bash ./configure_forgejo.sh || true
 
+.PHONY: override-hook
+override-hook:
+#### forward-auth authResponseHeaders. Identity headers always; Authorization
+#### only when oauth2-proxy will set that header (forward-auth-headers.sh).
+	@headers=$$(bash ./forward-auth-headers.sh "${ENV_FILE}"); \
+	${BIN}/docker_compose_override "${ENV_FILE}" "auth_response_headers=:$${headers}"
 
 .PHONY: shell
 shell:

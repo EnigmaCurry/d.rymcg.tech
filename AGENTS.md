@@ -205,3 +205,4 @@ check TLS.
 - [TOUR.md](TOUR.md): guided first install
 - [traefik/README.md](traefik/README.md), [acme-dns/README.md](acme-dns/README.md),
   [forgejo/README.md](forgejo/README.md), [oauth2-proxy/README.md](oauth2-proxy/README.md)
+- [_scripts/drtctl/README.md](_scripts/drtctl/README.md): non-interactive sworkstation helper (`drtctl`). DigitalOcean is the first provider. Assistant instructions: [DRTCTL_AGENT.md](DRTCTL_AGENT.md).

@@ -2,7 +2,9 @@
 
 App (whoami behind oauth2-proxy) -> oauth2-proxy /oauth2/start -> Forgejo
 login -> Forgejo grant page -> oauth2-proxy /oauth2/callback -> back to the
-app. Prints one line per check:
+app. Browser navigations send Sec-Fetch-Mode: navigate so they take the
+login redirect; API-shaped requests are checked for a raw 401. Prints one
+line per check:
 
     CHECK <name> <PASS|FAIL> <detail>
 
@@ -20,6 +22,17 @@ from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse
 
 import requests
+
+
+## A document navigation. The oauth2 browser router matches Sec-Fetch-Mode
+## navigate (or Accept: text/html with no Sec-Fetch-Mode). requests' default
+## Accept: */* does not, and gets forward-auth's 401.
+BROWSER_HEADERS = {
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Site": "none",
+}
 
 
 class FormParser(HTMLParser):
@@ -86,9 +99,9 @@ class Checks:
             self.failed = True
 
 
-def login(session, app_url, username, password, log):
-    """Run the whole flow as <username>. Returns (final response, steps)."""
-    r = session.get(app_url, timeout=30)
+def login(session, app_url, username, password, log, headers=None):
+    """Run the whole flow as <username>. Returns (login page, final response)."""
+    r = session.get(app_url, headers=headers, timeout=30)
     login_page = r
     form = find_form(r.text, lambda f: "user_name" in f["fields"])
     if form is None:
@@ -155,6 +168,8 @@ def main():
     p.add_argument("--member", required=True, help="user in the authorized team")
     p.add_argument("--outsider", required=True, help="user not in the team")
     p.add_argument("--insecure", action="store_true", help="accept staging certs")
+    p.add_argument("--blank-group", action="store_true",
+                   help="authorized group is blank: any logged-in user is allowed")
     args = p.parse_args()
 
     member_pw = os.environ.get("E2E_MEMBER_PASSWORD", "")
@@ -181,9 +196,21 @@ def main():
         woodpecker_checks(args, checks, session, log, member_pw, outsider_pw)
         sys.exit(1 if checks.failed else 0)
 
-    ## 1. Signed out: the app redirects through oauth2-proxy to Forgejo's login:
+    nav = dict(BROWSER_HEADERS)
+    return_url = args.app_url.rstrip("/") + "/return?x=1&y=two"
+
+    def unauth():
+        return session()
+
+    def auth_redirect(response):
+        loc = response.headers.get("Location", "")
+        return response.status_code in (301, 302, 303, 307, 308) and (
+            "oauth2" in loc or "/login" in loc or "rd=" in loc
+        )
+
+    ## 1. Signed out, as a browser: redirect through oauth2-proxy to Forgejo.
     s = session()
-    r = s.get(args.app_url, timeout=30)
+    r = s.get(args.app_url, headers=nav, timeout=30)
     hops = " -> ".join(f"{h.status_code}:{urlparse(h.url).hostname}" for h in r.history)
     checks.record(
         "signed-out-redirect",
@@ -191,47 +218,123 @@ def main():
         f"{hops} -> {r.status_code} {urlparse(r.url).path}",
     )
 
-    ## 2. Spoofed identity headers without a session must not get through:
+    ## 2. API clients get forward-auth's 401, not the browser login redirect.
+    r = unauth().get(args.app_url, headers={"Accept": "application/json"},
+                     allow_redirects=False, timeout=30)
+    checks.record(
+        "api-json-401",
+        r.status_code == 401 and not auth_redirect(r),
+        f"HTTP {r.status_code} location={r.headers.get('Location', '')[:50]}",
+    )
+    r = unauth().get(return_url, headers={"Accept": "*/*"},
+                     allow_redirects=False, timeout=30)
+    checks.record(
+        "api-star-401",
+        r.status_code == 401 and not auth_redirect(r),
+        f"HTTP {r.status_code}",
+    )
+    r = unauth().get(return_url, headers={"Accept": "text/html"},
+                     allow_redirects=False, timeout=30)
+    checks.record(
+        "browser-accept-html-302",
+        auth_redirect(r),
+        f"HTTP {r.status_code} {r.headers.get('Location', '')[:60]}",
+    )
+    r = unauth().get(return_url, headers=nav, allow_redirects=False, timeout=30)
+    checks.record(
+        "browser-navigate-302",
+        auth_redirect(r),
+        f"HTTP {r.status_code} {urlparse(r.headers.get('Location', '')).hostname}",
+    )
+
+    ## 3. Spoofed identity headers without a session must not get through.
+    ##    No Sec-Fetch headers, so this is the API router (401, not a redirect).
     spoof = {
+        "Accept": "*/*",
         "X-Auth-Request-Email": member_email,
         "X-Auth-Request-Groups": "e2e:allowed",
         "X_Auth_Request_Email": member_email,
         "X-Forwarded-User": member_email,
     }
-    r = session().get(args.app_url, headers=spoof, allow_redirects=False, timeout=30)
-    checks.record("spoofed-headers-rejected", r.status_code != 200,
+    r = unauth().get(args.app_url, headers=spoof, allow_redirects=False, timeout=30)
+    checks.record("spoofed-headers-rejected", r.status_code == 401,
                   f"HTTP {r.status_code}")
 
-    ## 3. A member of the authorized team logs in and reaches the app:
+    ## 4. CORS preflight (Origin and Access-Control-Request-Method) reaches
+    ##    the app. Any other OPTIONS stays behind forward-auth and is 401.
+    preflight = {
+        "Accept": "*/*",
+        "Origin": "https://example.com",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization,content-type",
+    }
+    r = unauth().options(args.app_url, headers=preflight, allow_redirects=False, timeout=30)
+    checks.record("options-preflight", r.status_code == 200,
+                  f"HTTP {r.status_code} location={r.headers.get('Location', '')[:40]}")
+    r = unauth().options(args.app_url, headers={"Accept": "*/*"},
+                         allow_redirects=False, timeout=30)
+    checks.record("options-non-preflight", r.status_code == 401,
+                  f"HTTP {r.status_code}")
+
+    ## 5. A member logs in. The return URL keeps path and query (rd={url}).
     s = session()
     try:
-        _, r = login(s, args.app_url, args.member, member_pw, log)
-        ok = (r.status_code == 200 and urlparse(r.url).hostname == app_host
+        _, r = login(s, return_url, args.member, member_pw, log, headers=nav)
+        final = urlparse(r.url)
+        ok = (r.status_code == 200 and final.hostname == app_host
               and f"X-Auth-Request-Email: {member_email}" in r.text)
         checks.record("member-allowed", ok, f"HTTP {r.status_code} {r.url}")
         if not ok:
             log(r.text[:2000])
-        ## 4. With a session, a spoofed email header is replaced by the real one:
-        r = s.get(args.app_url, headers={"X-Auth-Request-Email": "attacker@example.com"},
-                  timeout=30)
+        returned = (final.hostname == app_host and final.path.rstrip("/").endswith("/return")
+                    and "x=1" in final.query and "y=two" in final.query)
+        checks.record("browser-return-url", returned, f"{final.path}?{final.query}")
+        ## 6. With a session, a spoofed email is replaced. The client Bearer
+        ##    token is not: Authorization is not an authResponseHeader by default.
+        token = "Bearer e2e-client-token"
+        r = s.get(args.app_url, headers={
+            "Accept": "application/json",
+            "Authorization": token,
+            "X-Auth-Request-Email": "attacker@example.com",
+            "X-Auth-Request-User": "attacker",
+            "X-Forwarded-User": "attacker",
+            "X-Forwarded-Email": "attacker@example.com",
+        }, timeout=30)
         checks.record(
             "session-header-not-spoofable",
             r.status_code == 200 and "attacker@example.com" not in r.text
             and member_email in r.text,
             f"HTTP {r.status_code}",
         )
+        checks.record(
+            "authorization-passthrough",
+            r.status_code == 200 and token in r.text and "attacker@example.com" not in r.text,
+            f"HTTP {r.status_code} bearer={'yes' if token in r.text else 'no'}",
+        )
     except Exception as e:  # noqa: BLE001 - report any failure as a check
         checks.record("member-allowed", False, e)
 
-    ## 5. A valid Forgejo user outside the team is refused by the app:
+    ## 7. A valid Forgejo user outside the team. A set group is 403. A blank
+    ##    group admits them.
+    outsider_email = f"{args.outsider}@{args.root_domain}"
     s = session()
     try:
-        _, r = login(s, args.app_url, args.outsider, outsider_pw, log)
-        checks.record("outsider-forbidden",
-                      r.status_code == 403 and urlparse(r.url).hostname == app_host,
-                      f"HTTP {r.status_code} {r.url}")
+        _, r = login(s, args.app_url, args.outsider, outsider_pw, log, headers=nav)
+        on_app = urlparse(r.url).hostname == app_host
+        if args.blank_group:
+            checks.record(
+                "outsider-allowed",
+                r.status_code == 200 and on_app and outsider_email in r.text,
+                f"HTTP {r.status_code} {r.url}",
+            )
+        else:
+            checks.record(
+                "outsider-forbidden",
+                r.status_code == 403 and on_app,
+                f"HTTP {r.status_code} {r.url}",
+            )
     except Exception as e:  # noqa: BLE001
-        checks.record("outsider-forbidden", False, e)
+        checks.record("outsider-allowed" if args.blank_group else "outsider-forbidden", False, e)
 
     sys.exit(1 if checks.failed else 0)
 
