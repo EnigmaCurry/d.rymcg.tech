@@ -130,8 +130,30 @@ def authentik_login(session, app_url, username, password, log, headers=None):
     return r, final
 
 
-def _flow_headers(session):
+def _flow_referer(page_url):
+    """Same-origin Referer for a flow-executor request.
+
+    Django rejects an HTTPS POST with no Referer
+    ("CSRF Failed: Referer checking failed - no Referer"). The flow page
+    is the one a browser would send, for example
+    https://id.<root>/if/flow/default-provider-invalidation-flow/.
+    """
+    parsed = urlparse(page_url)
+    if not parsed.scheme or not parsed.netloc:
+        return ""
+    path = parsed.path or "/"
+    if "/if/flow/" in path:
+        slug = path.split("/if/flow/", 1)[1].strip("/").split("/")[0]
+        if slug:
+            path = f"/if/flow/{slug}/"
+    return f"{parsed.scheme}://{parsed.netloc}{path}"
+
+
+def _flow_headers(session, page_url):
     headers = {"Accept": "application/json"}
+    referer = _flow_referer(page_url)
+    if referer:
+        headers["Referer"] = referer
     csrf = session.cookies.get("authentik_csrf")
     if csrf:
         headers["X-Authentik-CSRF"] = csrf
@@ -160,7 +182,8 @@ def _executor_url(page_url):
 
 def _drive_authentik(session, page_url, username, password, log):
     exec_url = _executor_url(page_url)
-    resp = session.get(exec_url, headers=_flow_headers(session), timeout=30)
+    headers = _flow_headers(session, page_url)
+    resp = session.get(exec_url, headers=headers, timeout=30)
     try:
         data = resp.json()
     except ValueError as exc:
@@ -187,7 +210,7 @@ def _drive_authentik(session, page_url, username, password, log):
             payload = {}
         else:
             raise RuntimeError(f"unexpected authentik stage {component} for {username}")
-        resp = session.post(exec_url, json=payload, headers=_flow_headers(session), timeout=30)
+        resp = session.post(exec_url, json=payload, headers=headers, timeout=30)
         try:
             data = resp.json()
         except ValueError as exc:

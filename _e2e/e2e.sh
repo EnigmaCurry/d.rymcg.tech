@@ -723,12 +723,27 @@ phase_provision() {
         sed -e "s|__E2E_ADMIN_USER__|${E2E_ADMIN_USER}|g" \
             -e "s|__E2E_SSH_PUBKEY__|${pubkey}|g" \
             "${user_data_template}" > "${render}"
+        local create_log create_rc
+        create_log=$(mktemp)
+        set +e
         DROPLET_ID=$(doctl compute droplet create "${E2E_NAME}" \
             --region "${E2E_REGION}" --size "${E2E_SIZE}" --image "${E2E_IMAGE}" \
             --ssh-keys "${SSH_KEY_ID}" --tag-names "${E2E_NAME}" \
             --user-data-file "${render}" \
-            --wait --format ID --no-header)
+            --wait --format ID --no-header 2>"${create_log}")
+        create_rc=$?
+        set -e
         rm -f "${render}"
+        if [[ ${create_rc} -ne 0 ]]; then
+            printf '%s\n' "${DROPLET_ID}" >&2
+            cat "${create_log}" >&2
+            if grep -q '422' "${create_log}" || grep -q '422' <<< "${DROPLET_ID}"; then
+                echo "DigitalOcean rejected size ${E2E_SIZE} in ${E2E_REGION} (HTTP 422). That size is not offered in every region; nyc3 currently rejects s-2vcpu-4gb. Pick another region (nyc2 works) and re-run." >&2
+            fi
+            rm -f "${create_log}"
+            return 1
+        fi
+        rm -f "${create_log}"
     fi
     echo "Droplet id: ${DROPLET_ID}"
     save_state
@@ -1870,6 +1885,7 @@ _choose_slug() {
 }
 
 choose_region() {
+    ## nyc2, not nyc3: DigitalOcean returns 422 for s-2vcpu-4gb in nyc3.
     _choose_slug E2E_REGION "Droplet region" "${E2E_REGION:-nyc2}" \
         < <(doctl compute region list --format Slug,Name --no-header 2>/dev/null </dev/null || true)
 }

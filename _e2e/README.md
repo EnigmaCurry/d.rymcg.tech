@@ -127,6 +127,11 @@ suite — the domain, subdomain, Let's Encrypt CA (staging/production), the
 app list, and the apps' IP source range. Answers are written to
 `~/.config/d.rymcg.tech/e2e/<NAME>.conf`.
 
+The default size is `s-2vcpu-4gb` and the default region is `nyc2`.
+DigitalOcean currently returns HTTP 422 for that size in `nyc3`. If
+droplet create fails with 422, pick another region for that size. The
+harness prints this when it sees a 422.
+
 Running `config` again on an existing test doesn't repeat every question. It
 opens a menu listing each setting with its current value: pick one to change
 it, "Walk through all questions" to redo the whole wizard, then "Save and
