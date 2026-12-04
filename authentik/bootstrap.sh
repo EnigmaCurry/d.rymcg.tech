@@ -257,6 +257,7 @@ apply_blueprints() {
         then
             if signing_key_present; then
                 echo "# Blueprints applied."
+                ensure_invalidation_flows
                 return 0
             fi
             echo "# Blueprints applied before the self-signed certificate existed; retrying." >&2
@@ -300,6 +301,64 @@ req = urllib.request.Request(
 )
 print(urllib.request.urlopen(req, timeout=30).read().decode())
 ' "${path}"
+}
+
+ensure_invalidation_flows() {
+    # Point oauth2-proxy and forgejo at default-invalidation-flow (the flow
+    # with the User Logout stage). Idempotent. Blueprint apply sets the same
+    # value; this PATCH also fixes an already-running stack whose image still
+    # has the older blueprint (default-provider-invalidation-flow, which does
+    # not end the Authentik session).
+    local token
+    token="$(api_token)"
+    compose exec -T -e "AUTHENTIK_BOOTSTRAP_TOKEN=${token}" server python -c '
+import json, os, urllib.request
+base = "http://127.0.0.1:9000"
+token = os.environ["AUTHENTIK_BOOTSTRAP_TOKEN"]
+
+def call(method, path, body=None):
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(
+        base + path,
+        data=data,
+        method=method,
+        headers={
+            "Authorization": "Bearer " + token,
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        raw = resp.read()
+        return json.loads(raw) if raw else None
+
+def rows(payload):
+    if isinstance(payload, dict) and "results" in payload:
+        return payload["results"]
+    if isinstance(payload, list):
+        return payload
+    return []
+
+flows = rows(call("GET", "/api/v3/flows/instances/?slug=default-invalidation-flow&page_size=20"))
+flow = next((item for item in flows if item.get("slug") == "default-invalidation-flow"), None)
+if flow is None:
+    raise SystemExit("default-invalidation-flow was not found")
+flow_pk = flow["pk"]
+providers = rows(call("GET", "/api/v3/providers/oauth2/?page_size=50"))
+for name in ("oauth2-proxy", "forgejo"):
+    matches = [item for item in providers if item.get("name") == name]
+    if not matches:
+        print(name + ": provider not created yet; skip")
+        continue
+    provider = matches[0]
+    current = provider.get("invalidation_flow")
+    current_pk = current.get("pk") if isinstance(current, dict) else current
+    if current_pk == flow_pk:
+        print(name + ": invalidation flow is already default-invalidation-flow")
+        continue
+    call("PATCH", "/api/v3/providers/oauth2/" + str(provider["pk"]) + "/", {"invalidation_flow": flow_pk})
+    print(name + ": invalidation flow set to default-invalidation-flow")
+'
 }
 
 rotate_token() {
@@ -365,6 +424,7 @@ case "${1:-}" in
     clear-bootstrap-password) clear_bootstrap_password ;;
     warn-plaintext) warn_plaintext_password ;;
     apply) apply_blueprints ;;
+    ensure-invalidation-flow) ensure_invalidation_flows ;;
     recovery-link)
         [[ -n "${2:-}" ]] || fault "Usage: bootstrap.sh recovery-link USER [MINUTES]"
         recovery_link "$2" "${3:-1440}"
@@ -379,6 +439,6 @@ case "${1:-}" in
         compose "$@"
         ;;
     *)
-        fault "Usage: bootstrap.sh one-instance|sync|ensure-secrets|ensure-password|clear-bootstrap-password|warn-plaintext|rotate-token|apply|recovery-link|api|compose"
+        fault "Usage: bootstrap.sh one-instance|sync|ensure-secrets|ensure-password|clear-bootstrap-password|warn-plaintext|rotate-token|apply|ensure-invalidation-flow|recovery-link|api|compose"
         ;;
 esac

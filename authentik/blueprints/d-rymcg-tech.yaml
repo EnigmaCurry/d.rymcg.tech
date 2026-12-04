@@ -84,7 +84,11 @@ entries:
       # 2026.5+) are intentionally not set yet. Logout wiring is a later change.
       signing_key: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
       authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
-      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      # Full logout. default-provider-invalidation-flow has no User Logout
+      # stage, so the Authentik session would survive end-session and the
+      # next visit would sign back in. default-invalidation-flow logs the
+      # user out of Authentik (and of other apps that honor single logout).
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-invalidation-flow]]
       include_claims_in_id_token: true
       issuer_mode: per_provider
       sub_mode: hashed_user_id
@@ -124,7 +128,9 @@ entries:
           redirect_uri_type: authorization
       signing_key: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
       authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
-      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      # Same full logout as oauth2-proxy. Signing out of Forgejo ends the
+      # Authentik session instead of leaving SSO in place.
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-invalidation-flow]]
       include_claims_in_id_token: true
       issuer_mode: per_provider
       sub_mode: hashed_user_id

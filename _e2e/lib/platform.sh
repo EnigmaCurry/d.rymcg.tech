@@ -212,6 +212,9 @@ for i in \$(seq 1 60); do
   echo 'Waiting for Authentik ...'
   sleep 2
 done
+## Existing installs keep default-provider-invalidation-flow until this
+## runs. That flow does not log the user out of Authentik.
+make -C authentik ensure-invalidation-flow instance=default
 ensure_pw() {
   local var=\$1 pw
   pw=\$(pget \${var})

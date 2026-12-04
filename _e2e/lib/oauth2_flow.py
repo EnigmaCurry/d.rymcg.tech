@@ -180,6 +180,20 @@ def _executor_url(page_url):
     return exec_url
 
 
+def session_end_follow(data, page_url):
+    """Where to go after a display-only session-end challenge.
+
+    Returns "" when the stage is terminal (no invalidation_flow_url).
+    Returns None when this payload is not ak-stage-session-end.
+    """
+    if data.get("component") != "ak-stage-session-end":
+        return None
+    nxt = str(data.get("invalidation_flow_url") or "").strip()
+    if not nxt:
+        return ""
+    return urljoin(page_url, nxt)
+
+
 def _drive_authentik(session, page_url, username, password, log):
     exec_url = _executor_url(page_url)
     headers = _flow_headers(session, page_url)
@@ -197,6 +211,13 @@ def _drive_authentik(session, page_url, username, password, log):
             dest = urljoin(exec_url, data.get("to") or "/")
             log(f"{username}: redirect to {dest}")
             return dest
+        if component == "ak-stage-session-end":
+            ## Display only. SessionEndStage.challenge_valid() returns
+            ## executor.cancel(), which is None; POSTing {} then 500s
+            ## (AttributeError: 'NoneType' has no attribute 'status_code').
+            follow = session_end_follow(data, page_url)
+            log(f"{username}: session-end display only, follow={follow or '-'}")
+            return follow
         if component in ("ak-stage-access-denied", "ak-stage-flow-error"):
             raise AuthentikDenied(data.get("error_message") or component)
         if component == "ak-stage-identification":
@@ -204,9 +225,8 @@ def _drive_authentik(session, page_url, username, password, log):
         elif component == "ak-stage-password":
             payload = {"password": password}
         elif component.startswith("ak-stage-"):
-            ## Logout and other auto stages accept an empty answer. The
-            ## provider invalidation flow's user-logout stage usually finishes
-            ## inside the GET and never shows a challenge.
+            ## User logout usually finishes inside the GET. Any other
+            ## interactive stage still needs an answer.
             payload = {}
         else:
             raise RuntimeError(f"unexpected authentik stage {component} for {username}")
@@ -314,9 +334,9 @@ def finish_authentik_flows(session, page, log, label, headers=None):
     """Run the flow executor for an Authentik HTML shell, then follow it.
 
     `/if/flow/<slug>/` is only the page. The browser calls
-    `/api/v3/flows/executor/<slug>/`. Sign-out lands on
-    default-provider-invalidation-flow and does not log the user out until
-    that call runs the user-logout stage.
+    `/api/v3/flows/executor/<slug>/`. A session-end challenge is not
+    POSTed; if it names invalidation_flow_url, that flow is driven next
+    (User Logout lives on default-invalidation-flow).
     """
     current = page.url if hasattr(page, "url") else page
     last = page
@@ -325,10 +345,26 @@ def finish_authentik_flows(session, page, log, label, headers=None):
         if "/if/flow/" not in (parsed.path or ""):
             return last
         dest = _drive_authentik(session, current, label, "", log)
+        if not dest:
+            log(f"{label}: flow finished without another page")
+            return last
         last = session.get(dest, headers=headers, timeout=30)
         log(f"{label}: flow back {last.status_code} {last.url}")
         current = last.url
     return last
+
+
+def authentik_session_value(cookie_jar, host):
+    """Value of authentik_session for host, or None when the cookie is absent."""
+    found = None
+    for cookie in cookie_jar:
+        if cookie.name != "authentik_session":
+            continue
+        domain = (cookie.domain or "").lstrip(".")
+        if domain and host != domain and not host.endswith("." + domain):
+            continue
+        found = cookie.value or ""
+    return found
 
 
 def forgejo_oidc_checks(args, checks, session, log, member_pw, outsider_pw):
@@ -578,16 +614,22 @@ def main():
                 f"https://oauth2-proxy.{args.root_domain}/oauth2/sign_out?rd="
                 + quote(end, safe="")
             )
+            before = authentik_session_value(s.cookies, id_host)
             gone = s.get(signout, headers=nav, timeout=30)
             log(f"sign_out -> {gone.status_code} {gone.url}")
-            ## The end-session URL only opens the invalidation flow shell.
-            ## Drive its executor so the user-logout stage actually runs.
+            ## End-session opens the invalidation flow shell. Drive it.
+            ## Session-end is display-only; a named invalidation_flow_url
+            ## is the User Logout flow and is driven next.
             finish_authentik_flows(s, gone, log, "sign-out", headers=nav)
+            after = authentik_session_value(s.cookies, id_host)
             again = s.get(args.app_url, headers=nav, timeout=30)
+            path = urlparse(again.url).path
+            fresh = "/if/flow/default-authentication-flow" in path
+            gone_cookie = after in (None, "") or (before is not None and after != before)
             checks.record(
                 "signed-out-again",
-                urlparse(again.url).hostname == id_host and member_email not in again.text,
-                f"{urlparse(again.url).hostname}{urlparse(again.url).path}",
+                fresh and gone_cookie,
+                f"{path} session={'absent' if after in (None, '') else 'changed' if after != before else 'kept'}",
             )
         except Exception as e:  # noqa: BLE001
             checks.record("signed-out-again", False, e)

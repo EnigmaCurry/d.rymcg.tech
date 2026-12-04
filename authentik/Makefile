@@ -60,6 +60,10 @@ install-hook:
 	@if [[ -n "$$(${BIN}/dotenv -f ${ENV_FILE} get AUTHENTIK_BOOTSTRAP_PASSWORD)" ]]; then ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} bash ./bootstrap.sh warn-plaintext; fi
 	@echo
 
+.PHONY: ensure-invalidation-flow # Point oauth2-proxy and forgejo logout at default-invalidation-flow
+ensure-invalidation-flow:
+	@ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} DOCKER_CONTEXT=${DOCKER_CONTEXT} PROJECT_NAME=${PROJECT_NAME} bash ./bootstrap.sh ensure-invalidation-flow
+
 .PHONY: rotate-token # Replace the akadmin API token and recreate server and worker
 rotate-token:
 	@ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} DOCKER_CONTEXT=${DOCKER_CONTEXT} PROJECT_NAME=${PROJECT_NAME} bash ./bootstrap.sh rotate-token

@@ -1,9 +1,8 @@
 # Authentik
 
-[Authentik](https://goauthentik.io/) is the OIDC identity provider this
-stack is moving to. This project runs one Authentik server, its worker,
-and PostgreSQL. It does not replace Forgejo or oauth2-proxy yet: those
-stay as they are until a later change wires them here. See
+[Authentik](https://goauthentik.io/) is the OIDC identity provider for
+oauth2-proxy and for Forgejo login. This project runs one Authentik
+server, its worker, and PostgreSQL. See
 [issue #800](https://github.com/EnigmaCurry/d.rymcg.tech/issues/800).
 
 One Authentik instance per Docker context. `make instance` is refused,
@@ -117,11 +116,16 @@ how a key is retired.
 * An OAuth client `oauth2-proxy` with no group binding. Anyone who
   can sign in to Authentik can complete that client's login.
   Per-app allow and deny stays in each app's headauth middleware
-  (`X-Auth-Request-Groups`), which is unchanged in this pull request.
+  (`X-Auth-Request-Groups`). Its invalidation flow is
+  `default-invalidation-flow` (User Logout). Signing out of
+  oauth2-proxy ends the Authentik session. The provider default,
+  `default-provider-invalidation-flow`, does not.
 * An OAuth client `forgejo`, bound to `forgejo-users` and
   `forgejo-admins` (`policy_engine_mode: any`, so either group can
   open it). The redirect is
-  `https://<forgejo host>/user/oauth2/authentik/callback`.
+  `https://<forgejo host>/user/oauth2/authentik/callback`. It uses
+  the same invalidation flow, so signing out of Forgejo also ends
+  the Authentik session.
 * An email scope `d-rymcg-tech email` that returns `email_verified`
   true. The stock scope returns false, and oauth2-proxy rejects that.
   This is only sound because there is no self-enrollment: an
@@ -164,9 +168,10 @@ make smoke
 
 It refuses to run when `.env_${DOCKER_CONTEXT}_default` already exists.
 
-## Not in this project yet
+An install that already exists picks up the logout flow on the next
+`make install`, or immediately with `make ensure-invalidation-flow`.
 
-oauth2-proxy still uses Forgejo. Forgejo is not an OIDC client of
-Authentik yet. Post-logout redirect URIs (`redirect_uri_type: logout`
-on the provider, added in Authentik 2026.5) are left unset on purpose.
-User import and the group migration are later work.
+Post-logout redirect URIs (`redirect_uri_type: logout`, Authentik
+2026.5+) are still unset. End-session opens the invalidation flow;
+that flow's User Logout stage is what ends the session. User import
+and the group migration are later work.

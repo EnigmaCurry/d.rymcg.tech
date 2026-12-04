@@ -161,6 +161,16 @@ printf '%s' "${providers}" | jq -e '
     | ([$rows[] | select(.name == "oauth2-proxy")] | .[0].signing_key != null)
       and ([$rows[] | select(.name == "forgejo")] | .[0].signing_key != null)
 ' >/dev/null
+flows="$(ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
+    bash ./bootstrap.sh api "/api/v3/flows/instances/?slug=default-invalidation-flow&page_size=20")"
+printf '%s\n%s' "${flows}" "${providers}" | jq -se '
+    (.[0] | if type == "array" then . else (.results // []) end
+      | map(select(.slug == "default-invalidation-flow")) | .[0].pk) as $flow
+    | (.[1] | if type == "array" then . else (.results // []) end) as $rows
+    | $flow != null
+      and (["oauth2-proxy", "forgejo"] | all(. as $name
+            | [$rows[] | select(.name == $name) | .invalidation_flow][0] == $flow))
+' >/dev/null || fault "oauth2-proxy and forgejo must use default-invalidation-flow"
 stages="$(ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
     bash ./bootstrap.sh api "/api/v3/stages/authenticator/validate/?page_size=20")"
 printf '%s' "${stages}" | jq -e '

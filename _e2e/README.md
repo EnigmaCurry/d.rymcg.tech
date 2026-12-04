@@ -236,9 +236,11 @@ rows (`app:check`):
   * spoofed identity headers don't pass, and a client `Authorization:
     Bearer` token does;
   * `https://oauth2-proxy.<root>/oauth2/sign_out?rd=<authentik end-session>`
-    opens Authentik's provider invalidation flow. The harness runs that
-    flow's executor (the page alone does not log the user out), and the
-    next visit asks Authentik to log in again;
+    opens the provider invalidation flow (`default-invalidation-flow`,
+    which logs the user out of Authentik). The harness runs that
+    executor and does not POST to the display-only session-end stage.
+    The next visit lands on `/if/flow/default-authentication-flow/` and
+    the `authentik_session` cookie is gone;
   * a CORS preflight `OPTIONS` (`Origin` and `Access-Control-Request-Method`)
     reaches the app. Any other `OPTIONS` gets `401`;
   * the same browser redirect and API `401` are checked on datetime, and

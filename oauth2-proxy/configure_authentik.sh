@@ -40,10 +40,13 @@ authentik_issuer() {
 }
 
 authentik_logout_url() {
-    ## Browser logout: drop the oauth2-proxy cookie, then end the Authentik
-    ## session. rd= must be on OAUTH2_PROXY_WHITELIST_DOMAINS (the cookie
-    ## domain). Leave OAUTH2_PROXY_BACKEND_LOGOUT_URL empty: when that flag
-    ## is set, oauth2-proxy sends /oauth2/sign_out there instead of honoring rd.
+    ## One logout ends both sessions. oauth2-proxy drops its cookie, then
+    ## rd sends the browser to Authentik end-session. The oauth2-proxy
+    ## provider's invalidation flow is default-invalidation-flow, which
+    ## has the User Logout stage, so the Authentik session ends too.
+    ## rd= must be on OAUTH2_PROXY_WHITELIST_DOMAINS (the cookie domain).
+    ## Leave OAUTH2_PROXY_BACKEND_LOGOUT_URL empty: when that flag is set,
+    ## oauth2-proxy sends /oauth2/sign_out there instead of honoring rd.
     local issuer auth_host auth_port end encoded
     issuer=$(authentik_issuer)
     auth_host=$(${BIN}/dotenv -f "${ENV_FILE}" get OAUTH2_PROXY_HOST)
@@ -72,8 +75,16 @@ apply_authentik() {
     ## dotenv prints the value it writes. Keep the client secret off the terminal.
     ${BIN}/dotenv -f "${ENV_FILE}" set OAUTH2_PROXY_CLIENT_SECRET "${client_secret}" >/dev/null
     echo "oauth2-proxy will use Authentik issuer ${issuer}"
+    echo "Logout ends the oauth2-proxy cookie and the Authentik session."
     echo "Logout URL (after install):"
     authentik_logout_url
+    ## Existing Authentik: the blueprint sets this, and so does
+    ## `make authentik install`. Apply it now when Authentik is already up.
+    if (cd "${ROOT_DIR}/authentik" && ENV_FILE="$(authentik_env_file)" ROOT_DIR="${ROOT_DIR}" bash ./bootstrap.sh ensure-invalidation-flow); then
+        echo "Authentik providers use invalidation flow default-invalidation-flow."
+    else
+        echo "Authentik is not ready to update its logout flow. Run 'make authentik install' (or 'make authentik ensure-invalidation-flow' once it is up)."
+    fi
 }
 
 case "${1:-apply}" in

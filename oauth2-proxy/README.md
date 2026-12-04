@@ -202,16 +202,26 @@ server. `make restart` does not rewrite Traefik labels.
 
 ## Logging out
 
-`make logout-url` prints a browser URL that clears the oauth2-proxy
-session cookie and then ends the Authentik session:
+`make logout-url` prints one browser URL that ends both sessions. It
+clears the oauth2-proxy cookie, then sends the browser to Authentik's
+end-session endpoint:
 
 ```
 https://<auth host>/oauth2/sign_out?rd=https%3A%2F%2F<id host>%2Fapplication%2Fo%2Foauth2-proxy%2Fend-session%2F
 ```
 
+That provider's invalidation flow is `default-invalidation-flow`, the
+flow with the User Logout stage. `default-provider-invalidation-flow`
+does not log the user out of Authentik, so the next visit would sign
+them straight back in. Forgejo's provider uses the same flow, so
+signing out of Forgejo ends the Authentik session as well.
+
 `rd` is allowed because `OAUTH2_PROXY_WHITELIST_DOMAINS` includes the
 cookie domain. After that URL, the next visit to an app asks Authentik
-to log in again.
+to log in again. An Authentik that was installed before this change
+picks it up on `make authentik install`, or on
+`make authentik ensure-invalidation-flow` if the stack is already up.
+`make oauth2-proxy config` applies it too when Authentik is running.
 
 `OAUTH2_PROXY_BACKEND_LOGOUT_URL` is passed through to oauth2-proxy's
 `--backend-logout-url` (v7.15). Leave it empty. When it is set,
