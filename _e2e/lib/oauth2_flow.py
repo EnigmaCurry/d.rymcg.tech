@@ -180,6 +180,11 @@ def _drive_authentik(session, page_url, username, password, log):
             payload = {"uid_field": username}
         elif component == "ak-stage-password":
             payload = {"password": password}
+        elif component.startswith("ak-stage-"):
+            ## Logout and other auto stages accept an empty answer. The
+            ## provider invalidation flow's user-logout stage usually finishes
+            ## inside the GET and never shows a challenge.
+            payload = {}
         else:
             raise RuntimeError(f"unexpected authentik stage {component} for {username}")
         resp = session.post(exec_url, json=payload, headers=_flow_headers(session), timeout=30)
@@ -252,22 +257,55 @@ def woodpecker_checks(args, checks, session, log, member_pw, outsider_pw):
         checks.record("outsider-refused", False, e)
 
 
+def forgejo_signed_in_name(html):
+    """Username from Forgejo's navbar. The markup is `Signed in as <strong>name</strong>`."""
+    marker = html.find("Signed in as")
+    if marker < 0:
+        return ""
+    window = html[marker:marker + 400]
+    strong = re.search(r"<strong>\s*([^<]+?)\s*</strong>", window)
+    if strong:
+        return strong.group(1).strip()
+    plain = re.sub(r"<[^>]+>", " ", window)
+    plain = plain.replace("Signed in as", " ", 1)
+    parts = plain.split()
+    return parts[0] if parts else ""
+
+
 def forgejo_home(session, base, headers):
     """Who the browser session is, from the navbar, not /api/v1/user.
 
     A cookie from POST /user/login is a real session (the response is 303),
     but GET /api/v1/user then returns 403: verifyAuthWithOptions requires a
-    CSRF token for cookie auth. The navbar says "Signed in as <name>" and
-    links /admin only for a site admin.
+    CSRF token for cookie auth. The navbar says "Signed in as <strong>name</strong>"
+    and links /admin only for a site admin.
     """
     headers = dict(headers or {})
     headers.setdefault("Accept-Language", "en")
     page = session.get(base + "/", headers=headers, timeout=30)
     text = page.text or ""
-    signed = re.search(r"Signed in as\s+(\S+)", text)
-    user = signed.group(1) if signed else ""
-    is_admin = 'href="/admin"' in text
-    return page, user, is_admin
+    return page, forgejo_signed_in_name(text), 'href="/admin"' in text
+
+
+def finish_authentik_flows(session, page, log, label, headers=None):
+    """Run the flow executor for an Authentik HTML shell, then follow it.
+
+    `/if/flow/<slug>/` is only the page. The browser calls
+    `/api/v3/flows/executor/<slug>/`. Sign-out lands on
+    default-provider-invalidation-flow and does not log the user out until
+    that call runs the user-logout stage.
+    """
+    current = page.url if hasattr(page, "url") else page
+    last = page
+    for _ in range(4):
+        parsed = urlparse(current)
+        if "/if/flow/" not in (parsed.path or ""):
+            return last
+        dest = _drive_authentik(session, current, label, "", log)
+        last = session.get(dest, headers=headers, timeout=30)
+        log(f"{label}: flow back {last.status_code} {last.url}")
+        current = last.url
+    return last
 
 
 def forgejo_oidc_checks(args, checks, session, log, member_pw, outsider_pw):
@@ -519,6 +557,9 @@ def main():
             )
             gone = s.get(signout, headers=nav, timeout=30)
             log(f"sign_out -> {gone.status_code} {gone.url}")
+            ## The end-session URL only opens the invalidation flow shell.
+            ## Drive its executor so the user-logout stage actually runs.
+            finish_authentik_flows(s, gone, log, "sign-out", headers=nav)
             again = s.get(args.app_url, headers=nav, timeout=30)
             checks.record(
                 "signed-out-again",
