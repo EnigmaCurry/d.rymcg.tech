@@ -1,8 +1,12 @@
 #!/bin/bash
 
 ## llama-delete-models SERVICE [ENV_FILE]
-## Lists all .gguf model files in /models/, lets user select 1 or more to delete.
-## Also removes corresponding sections from models.ini if the preset file is enabled.
+## Lists all .gguf models in /models/ (flat files and per-model
+## subdirectories), lets the user select 1 or more to delete.
+## All shards of a split model are deleted together, and the model's
+## directory is removed when it becomes empty.
+## Also removes corresponding sections from models.ini if the preset file
+## is enabled.
 
 BIN=$(dirname ${BASH_SOURCE})
 ROOT_DIR="${ROOT_DIR:-$(dirname ${BIN})}"
@@ -21,6 +25,7 @@ if [[ -n "${ENV_FILE}" ]]; then
     COMPOSE="docker compose --env-file ${ENV_FILE}"
     DOTENV="${BIN}/dotenv -f ${ENV_FILE} get"
 else
+    COMPOSE="docker compose"
     DOTENV="${BIN}/dotenv get"
 fi
 
@@ -49,101 +54,198 @@ if [[ "${service_found}" != "true" ]]; then
     fault "Service '${SERVICE}' is not running. Start it first with 'make install'."
 fi
 
-# Get list of .gguf files
-readarray -t models < <(${COMPOSE} exec -T "${SERVICE}" bash -c '
-    shopt -s nullglob
-    files=(/models/*.gguf)
-    if [[ ${#files[@]} -gt 0 ]]; then
-        for f in "${files[@]}"; do
-            size=$(stat -c%s "$f" 2>/dev/null || echo 0)
-            human=$(numfmt --to=iec-i --suffix=B "$size" 2>/dev/null || echo "$size bytes")
-            echo "$(basename "$f") (${human})"
-        done
+human_size() {
+    local bytes="${1:-0}"
+    if (( bytes >= 1073741824 )); then
+        awk -v b="${bytes}" 'BEGIN { printf "%.2f GB", b / 1073741824 }'
+    elif (( bytes >= 1048576 )); then
+        awk -v b="${bytes}" 'BEGIN { printf "%.2f MB", b / 1048576 }'
+    else
+        awk -v b="${bytes}" 'BEGIN { printf "%.2f KB", b / 1024 }'
     fi
-')
+}
 
-if [[ ${#models[@]} -eq 0 ]]; then
+mapfile -t entries < <(${COMPOSE} exec -T "${SERVICE}" \
+    find /models -maxdepth 4 -type f -name '*.gguf' -printf '%P\t%s\n' 2>/dev/null | sort)
+
+declare -A model_size=()
+declare -A model_first=()
+declare -A model_paths=()
+declare -A dir_models=()
+order=()
+
+for entry in "${entries[@]}"; do
+    rel="${entry%%$'\t'*}"
+    size="${entry##*$'\t'}"
+    [[ -z "${rel}" ]] && continue
+
+    file="${rel##*/}"
+    file_lc="${file,,}"
+    # Never offer the vision projectors for deletion on their own.
+    [[ "${file_lc}" == mmproj* ]] && continue
+
+    if [[ "${rel}" == */* ]]; then
+        dir="${rel%/*}"
+    else
+        dir="."
+    fi
+
+    base="${file%.gguf}"
+    if [[ "${base}" =~ ^(.*)-[0-9]{5}-of-[0-9]{5}$ ]]; then
+        base="${BASH_REMATCH[1]}"
+    fi
+
+    key="${dir}|${base}"
+    if [[ -z "${model_size[${key}]:-}" ]]; then
+        order+=("${key}")
+        model_size[${key}]=0
+        model_first[${key}]="${rel}"
+        dir_models["${dir}"]=$(( ${dir_models["${dir}"]:-0} + 1 ))
+    fi
+    model_size[${key}]=$(( model_size[${key}] + size ))
+    model_paths[${key}]+="${rel}"$'\n'
+done
+
+if [[ ${#order[@]} -eq 0 ]]; then
     echo "No .gguf models found in /models/."
     exit 0
 fi
 
+labels=()
+keys=()
+for key in "${order[@]}"; do
+    dir="${key%%|*}"
+    base="${key#*|}"
+    if [[ "${dir}" == "." ]]; then
+        model_id="${base}"
+    elif [[ "${dir_models[${dir}]}" -eq 1 ]]; then
+        model_id="${dir}"
+    else
+        model_id="${dir}/${base}"
+    fi
+    labels+=("$(printf '%s (%s) - %s' "${model_first[${key}]}" "${model_id}" "$(human_size "${model_size[${key}]}")")")
+    keys+=("${key}")
+done
+
 echo "=== Models in /models/ ==="
 echo ""
-
-# Present selection menu
 echo "Select models to delete (space to toggle, enter to confirm):"
 echo ""
 
-# Use script-wizard select for multi-selection
-readarray -t selected < <(wizard select "Select models to delete:" "${models[@]}")
+readarray -t selected < <(wizard select "Select models to delete:" "${labels[@]}")
 
 if [[ ${#selected[@]} -eq 0 ]]; then
     echo "No models selected for deletion."
     exit 0
 fi
 
+# Map the selected labels back to their model keys.
+selected_keys=()
+for label in "${selected[@]}"; do
+    for i in "${!labels[@]}"; do
+        if [[ "${labels[${i}]}" == "${label}" ]]; then
+            selected_keys+=("${keys[${i}]}")
+            break
+        fi
+    done
+done
+
+if [[ ${#selected_keys[@]} -eq 0 ]]; then
+    echo "No models selected for deletion."
+    exit 0
+fi
+
 echo ""
 echo "The following model(s) will be deleted:"
-for model in "${selected[@]}"; do
-    echo "  - ${model}"
+for key in "${selected_keys[@]}"; do
+    dir="${key%%|*}"
+    base="${key#*|}"
+    if [[ "${dir}" == "." ]]; then
+        echo "  - /models/${base}.gguf"
+    else
+        echo "  - /models/${dir}/ (${base})"
+    fi
 done
 echo ""
 
-# Confirm deletion
-confirm n "Delete ${#selected[@]} model(s)?"
+confirm n "Delete ${#selected_keys[@]} model(s)?"
 
-deleted=0
-deleted_ini=0
+deleted_files=()
+deleted_dirs=()
 
-for model in "${selected[@]}"; do
-    # Extract just the filename (before the size info in parens)
-    filename=$(echo "${model}" | sed 's/ (.*$//')
-    echo "Deleting ${filename}..."
-    ${COMPOSE} exec -T "${SERVICE}" rm -f "/models/${filename}"
-    deleted=$((deleted + 1))
+for key in "${selected_keys[@]}"; do
+    dir="${key%%|*}"
+    while IFS= read -r rel; do
+        [[ -z "${rel}" ]] && continue
+        echo "Deleting ${rel}..."
+        ${COMPOSE} exec -T "${SERVICE}" rm -f "/models/${rel}"
+        deleted_files+=("/models/${rel}")
+    done <<< "${model_paths[${key}]}"
+
+    # Remove the now-empty parent directory (but never /models itself).
+    if [[ "${dir}" != "." ]]; then
+        if ${COMPOSE} exec -T "${SERVICE}" rmdir "/models/${dir}" 2>/dev/null; then
+            deleted_dirs+=("/models/${dir}")
+            parent=$(dirname "/models/${dir}")
+            while [[ "${parent}" == /models/* ]] && \
+                    ${COMPOSE} exec -T "${SERVICE}" rmdir "${parent}" 2>/dev/null; do
+                parent=$(dirname "${parent}")
+            done
+        fi
+    fi
 done
 
 # Remove sections from models.ini if preset is enabled
 if [[ "${MODELS_PRESET_ENABLED}" == "true" ]]; then
-    # Build list of model IDs to remove from INI
-    model_ids=()
-    for model in "${selected[@]}"; do
-        filename=$(echo "${model}" | sed 's/ (.*$//')
-        model_id="${filename%.gguf}"
-        model_ids+=("${model_id}")
-    done
-
-    # Remove sections from models.ini using Python
-    INI_SECTION_REMOVED=$(${COMPOSE} exec -T "${SERVICE}" python3 -c "
+    ini_args=("${deleted_files[@]}" "--dirs" "${deleted_dirs[@]}")
+    INI_SECTION_REMOVED=$(${COMPOSE} exec -T "${SERVICE}" python3 - "${ini_args[@]}" <<'PY' 2>/dev/null || echo "0"
 import configparser
+import os
 import sys
 
-ini_path = '/models/models.ini'
-sections_to_remove = [$(printf "'%s'," "${model_ids[@]}" | sed 's/,$//')]
+ini_path = "/models/models.ini"
+if not os.path.exists(ini_path):
+    print("0")
+    raise SystemExit(0)
+
+args = sys.argv[1:]
+if "--dirs" in args:
+    cut = args.index("--dirs")
+    files = {os.path.normpath(p) for p in args[:cut]}
+    dirs = {os.path.normpath(p) for p in args[cut + 1:]}
+else:
+    files = {os.path.normpath(p) for p in args}
+    dirs = set()
+
+def is_deleted(path):
+    path = os.path.normpath(path)
+    if path in files:
+        return True
+    return any(path == d or path.startswith(d + os.sep) for d in dirs)
 
 c = configparser.ConfigParser()
 c.read(ini_path)
 
 removed = 0
-for section in sections_to_remove:
-    if c.has_section(section):
+for section in c.sections():
+    model = c[section].get("model", "").strip()
+    if model and is_deleted(model):
         c.remove_section(section)
         removed += 1
 
 if removed > 0:
-    with open(ini_path, 'w') as f:
+    with open(ini_path, "w") as f:
         c.write(f)
-    print(str(removed))
-else:
-    print('0')
-" 2>/dev/null || echo "0")
 
+print(removed)
+PY
+)
     deleted_ini=${INI_SECTION_REMOVED:-0}
 fi
 
 echo ""
-echo "✓ Deleted ${deleted} model(s)."
-if [[ ${deleted_ini} -gt 0 ]]; then
+echo "✓ Deleted ${#selected_keys[@]} model(s)."
+if [[ ${deleted_ini:-0} -gt 0 ]]; then
     echo "✓ Removed ${deleted_ini} section(s) from models.ini."
 fi
 echo ""

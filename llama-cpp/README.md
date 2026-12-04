@@ -102,7 +102,8 @@ which is backed by either a Docker volume or a host path (configured
 via `LLAMA_MODELS_HOST_PATH`).
 
 The server runs in **router mode** with `--models-dir /models`, which
-auto-discovers all `.gguf` files. Models are evicted using LRU when
+auto-discovers `.gguf` files both at the root of `/models` and in
+per-model subdirectories. Models are evicted using LRU when
 `LLAMA_MODELS_MAX` is reached.
 
 **Important:** The model file changes (adding or deleting `.gguf` files)
@@ -126,9 +127,23 @@ make add-models
 ```
 
 Prompts you for model sources. Supports:
+- **HF identifier alone**: `user/repo` — shows a menu of the repository's
+  model directories and loose `.gguf` files
+- **HF identifier with directory**: `user/repo:UD-Q4_K_XL` — downloads that
+  model directory directly, all shards included
+- **HF identifier with file**: `user/repo:path/to/file.gguf`
 - **Direct URLs**: `https://huggingface.co/user/repo/resolve/main/model.gguf`
-- **HF identifier with file**: `user/repo:filename.gguf`
-- **HF identifier alone**: `user/repo` (lists available `.gguf` files to choose from)
+
+A model directory (as used by unsloth and most current GGUF repos, where
+each quant lives in its own folder) is downloaded as one unit into
+`/models/<directory>/`, so every shard of a split GGUF stays together. For
+multimodal models, the repository's vision projector (`mmproj-*.gguf`) is
+offered after the model finishes and is placed in the same directory;
+llama.cpp pairs them automatically. Direct URLs are saved as flat files at
+the root of `/models/`, so add split models through the repository listing
+instead.
+
+Interrupted downloads resume where they left off.
 
 For gated/private models, set `LLAMA_HF_TOKEN` in your `.env` file.
 
@@ -141,12 +156,13 @@ in llama.cpp.
 make list-models
 ```
 
-Lists all `.gguf` files in `/models/`, one per line, with their model
-ID (filename without extension):
+Lists the models in `/models/` with their model ID and total size. Split
+GGUFs are listed once (shard sizes summed) and `mmproj-*.gguf` projectors
+are hidden, because they are not models on their own:
 
 ```
-Bonsai-1.7B-Q1_0.gguf (Bonsai-1.7B-Q1_0)
-Qwen3.6-35B-A3B-UD-Q8_K_XL.gguf (Qwen3.6-35B-A3B-UD-Q8_K_XL)
+Qwen3.8-27B-UD-Q8_K_XL.gguf (Qwen3.8-27B-UD-Q8_K_XL) - 29.30 GB
+Qwen4-35B-A3B-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf (Qwen4-35B-A3B-UD-Q4_K_XL) - 33.75 GB
 ```
 
 For JSON output (from the llama.cpp API, showing only loaded models):
@@ -161,9 +177,11 @@ make list-models-json
 make delete-models
 ```
 
-Interactive multi-select menu to remove models from `/models/`. If the
-models preset is enabled (`LLAMA_MODELS_PRESET_ENABLED=true`),
-corresponding sections are also removed from `models.ini`.
+Interactive multi-select menu to remove models from `/models/`. Deleting a
+split model removes all of its shards, and the model's directory is removed
+once it is empty. If the models preset is enabled
+(`LLAMA_MODELS_PRESET_ENABLED=true`), every `models.ini` section whose
+`model` path points at the deleted files is removed too.
 
 After deleting a model that was currently loaded, run `make restart`
 to update llama.cpp.
@@ -173,6 +191,19 @@ to update llama.cpp.
 You can also place `.gguf` files directly:
 - **Host path**: Copy files to the path configured in `LLAMA_MODELS_HOST_PATH`
 - **Docker volume**: Use `make shell` and download via `curl` inside the container
+
+llama.cpp's `--models-dir` scanner treats every immediate subdirectory of
+`/models/` as one model, so keep a split GGUF and its projector together in
+a single subdirectory:
+
+```
+/models/
+├── Qwen3.8-27B-UD-Q8_K_XL.gguf          # single file, flat
+└── Qwen4-35B-A3B-UD-Q4_K_XL/            # split + multimodal
+    ├── Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+    ├── Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf
+    └── mmproj-F16.gguf                  # name must start with "mmproj"
+```
 
 #### Per-Model INI Configuration
 
@@ -200,6 +231,12 @@ model = /models/qwen2.5-coder-7b-instruct.Q5_K_M.gguf
 ctx-size = 16384
 ngl = 35
 threads = 8
+
+[qwen4-vl]
+model = /models/Qwen4-35B-A3B-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+mmproj = /models/Qwen4-35B-A3B-UD-Q4_K_XL/mmproj-F16.gguf
+ctx-size = 262144
+ngl = 99
 ```
 
 ##### Key config parameters
