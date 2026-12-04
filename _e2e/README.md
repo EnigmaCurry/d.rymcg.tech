@@ -174,7 +174,7 @@ first (see `app_deps` in `e2e.sh`).
 
 | Provider | Set up by e2e | Used by |
 |---|---|---|
-| step-ca | init (keeps the admin provisioner password it prints once), x509 policy for the test domain, root fingerprint, one-time tokens | mosquitto, nats |
+| step-ca | init (keeps the admin provisioner password it prints once), x509 policy for the test domain, root fingerprint, one-time tokens, Traefik reload so `step_ca_mTLS@file` is loaded | mosquitto, nats, grimoire |
 | forgejo | admin + test users (`e2e-admin`, `e2e-member`, `e2e-outsider`), org `e2e` / team `allowed`, OAuth2 apps | oauth2-proxy, woodpecker |
 | minio | one bucket and user per consumer | s3-proxy, nextcloud backups |
 | sysbox runtime | `sysbox-ce` installed on the droplet | sysbox-systemd |
@@ -210,9 +210,44 @@ rows (`app:check`):
     Traefik's log is checked for a missing-service error on those routers.
 
   `_e2e/oauth2_router_live.sh` runs the same router checks against a local
-  Traefik, and also Grimoire's `/mcp` bypass with mTLS on the main router
-  and not on the `/mcp` router. It needs Docker, not DigitalOcean. The
-  droplet suite does not start it.
+  Traefik, including Grimoire's `/mcp` bypass with `step_ca_mTLS@file` on
+  both the main router and the `/mcp` router. It needs Docker, not
+  DigitalOcean. The droplet suite does not start it.
+* **grimoire** (pulls in **step-ca**): mTLS on the host, including `/mcp`,
+  with HTTP basic auth as the sentry and `GRIMOIRE_MCP_BYPASS_AUTH=true`.
+  The variable is `GRIMOIRE_MTLS_AUTH` (not `GRIMOIRE_MTLS`). When
+  `oauth2-proxy` is in the app list as well, a second instance
+  (`grimoire-oauth`) uses OAuth2 as the sentry with the same mTLS and bypass.
+  Checked from the droplet, with step-ca client certificates:
+  * `GET /` and `POST /mcp` with no client certificate fail the TLS handshake;
+  * Traefik's log has no TLS-options conflict for the grimoire host, and the
+    running `/mcp` router label is `tls.options=step_ca_mTLS@file`;
+  * a step-ca certificate whose name is not `GRIMOIRE_MTLS_AUTHORIZED_CERTS`
+    gets `403`;
+  * the authorized certificate reaches sentry auth (`401` without the basic
+    password, `200` with it; on the OAuth2 instance, a browser navigation
+    is `302` and an API client is `401`);
+  * `POST /integration-tokens` stays on the main router (`401` without the
+    basic password). With the password it returns a `limp_it_` token;
+  * `POST /mcp` with the authorized certificate and no bearer token is
+    `401` from Grimoire (`WWW-Authenticate: Bearer`), not from sentry auth;
+  * `POST /mcp` with that certificate and `Authorization: Bearer limp_it_…`
+    returns `200` and a JSON-RPC `initialize` result.
+
+  Select the apps in `config`, or pass them for one run:
+
+  ```bash
+  d e2e make mtls config
+  d e2e make mtls full --apps grimoire
+  ## Also install oauth2-proxy (and Forgejo) and check the OAuth2 sentry:
+  d e2e make mtls full --apps grimoire,oauth2-proxy
+  ```
+
+  `grimoire` depends on `step-ca`, so listing `grimoire` is enough for the
+  basic-auth mTLS suite. Traefik restarts itself after the step-ca bootstrap
+  (the file provider does not watch by default). The suite waits for that
+  reload: the running process must be newer than `step_ca_intermediate.crt`,
+  which is when `step_ca_mTLS@file` is actually loaded.
 * **woodpecker:** an org member logs in through Forgejo; an outsider is refused.
 * **s3-proxy:** serves an object put into its bucket.
 * **nextcloud:** a restic backup's snapshot lands in minio.
