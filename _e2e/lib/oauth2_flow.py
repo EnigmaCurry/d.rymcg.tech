@@ -24,6 +24,7 @@ import re
 import socket
 import sys
 from html.parser import HTMLParser
+from http.cookiejar import MozillaCookieJar
 from urllib.parse import quote, urljoin, urlparse
 
 import requests
@@ -474,11 +475,109 @@ def forgejo_oidc_checks(args, checks, session, log, member_pw, outsider_pw):
         checks.record("root-break-glass", False, e)
 
 
+def save_cookie_jar(session, path):
+    jar = MozillaCookieJar(path)
+    for cookie in session.cookies:
+        jar.set_cookie(cookie)
+    jar.save(ignore_discard=True, ignore_expires=True)
+
+
+def load_cookie_jar(session, path):
+    jar = MozillaCookieJar(path)
+    jar.load(ignore_discard=True, ignore_expires=True)
+    session.cookies.update(jar)
+
+
+def oauth_sign_out(session, args, checks, log, nav, member_email, name="signed-out-again"):
+    """End oauth2-proxy and Authentik, then require a fresh login."""
+    id_host = f"id.{args.root_domain}"
+    end = f"https://{id_host}/application/o/oauth2-proxy/end-session/"
+    signout = (
+        f"https://oauth2-proxy.{args.root_domain}/oauth2/sign_out?rd="
+        + quote(end, safe="")
+    )
+    before = authentik_session_value(session.cookies, id_host)
+    gone = session.get(signout, headers=nav, timeout=30)
+    log(f"sign_out -> {gone.status_code} {gone.url}")
+    finish_authentik_flows(session, gone, log, "sign-out", headers=nav)
+    after = authentik_session_value(session.cookies, id_host)
+    again = session.get(args.app_url, headers=nav, timeout=30)
+    path = urlparse(again.url).path
+    fresh = "/if/flow/default-authentication-flow" in path
+    gone_cookie = after in (None, "") or (before is not None and after != before)
+    checks.record(
+        name,
+        fresh and gone_cookie,
+        f"{path} session={'absent' if after in (None, '') else 'changed' if after != before else 'kept'}",
+    )
+
+
+def forgejo_role_check(args, checks, session, log, password, expect_admin):
+    """One Forgejo OIDC login. expect_admin is True or False."""
+    base = args.app_url.rstrip("/")
+    nav = dict(BROWSER_HEADERS)
+    s = session()
+    _, final = authentik_login(
+        s, f"{base}/user/oauth2/authentik", args.member, password, log, headers=nav,
+    )
+    _, user, is_admin = forgejo_home(s, base, nav)
+    ok = user == args.member and bool(is_admin) is expect_admin
+    checks.record(
+        "admin-flag",
+        ok,
+        f"login={user or '-'} admin={is_admin} expect={expect_admin} at {urlparse(final.url).path}",
+    )
+
+
+def login_refused_check(args, checks, session, log, password):
+    """An inactive Authentik user must not land signed-in."""
+    nav = dict(BROWSER_HEADERS)
+    s = session()
+    host = urlparse(args.app_url).hostname or ""
+    email = f"{args.member}@{args.root_domain}"
+    try:
+        if "forgejo" in host:
+            base = args.app_url.rstrip("/")
+            authentik_login(
+                s, f"{base}/user/oauth2/authentik", args.member, password, log, headers=nav,
+            )
+            _, user, _ = forgejo_home(s, base, nav)
+            refused = user != args.member
+            detail = f"login={user or '-'}"
+        else:
+            _, final = authentik_login(s, args.app_url, args.member, password, log, headers=nav)
+            on_app = urlparse(final.url).hostname == host and email in (final.text or "")
+            refused = not on_app
+            detail = f"{urlparse(final.url).hostname}{urlparse(final.url).path}"
+        checks.record("refused", refused, detail)
+    except (AuthentikDenied, RuntimeError) as exc:
+        checks.record("refused", True, exc)
+
+
+def member_signin_check(args, checks, session, log, password):
+    """One oauth2-proxy login, nothing else."""
+    nav = dict(BROWSER_HEADERS)
+    s = session()
+    _, final = authentik_login(s, args.app_url, args.member, password, log, headers=nav)
+    email = f"{args.member}@{args.root_domain}"
+    host = urlparse(args.app_url).hostname
+    ok = (final.status_code == 200 and urlparse(final.url).hostname == host
+          and email in (final.text or ""))
+    checks.record("member-allowed", ok, f"HTTP {final.status_code} {urlparse(final.url).path}")
+    if args.cookie_jar:
+        save_cookie_jar(s, args.cookie_jar)
+        checks.record("session-kept", ok, "cookie jar saved" if ok else "login failed")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--target", choices=["oauth2-proxy", "woodpecker", "forgejo-oidc"],
+    p.add_argument("--target", choices=[
+                       "oauth2-proxy", "woodpecker", "forgejo-oidc",
+                       "forgejo-role", "login-refused", "member-signin",
+                       "resume-sign-out",
+                   ],
                    default="oauth2-proxy",
-                   help="oauth2-proxy: Authentik via oauth2-proxy; woodpecker: Forgejo HTML login; forgejo-oidc: Forgejo as an Authentik client")
+                   help="which login flow to drive")
     p.add_argument("--app-url", required=True)
     p.add_argument("--root-domain", required=True)
     p.add_argument("--ip", required=True, help="droplet IP to pin DNS to")
@@ -488,6 +587,10 @@ def main():
     p.add_argument("--insecure", action="store_true", help="accept staging certs")
     p.add_argument("--blank-group", action="store_true",
                    help="authorized group is blank: any logged-in user is allowed")
+    p.add_argument("--expect-admin", choices=["yes", "no"], default="no",
+                   help="for forgejo-role: site admin flag after this login")
+    p.add_argument("--cookie-jar", default="",
+                   help="save or load the browser cookies (member-signin / resume-sign-out)")
     args = p.parse_args()
 
     member_pw = os.environ.get("E2E_MEMBER_PASSWORD", "")
@@ -510,6 +613,38 @@ def main():
         print(msg, file=sys.stderr, flush=True)
 
     checks = Checks()
+    nav = dict(BROWSER_HEADERS)
+    if args.target == "forgejo-role":
+        if not member_pw:
+            sys.exit("E2E_MEMBER_PASSWORD must be set")
+        try:
+            forgejo_role_check(args, checks, session, log, member_pw, args.expect_admin == "yes")
+        except Exception as exc:  # noqa: BLE001
+            checks.record("admin-flag", False, exc)
+        sys.exit(1 if checks.failed else 0)
+    if args.target == "login-refused":
+        if not member_pw:
+            sys.exit("E2E_MEMBER_PASSWORD must be set")
+        login_refused_check(args, checks, session, log, member_pw)
+        sys.exit(1 if checks.failed else 0)
+    if args.target == "member-signin":
+        if not member_pw:
+            sys.exit("E2E_MEMBER_PASSWORD must be set")
+        try:
+            member_signin_check(args, checks, session, log, member_pw)
+        except Exception as exc:  # noqa: BLE001
+            checks.record("member-allowed", False, exc)
+        sys.exit(1 if checks.failed else 0)
+    if args.target == "resume-sign-out":
+        if not args.cookie_jar:
+            sys.exit("--cookie-jar is required")
+        s = session()
+        load_cookie_jar(s, args.cookie_jar)
+        try:
+            oauth_sign_out(s, args, checks, log, nav, member_email)
+        except Exception as exc:  # noqa: BLE001
+            checks.record("signed-out-again", False, exc)
+        sys.exit(1 if checks.failed else 0)
     if args.target == "woodpecker":
         woodpecker_checks(args, checks, session, log, member_pw, outsider_pw)
         sys.exit(1 if checks.failed else 0)
@@ -519,7 +654,6 @@ def main():
         forgejo_oidc_checks(args, checks, session, log, member_pw, outsider_pw)
         sys.exit(1 if checks.failed else 0)
 
-    nav = dict(BROWSER_HEADERS)
     return_url = args.app_url.rstrip("/") + "/return?x=1&y=two"
 
     def unauth():
@@ -642,28 +776,7 @@ def main():
     ## 6b. sign_out?rd=Authentik end-session must force a new login.
     if s is not None:
         try:
-            end = f"https://{id_host}/application/o/oauth2-proxy/end-session/"
-            signout = (
-                f"https://oauth2-proxy.{args.root_domain}/oauth2/sign_out?rd="
-                + quote(end, safe="")
-            )
-            before = authentik_session_value(s.cookies, id_host)
-            gone = s.get(signout, headers=nav, timeout=30)
-            log(f"sign_out -> {gone.status_code} {gone.url}")
-            ## End-session opens the invalidation flow shell. Drive it.
-            ## Session-end is display-only; a named invalidation_flow_url
-            ## is the User Logout flow and is driven next.
-            finish_authentik_flows(s, gone, log, "sign-out", headers=nav)
-            after = authentik_session_value(s.cookies, id_host)
-            again = s.get(args.app_url, headers=nav, timeout=30)
-            path = urlparse(again.url).path
-            fresh = "/if/flow/default-authentication-flow" in path
-            gone_cookie = after in (None, "") or (before is not None and after != before)
-            checks.record(
-                "signed-out-again",
-                fresh and gone_cookie,
-                f"{path} session={'absent' if after in (None, '') else 'changed' if after != before else 'kept'}",
-            )
+            oauth_sign_out(s, args, checks, log, nav, member_email)
         except Exception as e:  # noqa: BLE001
             checks.record("signed-out-again", False, e)
 

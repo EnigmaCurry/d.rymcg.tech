@@ -212,6 +212,30 @@ _e2e/e2e.sh make authentik config
 _e2e/e2e.sh make authentik full --apps authentik,oauth2-proxy,forgejo,grimoire
 ```
 
+After `verify`, the full suite also runs four phases. Each can be
+re-run alone (`d e2e make authentik phase revocation`). Together they
+add about 10–15 minutes, most of it the reboot and the extra sign-ins:
+
+* `revocation` — drop `ak-admin` from `forgejo-admins` and sign in again
+  (Forgejo clears site admin from the group claim on that login), then
+  deactivate `e2e-member` and expect both whoami-oauth and Forgejo to
+  refuse the login. Membership and `is_active` are restored afterward.
+* `git-oidc` — the passwordless OIDC user creates a repository, pushes
+  over HTTPS with an access token, pushes over SSH on port 2222, and
+  the clone contains both commits.
+* `reboot` — reboot the droplet, wait until container healthchecks
+  settle, then re-check Authentik, one oauth2-proxy sign-in, one
+  Forgejo OIDC sign-in, and the Grimoire mTLS suite.
+* `upgrade` — point both providers back at
+  `default-provider-invalidation-flow`, keep the signed-in session,
+  run `make authentik install` (blueprint apply plus
+  `ensure-invalidation-flow`), and check the providers switched, the
+  users are still there, and one logout ends both sessions.
+
+A full run whose `--apps` list does not include authentik skips these
+four phases. `revocation` and `git-oidc` also need forgejo;
+`upgrade` also needs oauth2-proxy.
+
 `oauth2-proxy` pulls in authentik and installs the whoami and datetime
 OAuth instances. `forgejo` pulls in authentik and registers the OIDC
 source. `grimoire` pulls in step-ca and, because oauth2-proxy is listed,

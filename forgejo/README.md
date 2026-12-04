@@ -39,7 +39,11 @@ When this Docker context has an Authentik config
 skipped when Authentik is not configured.
 
 Authentik users in `forgejo-users` or `forgejo-admins` can sign in.
-`forgejo-admins` is also Forgejo site admin (`--admin-group`). A user in
+`forgejo-admins` is also Forgejo site admin (`--admin-group`). Forgejo
+sets that flag from the `groups` claim on every OIDC sign-in, so a user
+removed from `forgejo-admins` loses site admin the next time they sign
+in. An existing browser session, access token, or SSH key keeps the
+previous permission until then. A user in
 neither group is denied by Authentik's application policy before Forgejo
 creates an account. New users are auto-registered
 (`ENABLE_AUTO_REGISTRATION`). An existing local account, including

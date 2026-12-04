@@ -57,7 +57,9 @@ E2E_TOR_SERVICE=whoami
 E2E_COPYPARTY_EXT_DIR=/srv/e2e-copyparty-ext
 
 ## The Let's Encrypt staging roots, trusted by oauth2-proxy when the test uses
-## the staging CA (it fetches Forgejo's OIDC discovery doc server-side):
+## the staging CA (it fetches Forgejo's OIDC discovery doc server-side).
+## Read by e2e.sh, which sources this file:
+# shellcheck disable=SC2034
 LE_STAGING_ROOTS="https://letsencrypt.org/certs/staging/letsencrypt-stg-root-x1.pem,https://letsencrypt.org/certs/staging/letsencrypt-stg-root-x2.pem"
 
 ## S3 buckets in the platform minio, one per consumer (each gets its own
@@ -322,7 +324,7 @@ EOF
 
 platform_setup_minio() {
     echo "Setting up minio buckets and users for S3 consumers ..."
-    local entry bucket var buckets=""
+    local entry buckets=""
     for entry in "${E2E_S3_BUCKETS[@]}"; do buckets+="${entry};"; done
     e2e_remote_sh "$(platform_remote_prelude)
 $(minio_prelude)
@@ -850,6 +852,241 @@ fj admin auth list | awk 'NR>1 {print \$2}' | grep -qx authentik" >/dev/null; th
     done < <(grep '^CHECK ' <<< "${out}")
 }
 
+authentik_admin() {
+    ## authentik_admin <args...> - one Authentik API change inside the server.
+    local args="" a
+    for a in "$@"; do
+        args+=" $(printf '%q' "${a}")"
+    done
+    e2e_remote_sh "$(platform_remote_prelude)
+c=\$(container_of authentik server)
+test -n \"\${c}\"
+docker exec -i \"\${c}\" python - ${args} < _e2e/lib/authentik_admin.py"
+}
+
+run_flow() {
+    ## run_flow <result-prefix> <target> <url> <member> <password-var> [extra args...]
+    ## password-var is a platform-env name. CHECK lines become <prefix>:<name>.
+    local prefix="$1" target="$2" url="$3" member="$4" pwvar="$5"
+    shift 5
+    local pw out name st detail
+    pw=$(platform_get "${pwvar}")
+    local insecure=()
+    [[ "${E2E_ACME_CA}" == *staging* ]] && insecure=(--insecure)
+    out=$(E2E_MEMBER_PASSWORD="${pw}" E2E_OUTSIDER_PASSWORD="${pw}" \
+          uv run --quiet --no-project --with requests python3 -I "${E2E_DIR}/lib/oauth2_flow.py" \
+          --target "${target}" --app-url "${url}" --root-domain "${E2E_ROOT_DOMAIN}" --ip "${DROPLET_IP}" \
+          --member "${member}" --outsider outsider \
+          "${insecure[@]}" "$@" 2>&1 || true)
+    echo "${out}" | grep -v '^CHECK ' || true
+    if ! grep -q '^CHECK ' <<< "${out}"; then
+        record_test FAIL "${prefix}:flow" "${url}" "test script failed"
+        return 1
+    fi
+    while read -r _ name st detail; do
+        record_test "${st}" "${prefix}:${name}" "${url}" "${detail}"
+    done < <(grep '^CHECK ' <<< "${out}")
+}
+
+prefix_results_from() {
+    ## prefix_results_from <index> <prefix> - rename result rows recorded
+    ## after <index> so a second pass does not reuse the first pass's names:
+    local before="$1" prefix="$2" i row st rest
+    for ((i = before; i < ${#RESULTS[@]}; i++)); do
+        row="${RESULTS[$i]}"
+        st="${row%%|*}"
+        rest="${row#*|}"
+        RESULTS[$i]="${st}|${prefix}${rest}"
+    done
+}
+
+run_revocation() {
+    ## Group removal is applied on the next OIDC login (Forgejo --admin-group).
+    ## Deactivation is refused by Authentik. Membership and is_active are
+    ## put back before return. Each API call is allowed to fail so a later
+    ## restore still runs.
+    local forgejo="https://forgejo.${E2E_ROOT_DOMAIN}/"
+    local whoami
+    whoami="https://$(E2E_OAUTH2_HOST)/"
+    echo "Revocation: ak-admin leaves forgejo-admins, then e2e-member is deactivated ..."
+    authentik_admin add-group ak-admin forgejo-users || true
+    authentik_admin remove-group ak-admin forgejo-admins || true
+    run_flow revocation forgejo-role "${forgejo}" ak-admin AK_ADMIN_PASSWORD --expect-admin no \
+        || true
+    ## The CHECK name is admin-flag; rename the row we just added.
+    local last="${RESULTS[-1]}"
+    if [[ "${last}" == revocation:admin-flag\|* || "${last}" == *"|revocation:admin-flag|"* ]]; then
+        RESULTS[-1]="${last/revocation:admin-flag/revocation:admin-demoted}"
+    fi
+    authentik_admin add-group ak-admin forgejo-admins || true
+    authentik_admin remove-group ak-admin forgejo-users || true
+    run_flow revocation forgejo-role "${forgejo}" ak-admin AK_ADMIN_PASSWORD --expect-admin yes \
+        || true
+    last="${RESULTS[-1]}"
+    RESULTS[-1]="${last/revocation:admin-flag/revocation:admin-restored}"
+
+    authentik_admin set-active e2e-member false || true
+    run_flow revocation login-refused "${whoami}" e2e-member OIDC_MEMBER_PASSWORD || true
+    last="${RESULTS[-1]}"
+    RESULTS[-1]="${last/revocation:refused/revocation:inactive-oauth}"
+    run_flow revocation login-refused "${forgejo}" e2e-member OIDC_MEMBER_PASSWORD || true
+    last="${RESULTS[-1]}"
+    RESULTS[-1]="${last/revocation:refused/revocation:inactive-forgejo}"
+    authentik_admin set-active e2e-member true || true
+    if [[ "$(authentik_admin user-active e2e-member | tr -d '[:space:]')" == "true" ]]; then
+        record_test PASS revocation:reactivated "${whoami}" "e2e-member is_active=true"
+    else
+        record_test FAIL revocation:reactivated "${whoami}" "e2e-member still inactive"
+    fi
+}
+
+run_git_oidc() {
+    ## ak-member has no Forgejo password. A token and an SSH key, both
+    ## created for that OIDC account, must be able to push. Sign in first
+    ## so a standalone phase still auto-registers the user.
+    local host="forgejo.${E2E_ROOT_DOMAIN}"
+    local url="https://${host}/"
+    echo "Git pushes as the OIDC user ${host} ..."
+    run_flow git-oidc forgejo-role "${url}" ak-member AK_MEMBER_PASSWORD --expect-admin no || true
+    local last="${RESULTS[-1]}"
+    [[ "${last}" == *git-oidc:admin-flag* ]] && RESULTS[-1]="${last/git-oidc:admin-flag/git-oidc:user}"
+    local skip_tls=""
+    [[ "${E2E_ACME_CA}" == *staging* ]] && skip_tls=1
+    local out
+    out=$(e2e_remote_sh "$(platform_remote_prelude)
+set -euo pipefail
+host=${host}
+trap 'sudo -n sed -i \"/ \${host}\$/d\" /etc/hosts' EXIT
+repo=e2e-oidc-\$(date +%s)
+sudo -n sed -i \"/ \${host}\$/d\" /etc/hosts
+echo \"127.0.0.1 \${host}\" | sudo -n tee -a /etc/hosts >/dev/null
+token_out=\$(fj admin user generate-access-token --username ak-member --token-name \"e2e-\${repo}\" --scopes all --raw 2>/dev/null \
+  || fj admin user generate-access-token --username ak-member --token-name \"e2e-\${repo}\" --scopes all)
+token=\$(printf '%s\n' \"\${token_out}\" | grep -oE '[A-Za-z0-9_]{20,}' | tail -n 1)
+test -n \"\${token}\"
+code=\$(curl -sk --resolve \${host}:443:127.0.0.1 -o /tmp/e2e-repo.json -w '%{http_code}' \
+  -H \"Authorization: token \${token}\" -H 'Content-Type: application/json' \
+  -d \"{\\\"name\\\":\\\"\${repo}\\\",\\\"auto_init\\\":false,\\\"private\\\":true}\" \
+  -X POST \"https://\${host}/api/v1/user/repos\")
+test \"\${code}\" = 201
+d=\$(mktemp -d)
+git -C \"\${d}\" init -b main >/dev/null
+git -C \"\${d}\" config user.email ak-member@localhost
+git -C \"\${d}\" config user.name ak-member
+echo https > \"\${d}/README\"
+git -C \"\${d}\" add README
+git -C \"\${d}\" commit -m e2e-https >/dev/null
+git -C \"\${d}\" ${skip_tls:+-c http.sslVerify=false }push \"https://ak-member:\${token}@\${host}/ak-member/\${repo}.git\" main
+echo ssh >> \"\${d}/README\"
+git -C \"\${d}\" commit -am e2e-ssh >/dev/null
+key=\$(mktemp)
+ssh-keygen -t ed25519 -N '' -f \"\${key}\" >/dev/null
+code=\$(curl -sk --resolve \${host}:443:127.0.0.1 -o /dev/null -w '%{http_code}' \
+  -H \"Authorization: token \${token}\" -H 'Content-Type: application/json' \
+  -d \"\$(python3 -c 'import json,sys; print(json.dumps({\"title\":\"e2e-ssh\",\"key\":sys.stdin.read().strip()}))' < \"\${key}.pub\")\" \
+  -X POST \"https://\${host}/api/v1/user/keys\")
+test \"\${code}\" = 201
+GIT_SSH_COMMAND=\"ssh -i \${key} -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null\" \
+  git -C \"\${d}\" push \"ssh://git@\${host}:2222/ak-member/\${repo}.git\" main
+clone=\$(mktemp -d)
+git ${skip_tls:+-c http.sslVerify=false }clone --quiet \"https://ak-member:\${token}@\${host}/ak-member/\${repo}.git\" \"\${clone}\"
+log=\$(git -C \"\${clone}\" log --format=%s)
+printf '%s\n' \"\${log}\" | grep -qx e2e-https
+printf '%s\n' \"\${log}\" | grep -qx e2e-ssh
+echo \"repo=\${repo}\"
+rm -rf \"\${d}\" \"\${clone}\" \"\${key}\" \"\${key}.pub\"
+sudo -n sed -i \"/ \${host}\$/d\" /etc/hosts
+" 2>&1) || true
+    local shown
+    shown=$(printf '%s\n' "${out}" | grep -v '^repo=' | sed -E 's/[A-Za-z0-9_]{24,}/[redacted]/g' || true)
+    if grep -q '^repo=' <<< "${out}"; then
+        local repo
+        repo=$(grep '^repo=' <<< "${out}" | tail -n 1)
+        record_test PASS git-oidc:token "${url}" "access token created"
+        record_test PASS git-oidc:https-push "${url}" "${repo} main e2e-https"
+        record_test PASS git-oidc:ssh-push "${url}" "port 2222 e2e-ssh"
+        record_test PASS git-oidc:clone "${url}" "clone has both commits"
+    else
+        local detail
+        detail=$(printf '%s' "${shown}" | tr '\n|' '  ' | cut -c1-120)
+        record_test FAIL git-oidc:push "${url}" "${detail:-git push failed}"
+    fi
+    printf '%s\n' "${shown}"
+}
+
+run_reboot_checks() {
+    local before=${#RESULTS[@]}
+    test_authentik
+    prefix_results_from "${before}" "reboot:"
+    local last
+    if [[ ",${E2E_APPS}," == *",oauth2-proxy,"* ]]; then
+        run_flow reboot member-signin "https://$(E2E_OAUTH2_HOST)/" e2e-member OIDC_MEMBER_PASSWORD || true
+        last="${RESULTS[-1]}"
+        [[ "${last}" == *reboot:member-allowed* ]] && RESULTS[-1]="${last/reboot:member-allowed/reboot:oauth-signin}"
+    fi
+    if [[ ",${E2E_APPS}," == *",forgejo,"* ]]; then
+        run_flow reboot forgejo-role "https://forgejo.${E2E_ROOT_DOMAIN}/" ak-member AK_MEMBER_PASSWORD --expect-admin no || true
+        last="${RESULTS[-1]}"
+        [[ "${last}" == *reboot:admin-flag* ]] && RESULTS[-1]="${last/reboot:admin-flag/reboot:forgejo-signin}"
+    fi
+    if [[ ",${E2E_APPS}," == *",grimoire,"* ]]; then
+        before=${#RESULTS[@]}
+        test_grimoire
+        prefix_results_from "${before}" "reboot:"
+    fi
+}
+
+run_upgrade() {
+    ## Pretend the providers still use the pre-change invalidation flow,
+    ## then run the install path that switches them. Users and the
+    ## already-issued session must still be there, and sign-out must end both.
+    local whoami
+    whoami="https://$(E2E_OAUTH2_HOST)/"
+    local jar
+    jar=$(mktemp)
+    echo "Upgrade: revert invalidation flows, then make authentik install ..."
+    run_flow upgrade member-signin "${whoami}" e2e-member OIDC_MEMBER_PASSWORD --cookie-jar "${jar}" || true
+    local last="${RESULTS[-1]}"
+    if [[ "${last}" == *upgrade:session-kept* ]]; then
+        :
+    elif [[ "${last}" == *upgrade:member-allowed* ]]; then
+        RESULTS[-1]="${last/upgrade:member-allowed/upgrade:session-kept}"
+    fi
+    authentik_admin set-invalidation-flow default-provider-invalidation-flow || true
+    local shown
+    shown=$(authentik_admin show-invalidation || true)
+    if grep -q 'oauth2-proxy default-provider-invalidation-flow' <<< "${shown}" \
+       && grep -q 'forgejo default-provider-invalidation-flow' <<< "${shown}"; then
+        record_test PASS upgrade:flow-reverted "${whoami}" "both providers on default-provider-invalidation-flow"
+    else
+        record_test FAIL upgrade:flow-reverted "${whoami}" "${shown:-api failed}"
+    fi
+    ## make install reapplies the blueprint and ensure-invalidation-flow.
+    ## The session cookie and the seeded users live in Postgres, so they
+    ## survive the container recreate.
+    if e2e_make authentik install; then
+        shown=$(authentik_admin show-invalidation || true)
+        if grep -q 'oauth2-proxy default-invalidation-flow' <<< "${shown}" \
+           && grep -q 'forgejo default-invalidation-flow' <<< "${shown}"; then
+            record_test PASS upgrade:flow-restored "${whoami}" "make authentik install"
+        else
+            record_test FAIL upgrade:flow-restored "${whoami}" "${shown:-api failed}"
+        fi
+    else
+        record_test FAIL upgrade:flow-restored "${whoami}" "make authentik install failed"
+    fi
+    if [[ "$(authentik_admin user-active e2e-member | tr -d '[:space:]')" == "true" ]] \
+       && [[ "$(authentik_admin user-active ak-member | tr -d '[:space:]')" == "true" ]]; then
+        record_test PASS upgrade:users-survive "${whoami}" "e2e-member and ak-member still active"
+    else
+        record_test FAIL upgrade:users-survive "${whoami}" "a seeded user disappeared"
+    fi
+    run_flow upgrade resume-sign-out "${whoami}" e2e-member OIDC_MEMBER_PASSWORD --cookie-jar "${jar}" || true
+    last="${RESULTS[-1]}"
+    [[ "${last}" == *upgrade:signed-out-again* ]] && RESULTS[-1]="${last/upgrade:signed-out-again/upgrade:single-logout}"
+    rm -f "${jar}"
+}
+
 test_oauth2() {
     ## test_oauth2 <oauth2-proxy|oauth2-open|woodpecker> <url> - the login flow
     ## runs from this machine (outside the droplet), like a browser would: see
@@ -1091,7 +1328,8 @@ test_copyparty_admin() {
     ## them create share links, which the admin (shr-adm) can see:
     cp_expect user-no-stack / 403 "$(cp_code "${CP_ALICE_PW}" "${CP_BASE}/?stack")" "alice views the server thread list"
     cp_expect user-no-reload / 403 "$(cp_code "${CP_ALICE_PW}" "${CP_BASE}/?reload=cfg")" "alice reloads the server config"
-    local key="e2e-share-$(date +%s)"
+    local key
+    key="e2e-share-$(date +%s)"
     cp_expect user-share /share/ 201 "$(cp_code "${CP_ALICE_PW}" -H 'Content-Type: application/json' \
         --data "{\"k\":\"${key}\",\"vp\":[\"/home/e2e-alice/\"],\"pw\":\"\",\"exp\":\"60\",\"perms\":[\"read\"]}" \
         "${CP_BASE}/?share")" "alice shares her home"

@@ -110,7 +110,7 @@ REMOTE_REPO='$HOME/git/vendor/enigmacurry/d.rymcg.tech'
 ##                complete d.rymcg.tech install, verified over HTTPS).
 ##  workstation - set up only the workstation tooling (docker CLI, not the
 ##                docker server; no DNS, no firewall, no apps).
-PHASES_FULL=(preflight provision dns bootstrap rootconfig acme-dns traefik apps verify summary)
+PHASES_FULL=(preflight provision dns bootstrap rootconfig acme-dns traefik apps verify revocation git-oidc reboot upgrade summary)
 PHASES_WORKSTATION=(preflight provision bootstrap verify summary)
 RESULTS=()
 INSTALL_TIMES=()
@@ -142,7 +142,7 @@ Actions:
   workstation   Run the workstation-only suite (docker CLI, no server/DNS):
                 ${PHASES_WORKSTATION[*]}
   status        Show config, state, and droplet status
-  phase NAME    Run a single phase of the configured suite
+  phase NAME    Run a single phase (also revocation, git-oidc, reboot, upgrade)
   destroy       Tear down the droplet, firewall, SSH key, and DNS records
   purge         destroy, then delete the local config/state/logs
 
@@ -1743,6 +1743,70 @@ verify_check() {
     [[ ${rc} -eq 0 ]] && status=PASS
     RESULTS+=("${status}|${label}|${out}")
     [[ "${status}" == "PASS" ]]
+}
+
+phase_revocation() {
+    [[ ",${E2E_APPS}," == *",authentik,"* && ",${E2E_APPS}," == *",forgejo,"* ]] || {
+        echo "Skipping revocation (needs authentik and forgejo in --apps)."
+        return 0
+    }
+    [[ -n "${DROPLET_IP}" ]] || fault "No droplet IP (run the apps phase first)."
+    run_revocation
+}
+
+phase_git_oidc() {
+    [[ ",${E2E_APPS}," == *",authentik,"* && ",${E2E_APPS}," == *",forgejo,"* ]] || {
+        echo "Skipping git-oidc (needs authentik and forgejo in --apps)."
+        return 0
+    }
+    [[ -n "${DROPLET_IP}" ]] || fault "No droplet IP (run the apps phase first)."
+    run_git_oidc
+}
+
+phase_reboot() {
+    [[ ",${E2E_APPS}," == *",authentik,"* ]] || {
+        echo "Skipping reboot (needs authentik in --apps)."
+        return 0
+    }
+    [[ -n "${DROPLET_IP}" ]] || fault "No droplet IP (run the provision phase first)."
+    echo "Rebooting ${DROPLET_IP} ..."
+    e2e_ssh root "nohup systemctl reboot >/dev/null 2>&1 &" || true
+    sleep 20
+    local deadline=$((SECONDS + 300))
+    until ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=5 \
+            "${E2E_ADMIN_USER}@${DROPLET_IP}" true >/dev/null 2>&1; do
+        (( SECONDS < deadline )) || fault "Droplet did not accept SSH within 5 minutes of reboot."
+        sleep 5
+    done
+    record_test PASS reboot:ssh "ssh://${DROPLET_IP}" "admin ssh after reboot"
+    echo "SSH is back. Waiting for healthy containers ..."
+    if e2e_remote_sh 'for i in $(seq 1 60); do
+  bad=$(docker ps --filter health=unhealthy -q | wc -l)
+  starting=$(docker ps --filter health=starting -q | wc -l)
+  running=$(docker ps -q | wc -l)
+  if [ "${running}" -gt 0 ] && [ "${bad}" -eq 0 ] && [ "${starting}" -eq 0 ]; then
+    echo healthy
+    exit 0
+  fi
+  sleep 5
+done
+docker ps --format "{{.Names}} {{.Status}}"
+exit 1'; then
+        record_test PASS reboot:healthy "ssh://${DROPLET_IP}" "all healthchecks settled"
+    else
+        record_test FAIL reboot:healthy "ssh://${DROPLET_IP}" "a container stayed unhealthy"
+        return 0
+    fi
+    run_reboot_checks
+}
+
+phase_upgrade() {
+    [[ ",${E2E_APPS}," == *",authentik,"* && ",${E2E_APPS}," == *",oauth2-proxy,"* ]] || {
+        echo "Skipping upgrade (needs authentik and oauth2-proxy in --apps)."
+        return 0
+    }
+    [[ -n "${DROPLET_IP}" ]] || fault "No droplet IP (run the apps phase first)."
+    run_upgrade
 }
 
 phase_verify() {
