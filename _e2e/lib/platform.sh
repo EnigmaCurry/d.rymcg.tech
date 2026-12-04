@@ -29,7 +29,6 @@ E2E_OIDC_MEMBER=e2e-member
 E2E_OIDC_OUTSIDER=e2e-outsider
 E2E_OIDC_ORG=e2e
 E2E_OIDC_TEAM=allowed
-E2E_OIDC_APP=e2e-oauth2-proxy
 ## The whoami instance protected by OAuth2 (separate from the plain whoami):
 E2E_OAUTH2_INSTANCE=oauth
 E2E_OAUTH2_HOST() { echo "whoami-oauth.${E2E_ROOT_DOMAIN}"; }
@@ -584,8 +583,12 @@ app_functional_tests() {
     esac
 }
 
-## Apps that are themselves a database, kept on UTC on purpose:
-TZ_EXEMPT_APPS="postgresql"
+## Apps that must not be failed for having no TZ:
+##   postgresql - a database, kept on UTC on purpose
+##   authentik   - server and worker must not set TZ (Authentik warns that a
+##                 container timezone breaks OAuth/SAML). Its postgres sidecar
+##                 stays on UTC like every other database.
+TZ_EXEMPT_APPS="postgresql authentik"
 ## Apps whose images ship a static BusyBox `date` that ignores zoneinfo, so
 ## it prints +0000 even though the app itself (Go) follows TZ (prometheus and
 ## node-exporter log +HH:MM timestamps). Their TZ env is still checked, but

@@ -245,6 +245,12 @@ rows (`app:check`):
     policy;
   * local `root` still signs in with the password stored in the platform env.
 
+  Who is signed in is read from the Forgejo page (`Signed in as`, and the
+  `/admin` link). `GET /api/v1/user` with that cookie returns 403: Forgejo
+  requires a CSRF token for cookie auth. The suite also enables Traefik's
+  `ssh` entrypoint, which Forgejo's git-over-SSH router uses, and leaves
+  `FORGEJO_WEBHOOK_HOST` blank so no `Host("")` mirror-sync router is rendered.
+
   `_e2e/oauth2_router_live.sh` runs the same router checks against a local
   Traefik, including Grimoire's `/mcp` bypass with `step_ca_mTLS@file` on
   both the main router and the `/mcp` router. It needs Docker, not
@@ -321,8 +327,10 @@ Some images ship a static BusyBox `date` that ignores zoneinfo while the
 app itself follows `TZ` (prometheus). Apps in `TZ_DATE_UNRELIABLE_APPS` still
 need the right `TZ` env, but a wrong `date` offset only counts as na.
 
-An app with no `TZ` on any container fails, unless it is itself a
-database (`TZ_EXEMPT_APPS` in `lib/platform.sh`). An app with no running
+An app with no `TZ` on any container fails, unless it is exempt
+(`TZ_EXEMPT_APPS` in `lib/platform.sh`): a database, or Authentik.
+Authentik's server and worker omit `TZ` because a container timezone
+breaks OAuth/SAML, and its Postgres stays on UTC. An app with no running
 containers reports SKIP. Containers only pick up
 a changed timezone when they are recreated, so use `--reinstall` after
 changing `E2E_TIMEZONE` on a kept droplet.

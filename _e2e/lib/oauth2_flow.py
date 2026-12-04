@@ -20,6 +20,7 @@ listing. Run with:
 
 import argparse
 import os
+import re
 import socket
 import sys
 from html.parser import HTMLParser
@@ -111,7 +112,10 @@ def authentik_login(session, app_url, username, password, log, headers=None):
     """Complete Authentik's flow executor, then follow its redirect.
 
     The browser lands on https://id.<root>/if/flow/<slug>/. The executor
-    is the JSON API at /api/v3/flows/executor/<slug>/ with that query string.
+    is the JSON API at /api/v3/flows/executor/<slug>/. Authentik reads only
+    the `query` parameter (the page's query string, encoded once) and stores
+    it as the post-login `next`. Passing the OAuth params as top-level
+    arguments drops `next`, and the flow ends at /if/user/.
     Stages used here: ak-stage-identification, ak-stage-password, then
     xak-flow-redirect. An access-denied stage raises AuthentikDenied.
     """
@@ -134,7 +138,13 @@ def _flow_headers(session):
     return headers
 
 
-def _drive_authentik(session, page_url, username, password, log):
+def _executor_url(page_url):
+    """Flow executor URL. `query` is the page query string, encoded once.
+
+    FlowExecutorView does QueryDict(request.GET['query']) and saves that as
+    the session's `next`. Every GET and POST must send it: each request
+    overwrites the saved query, and an empty one redirects to /if/user/.
+    """
     parsed = urlparse(page_url)
     base = f"{parsed.scheme}://{parsed.netloc}"
     slug = "default-authentication-flow"
@@ -144,7 +154,12 @@ def _drive_authentik(session, page_url, username, password, log):
             slug = rest.split("/")[0]
     exec_url = f"{base}/api/v3/flows/executor/{slug}/"
     if parsed.query:
-        exec_url += "?" + parsed.query
+        exec_url += "?query=" + quote(parsed.query, safe="")
+    return exec_url
+
+
+def _drive_authentik(session, page_url, username, password, log):
+    exec_url = _executor_url(page_url)
     resp = session.get(exec_url, headers=_flow_headers(session), timeout=30)
     try:
         data = resp.json()
@@ -156,7 +171,9 @@ def _drive_authentik(session, page_url, username, password, log):
         component = data.get("component", "")
         log(f"{username}: flow {component}")
         if component == "xak-flow-redirect":
-            return urljoin(exec_url, data.get("to") or "/")
+            dest = urljoin(exec_url, data.get("to") or "/")
+            log(f"{username}: redirect to {dest}")
+            return dest
         if component in ("ak-stage-access-denied", "ak-stage-flow-error"):
             raise AuthentikDenied(data.get("error_message") or component)
         if component == "ak-stage-identification":
@@ -235,13 +252,22 @@ def woodpecker_checks(args, checks, session, log, member_pw, outsider_pw):
         checks.record("outsider-refused", False, e)
 
 
-def forgejo_user(session, base):
-    r = session.get(f"{base}/api/v1/user", timeout=30)
-    try:
-        body = r.json()
-    except ValueError:
-        body = {}
-    return r.status_code, body
+def forgejo_home(session, base, headers):
+    """Who the browser session is, from the navbar, not /api/v1/user.
+
+    A cookie from POST /user/login is a real session (the response is 303),
+    but GET /api/v1/user then returns 403: verifyAuthWithOptions requires a
+    CSRF token for cookie auth. The navbar says "Signed in as <name>" and
+    links /admin only for a site admin.
+    """
+    headers = dict(headers or {})
+    headers.setdefault("Accept-Language", "en")
+    page = session.get(base + "/", headers=headers, timeout=30)
+    text = page.text or ""
+    signed = re.search(r"Signed in as\s+(\S+)", text)
+    user = signed.group(1) if signed else ""
+    is_admin = 'href="/admin"' in text
+    return page, user, is_admin
 
 
 def forgejo_oidc_checks(args, checks, session, log, member_pw, outsider_pw):
@@ -252,42 +278,53 @@ def forgejo_oidc_checks(args, checks, session, log, member_pw, outsider_pw):
     admin = args.admin
     admin_pw = os.environ.get("E2E_ADMIN_PASSWORD", "")
     root_pw = os.environ.get("E2E_ROOT_PASSWORD", "")
+    forgejo_host = urlparse(base).hostname
 
     s = session()
     try:
         _, final = authentik_login(s, start, args.member, member_pw, log, headers=nav)
-        code, body = forgejo_user(s, base)
-        ok = (code == 200 and body.get("login") == args.member and not body.get("is_admin"))
+        _, user, is_admin = forgejo_home(s, base, nav)
+        ok = (urlparse(final.url).hostname == forgejo_host and user == args.member
+              and not is_admin)
         checks.record(
             "member-registered",
             ok,
-            f"HTTP {code} login={body.get('login', '-')} admin={body.get('is_admin')} via {urlparse(final.url).hostname}",
+            f"login={user or '-'} admin={is_admin} at {urlparse(final.url).hostname}{urlparse(final.url).path}",
         )
     except Exception as e:  # noqa: BLE001
         checks.record("member-registered", False, e)
 
     s = session()
     try:
-        authentik_login(s, start, admin, admin_pw, log, headers=nav)
-        code, body = forgejo_user(s, base)
-        ok = code == 200 and body.get("login") == admin and bool(body.get("is_admin"))
+        _, final = authentik_login(s, start, admin, admin_pw, log, headers=nav)
+        _, user, is_admin = forgejo_home(s, base, nav)
+        ok = urlparse(final.url).hostname == forgejo_host and user == admin and is_admin
         checks.record(
             "admin-group",
             ok,
-            f"HTTP {code} login={body.get('login', '-')} admin={body.get('is_admin')}",
+            f"login={user or '-'} admin={is_admin} at {urlparse(final.url).path}",
         )
     except Exception as e:  # noqa: BLE001
         checks.record("admin-group", False, e)
 
     s = session()
     try:
-        authentik_login(s, start, args.outsider, outsider_pw, log, headers=nav)
-        code, body = forgejo_user(s, base)
-        checks.record(
-            "outsider-denied",
-            False,
-            f"login succeeded HTTP {code} login={body.get('login', '-')}",
-        )
+        _, final = authentik_login(s, start, args.outsider, outsider_pw, log, headers=nav)
+        final_path = urlparse(final.url).path.rstrip("/")
+        _, user, _ = forgejo_home(s, base, nav)
+        ## /if/user/ means the OAuth `next` was dropped, not that the policy ran.
+        if final_path == "/if/user" or user == args.outsider:
+            checks.record(
+                "outsider-denied",
+                False,
+                f"login={user or '-'} at {urlparse(final.url).hostname}{final_path}",
+            )
+        else:
+            checks.record(
+                "outsider-denied",
+                True,
+                f"login={user or '-'} at {urlparse(final.url).hostname}{final_path}",
+            )
     except AuthentikDenied as e:
         checks.record("outsider-denied", True, e)
     except Exception as e:  # noqa: BLE001
@@ -295,10 +332,14 @@ def forgejo_oidc_checks(args, checks, session, log, member_pw, outsider_pw):
 
     s = session()
     try:
-        login(s, f"{base}/user/login", "root", root_pw, log, headers=nav)
-        code, body = forgejo_user(s, base)
-        ok = code == 200 and body.get("login") == "root" and bool(body.get("is_admin"))
-        checks.record("root-break-glass", ok, f"HTTP {code} login={body.get('login', '-')}")
+        _, final = login(s, f"{base}/user/login", "root", root_pw, log, headers=nav)
+        _, user, is_admin = forgejo_home(s, base, nav)
+        ok = user == "root" and is_admin
+        checks.record(
+            "root-break-glass",
+            ok,
+            f"login={user or '-'} admin={is_admin} after {urlparse(final.url).path}",
+        )
     except Exception as e:  # noqa: BLE001
         checks.record("root-break-glass", False, e)
 

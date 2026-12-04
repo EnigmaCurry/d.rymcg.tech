@@ -191,8 +191,21 @@ EOF
 }
 
 my_public_ip() {
-    ## This machine's public IPv4 address, as seen from the internet:
-    curl -4 -s --max-time 10 https://ifconfig.me || true
+    ## This machine's public IPv4 address, as seen from the internet.
+    ## ifconfig.me has returned an IPv6 address for some runners; refuse
+    ## anything that is not IPv4 and try a second service before giving up.
+    local ip url
+    for url in https://ifconfig.me https://api.ipify.org; do
+        ip=$(curl -4 -fsS --max-time 10 "${url}" 2>/dev/null || true)
+        ip="${ip//$'\r'/}"
+        ip="${ip//$'\n'/}"
+        if [[ "${ip}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+            echo "${ip}"
+            return 0
+        fi
+        [[ -n "${ip}" ]] && echo "WARNING: public-IP check ignored non-IPv4 answer from ${url}." >&2
+    done
+    echo "WARNING: could not detect an IPv4 address. Set E2E_IP_SOURCERANGE to this machine's IPv4/32 (or 0.0.0.0/0)." >&2
 }
 
 normalize_cidr_list() {
@@ -454,7 +467,12 @@ e2e_ssh() {
         ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
             -o ConnectTimeout=20 "${user}@${DROPLET_IP}" "$@" < /dev/null || rc=$?
         [[ ${rc} -ne 255 ]] && return ${rc}
-        [[ ${attempt} -eq 6 ]] && return 255
+        if [[ ${attempt} -eq 6 ]]; then
+            if ! ssh-add -l >/dev/null 2>&1; then
+                echo "ssh failed and ssh-agent has no identities. BatchMode cannot prompt for a passphrase; run ssh-add, then retry." >&2
+            fi
+            return 255
+        fi
         echo "## [retry] ssh connection failed (exit 255); attempt ${attempt}/6, backing off $((attempt * 4))s ..." >&2
         sleep $((attempt * 4))
     done
@@ -1024,6 +1042,10 @@ app_entrypoints() {
     ## entrypoint (TRAEFIK_<NAME>_ENTRYPOINT_ENABLED) an app's routes use:
     case "$1" in
         inspircd) echo "IRC 6697 tcp" ;;
+        ## Forgejo's template always publishes git-over-SSH on the `ssh`
+        ## entrypoint. Leaving it disabled makes Traefik log
+        ## "EntryPoint doesn't exist" for forgejo--forgejo-ssh.
+        forgejo) echo "SSH 2222 tcp" ;;
         soju)     echo "IRC_BOUNCER 6698 tcp" ;;
         iperf)    echo "IPERF_TCP 5201 tcp"; echo "IPERF_UDP 5201 udp" ;;
         peertube) echo "RTMP 1935 tcp" ;;
