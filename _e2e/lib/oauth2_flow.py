@@ -125,7 +125,7 @@ def authentik_login(session, app_url, username, password, log, headers=None):
     if not (parsed.hostname or "").startswith("id."):
         return r, r
     dest = _drive_authentik(session, r.url, username, password, log)
-    final = session.get(dest, headers=headers, timeout=30)
+    final = _request_retry(session, "GET", dest, log, headers=headers, timeout=30)
     log(f"{username}: back {final.status_code} {final.url}")
     return r, final
 
@@ -194,10 +194,39 @@ def session_end_follow(data, page_url):
     return urljoin(page_url, nxt)
 
 
+def flow_slug(url):
+    """Slug from /if/flow/<slug>/, or "" when url is not a flow page."""
+    path = urlparse(url).path or ""
+    if "/if/flow/" not in path:
+        return ""
+    rest = path.split("/if/flow/", 1)[1].strip("/")
+    return rest.split("/")[0] if rest else ""
+
+
+def sign_out_keep_driving(url):
+    """True only while sign-out is still inside an invalidation flow.
+
+    User logout redirects to `/`. A logged-out GET of `/` bounces to
+    default-authentication-flow. Driving that login flow with an empty
+    password fails before the app is requested again.
+    """
+    slug = flow_slug(url)
+    return bool(slug) and "invalidation" in slug
+
+
+def _request_retry(session, method, url, log, **kwargs):
+    """One retry when the flow executor times out or the connection drops."""
+    try:
+        return session.request(method, url, **kwargs)
+    except (requests.Timeout, requests.ConnectionError) as exc:
+        log(f"retry {method} {urlparse(url).path} after {type(exc).__name__}")
+        return session.request(method, url, **kwargs)
+
+
 def _drive_authentik(session, page_url, username, password, log):
     exec_url = _executor_url(page_url)
     headers = _flow_headers(session, page_url)
-    resp = session.get(exec_url, headers=headers, timeout=30)
+    resp = _request_retry(session, "GET", exec_url, log, headers=headers, timeout=30)
     try:
         data = resp.json()
     except ValueError as exc:
@@ -230,7 +259,9 @@ def _drive_authentik(session, page_url, username, password, log):
             payload = {}
         else:
             raise RuntimeError(f"unexpected authentik stage {component} for {username}")
-        resp = session.post(exec_url, json=payload, headers=headers, timeout=30)
+        resp = _request_retry(
+            session, "POST", exec_url, log, json=payload, headers=headers, timeout=30,
+        )
         try:
             data = resp.json()
         except ValueError as exc:
@@ -331,24 +362,26 @@ def forgejo_home(session, base, headers):
 
 
 def finish_authentik_flows(session, page, log, label, headers=None):
-    """Run the flow executor for an Authentik HTML shell, then follow it.
+    """Run the invalidation flow executor, then stop.
 
     `/if/flow/<slug>/` is only the page. The browser calls
     `/api/v3/flows/executor/<slug>/`. A session-end challenge is not
     POSTed; if it names invalidation_flow_url, that flow is driven next
-    (User Logout lives on default-invalidation-flow).
+    (User Logout lives on default-invalidation-flow). A redirect out of
+    the invalidation flow, including the login page a logged-out `/`
+    bounces to, is not driven.
     """
     current = page.url if hasattr(page, "url") else page
     last = page
     for _ in range(4):
-        parsed = urlparse(current)
-        if "/if/flow/" not in (parsed.path or ""):
+        if not sign_out_keep_driving(current):
+            log(f"{label}: stop at {urlparse(current).path or current}")
             return last
         dest = _drive_authentik(session, current, label, "", log)
-        if not dest:
-            log(f"{label}: flow finished without another page")
+        if not dest or not sign_out_keep_driving(dest):
+            log(f"{label}: invalidation finished ({dest or '-'})")
             return last
-        last = session.get(dest, headers=headers, timeout=30)
+        last = _request_retry(session, "GET", dest, log, headers=headers, timeout=30)
         log(f"{label}: flow back {last.status_code} {last.url}")
         current = last.url
     return last
