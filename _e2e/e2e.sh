@@ -50,7 +50,14 @@ set -eEo pipefail
 ## Defaults (flag > env > default):
 E2E_DOMAIN="${E2E_DOMAIN:-}"
 E2E_SUBDOMAIN="${E2E_SUBDOMAIN:-}"
+## true: E2E_SUBDOMAIN in the config is a pinned name. Otherwise each fresh
+## provision generates one (see pronounceable_name). Older configs set the
+## subdomain equal to the config name; that is not a pin.
+E2E_PIN_SUBDOMAIN="${E2E_PIN_SUBDOMAIN:-false}"
 E2E_NAME="${E2E_NAME:-}"
+## Common DigitalOcean tag on every harness droplet, so a random subdomain
+## is still discoverable after the local state file is gone:
+E2E_TAG="drymcg-e2e"
 E2E_REGION="${E2E_REGION:-nyc2}"
 E2E_SIZE="${E2E_SIZE:-s-2vcpu-4gb}"
 E2E_IMAGE="${E2E_IMAGE:-debian-13-x64}"
@@ -83,6 +90,10 @@ FIREWALL_ID=""
 SSH_KEY_ID=""
 DNS_RECORD_IDS=""
 PHASES_DONE=""
+## Public subdomain for this provision (acme-dns.<this>.<domain>). Saved in
+## the state file so resume, phase, and destroy keep using it:
+E2E_RUN_SUBDOMAIN=""
+E2E_SUBDOMAIN_ARG=""
 
 CONFIG_DIR="${HOME}/.config/d.rymcg.tech/e2e"
 LOG_DIR="${CONFIG_DIR}/logs"
@@ -137,6 +148,8 @@ Actions:
 
 Runtime options (override the config for this run):
   --apps LIST    Comma-separated app list (full suite)
+  --subdomain N  Pin the public subdomain (default: a new pronounceable
+                 name each provision, saved in the state file)
   --timeout SECS Per-wait timeout (default: ${E2E_TIMEOUT})
   --keep-going   Continue installing apps after one fails
   --reinstall    Reinstall apps even if they already verify (apps phase)
@@ -145,7 +158,8 @@ Runtime options (override the config for this run):
 
 Examples:
   d e2e make myapp config        # configure a new test (interactive)
-  d e2e make myapp full          # provision + install the full stack
+  d e2e make myapp full          # provision + install; fresh subdomain
+  d e2e make myapp full --subdomain bokatu   # pin the public name
   d e2e make desk workstation    # set up a workstation-only test
   d e2e make myapp destroy       # tear down the DigitalOcean resources
   d e2e list                     # list configured tests
@@ -175,6 +189,7 @@ save_config() {
 E2E_SUITE=${E2E_SUITE}
 E2E_DOMAIN=${E2E_DOMAIN}
 E2E_SUBDOMAIN=${E2E_SUBDOMAIN}
+E2E_PIN_SUBDOMAIN=${E2E_PIN_SUBDOMAIN}
 E2E_REGION=${E2E_REGION}
 E2E_SIZE=${E2E_SIZE}
 E2E_IMAGE=${E2E_IMAGE}
@@ -277,6 +292,7 @@ FIREWALL_ID=${FIREWALL_ID}
 SSH_KEY_ID=${SSH_KEY_ID}
 DNS_RECORD_IDS=${DNS_RECORD_IDS}
 PHASES_DONE=${PHASES_DONE}
+E2E_RUN_SUBDOMAIN=${E2E_RUN_SUBDOMAIN}
 EOF
     chmod 600 "${f}"
 }
@@ -293,6 +309,7 @@ load_state() {
     SSH_KEY_ID=$(state_get SSH_KEY_ID)
     DNS_RECORD_IDS=$(state_get DNS_RECORD_IDS)
     PHASES_DONE=$(state_get PHASES_DONE)
+    E2E_RUN_SUBDOMAIN=$(state_get E2E_RUN_SUBDOMAIN)
 }
 
 mark_phase_done() {
@@ -329,6 +346,7 @@ print_what_now() {
     [[ -n "${LOG_FILE}" ]] && echo "##  Full log   : ${LOG_FILE}"
     [[ -f "$(state_file)" ]] && echo "##  State file : $(state_file)"
     [[ -n "${DROPLET_IP}" ]] && echo "##  Inspect    : ssh root@${DROPLET_IP}"
+    [[ -n "${E2E_SUBDOMAIN}" ]] && echo "##  Subdomain  : ${E2E_SUBDOMAIN}.${E2E_DOMAIN}"
     echo "##  Resume     : $0 make ${E2E_NAME} ${E2E_SUITE}   (phases are idempotent)"
     echo "##  One phase  : $0 make ${E2E_NAME} phase ${CURRENT_PHASE:-NAME}"
     echo "##  Tear down  : $0 make ${E2E_NAME} destroy --yes"
@@ -728,7 +746,7 @@ phase_provision() {
         set +e
         DROPLET_ID=$(doctl compute droplet create "${E2E_NAME}" \
             --region "${E2E_REGION}" --size "${E2E_SIZE}" --image "${E2E_IMAGE}" \
-            --ssh-keys "${SSH_KEY_ID}" --tag-names "${E2E_NAME}" \
+            --ssh-keys "${SSH_KEY_ID}" --tag-names "${E2E_NAME},${E2E_TAG},run-${E2E_SUBDOMAIN}" \
             --user-data-file "${render}" \
             --wait --format ID --no-header 2>"${create_log}")
         create_rc=$?
@@ -1838,6 +1856,113 @@ phase_summary() {
 ## Commands
 ## -------------------------------------------------------------------------
 
+pronounceable_name() {
+    ## pronounceable_name - 5 to 7 lowercase letters, consonant/vowel/consonant...
+    ## DNS-safe (letters only). Examples: bokatu, zemira, kalon.
+    local -a consonants=(b c d f g h j k l m n p r s t v w z)
+    local -a vowels=(a e i o u)
+    local len=$((5 + RANDOM % 3))
+    local i out=""
+    for ((i = 0; i < len; i++)); do
+        if ((i % 2 == 0)); then
+            out+="${consonants[RANDOM % ${#consonants[@]}]}"
+        else
+            out+="${vowels[RANDOM % ${#vowels[@]}]}"
+        fi
+    done
+    printf '%s\n' "${out}"
+}
+
+subdomain_taken() {
+    ## subdomain_taken <name> - true if another run, a droplet, or DNS already
+    ## uses this label under the configured domain:
+    local name="$1" f
+    local -a states=()
+    shopt -s nullglob
+    states=("${CONFIG_DIR}"/*.state)
+    shopt -u nullglob
+    for f in "${states[@]}"; do
+        [[ "$(basename "${f}" .state)" == "${E2E_NAME}" ]] && continue
+        grep -qx "E2E_RUN_SUBDOMAIN=${name}" "${f}" && return 0
+    done
+    if [[ -n "${E2E_DOMAIN}" ]] && doctl compute domain records list "${E2E_DOMAIN}" \
+            --format Name --no-header 2>/dev/null \
+            | awk -v n="${name}" '$1==n || $1=="*." n || $1 ~ ("\\." n "$") {found=1} END {exit !found}'; then
+        return 0
+    fi
+    if doctl compute droplet list --format Name,Tags --no-header 2>/dev/null \
+            | awk -v n="${name}" '$1==n || $0 ~ ("(^|[^A-Za-z0-9-])run-" n "([^A-Za-z0-9-]|$)") {found=1} END {exit !found}'; then
+        return 0
+    fi
+    return 1
+}
+
+pick_fresh_subdomain() {
+    local i name
+    for i in $(seq 1 30); do
+        name=$(pronounceable_name)
+        if subdomain_taken "${name}"; then
+            continue
+        fi
+        printf '%s\n' "${name}"
+        return 0
+    done
+    fault "Could not find an unused subdomain after 30 tries."
+}
+
+apply_run_subdomain() {
+    ## apply_run_subdomain <chosen> [persist] - publish it as the DNS label.
+    ## persist=false leaves the state file alone (status/destroy of a legacy
+    ## config must not freeze that old name as the next provision's name):
+    local chosen="$1" persist="${2:-true}"
+    [[ "${chosen}" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] \
+        || fault "Invalid subdomain '${chosen}': lowercase letters, digits, and dashes only."
+    if [[ -n "${E2E_RUN_SUBDOMAIN}" && "${chosen}" != "${E2E_RUN_SUBDOMAIN}" ]]; then
+        echo "WARNING: replacing saved subdomain '${E2E_RUN_SUBDOMAIN}' with '${chosen}'." >&2
+        echo "Destroy cleans '${chosen}'. DNS still under '${E2E_RUN_SUBDOMAIN}' has to be removed by name." >&2
+    fi
+    E2E_RUN_SUBDOMAIN="${chosen}"
+    E2E_SUBDOMAIN="${chosen}"
+    E2E_ROOT_DOMAIN="${E2E_SUBDOMAIN}.${E2E_DOMAIN}"
+    [[ "${persist}" == "true" ]] && save_state
+}
+
+bind_run_subdomain() {
+    ## bind_run_subdomain generate|keep
+    ## The public name is not the config name. acme-dns asks Let's Encrypt
+    ## (production) for a certificate on acme-dns.<subdomain>.<domain>, and
+    ## five duplicate certificates per exact name per week is the limit.
+    ## A fresh provision therefore gets a new pronounceable label, stored in
+    ## the state file. Resume, phase, and destroy keep that label. --subdomain
+    ## or E2E_PIN_SUBDOMAIN=true selects one on purpose.
+    local mode="$1" chosen="" saved="${E2E_RUN_SUBDOMAIN}" persist=true
+    [[ "${E2E_SUITE}" == "workstation" ]] && return 0
+    [[ -n "${E2E_DOMAIN}" ]] || return 0
+    if [[ -n "${E2E_SUBDOMAIN_ARG}" ]]; then
+        chosen="${E2E_SUBDOMAIN_ARG}"
+    elif [[ -n "${saved}" ]]; then
+        chosen="${saved}"
+    elif [[ "${E2E_PIN_SUBDOMAIN}" == "true" && -n "${E2E_SUBDOMAIN}" ]]; then
+        chosen="${E2E_SUBDOMAIN}"
+    elif [[ "${mode}" == "generate" && -n "${PHASES_DONE}${DROPLET_ID}" && -n "${E2E_SUBDOMAIN}" ]]; then
+        ## Older state files did not record a run subdomain. This provision
+        ## already has resources under the config's name; keep it.
+        chosen="${E2E_SUBDOMAIN}"
+        echo "Keeping subdomain '${chosen}' from this provision (recorded for resume and destroy)."
+    elif [[ "${mode}" == "generate" ]]; then
+        chosen=$(pick_fresh_subdomain)
+        echo "Fresh subdomain '${chosen}.${E2E_DOMAIN}'."
+        echo "acme-dns obtains a production Let's Encrypt certificate for acme-dns.${chosen}.${E2E_DOMAIN}. A new name avoids the 5-duplicate-certificates-per-week limit."
+    elif [[ -n "${E2E_SUBDOMAIN}" ]]; then
+        chosen="${E2E_SUBDOMAIN}"
+        ## Legacy config name, used so destroy can still find its DNS.
+        ## Do not write it into state: the next provision should be fresh.
+        persist=false
+    fi
+    [[ -n "${chosen}" ]] || return 0
+    apply_run_subdomain "${chosen}" "${persist}"
+}
+
 ## Normalize derived settings after config/flags are resolved. Strips a
 ## fully-qualified subdomain, computes ROOT_DOMAIN, sets the DO tag, and
 ## validates required fields for the selected suite:
@@ -1847,8 +1972,12 @@ post_config_setup() {
             E2E_SUBDOMAIN="${E2E_SUBDOMAIN%".${E2E_DOMAIN}"}"
         fi
     fi
-    E2E_ROOT_DOMAIN="${E2E_SUBDOMAIN}.${E2E_DOMAIN}"
-    export GUMDROP_TAG="${E2E_NAME}"
+    if [[ -n "${E2E_SUBDOMAIN}" && -n "${E2E_DOMAIN}" ]]; then
+        E2E_ROOT_DOMAIN="${E2E_SUBDOMAIN}.${E2E_DOMAIN}"
+    else
+        E2E_ROOT_DOMAIN=""
+    fi
+    export GUMDROP_TAG="${E2E_TAG}"
 }
 
 ## Require the fields a run action needs; point back at 'config' on failure:
@@ -1856,8 +1985,8 @@ require_run_config() {
     [[ "${E2E_SUITE}" == "full" || "${E2E_SUITE}" == "workstation" ]] \
         || fault "Config for '${E2E_NAME}' has no suite. Re-run:  $0 make ${E2E_NAME} config"
     if [[ "${E2E_SUITE}" != "workstation" ]]; then
-        [[ -n "${E2E_DOMAIN}" && -n "${E2E_SUBDOMAIN}" ]] \
-            || fault "The full suite needs a domain and subdomain. Re-run:  $0 make ${E2E_NAME} config"
+        [[ -n "${E2E_DOMAIN}" ]] \
+            || fault "The full suite needs a domain. Re-run:  $0 make ${E2E_NAME} config"
     fi
     [[ -f "${E2E_SSH_PUBKEY}" ]] \
         || fault "SSH public key '${E2E_SSH_PUBKEY}' not found. Re-run:  $0 make ${E2E_NAME} config"
@@ -2079,8 +2208,17 @@ config_git_ref() {
     ask "Git ref (branch/tag/sha)" E2E_GIT_REF "${E2E_GIT_REF:-master}"
 }
 config_subdomain() {
-    ask_no_blank "Subdomain for this test to own (under ${E2E_DOMAIN})" \
-        E2E_SUBDOMAIN "${E2E_SUBDOMAIN:-${E2E_NAME}}"
+    ## Blank is the usual answer: each fresh provision invents a name.
+    ## A value here is a pin (E2E_PIN_SUBDOMAIN), reused until you clear it.
+    local previous=""
+    [[ "${E2E_PIN_SUBDOMAIN}" == "true" ]] && previous="${E2E_SUBDOMAIN}"
+    ask "Pinned subdomain under ${E2E_DOMAIN} (blank = a new pronounceable name each provision)" \
+        E2E_SUBDOMAIN "${previous}"
+    if [[ -n "${E2E_SUBDOMAIN}" ]]; then
+        E2E_PIN_SUBDOMAIN=true
+    else
+        E2E_PIN_SUBDOMAIN=false
+    fi
 }
 config_acme_ca() {
     local staging="staging (for testing; untrusted certs)"
@@ -2133,7 +2271,7 @@ config_normalize() {
 ## All saved settings on one line, to tell whether the menu changed anything:
 config_snapshot() {
     local v
-    for v in E2E_SUITE E2E_DOMAIN E2E_SUBDOMAIN E2E_REGION E2E_SIZE E2E_IMAGE \
+    for v in E2E_SUITE E2E_DOMAIN E2E_SUBDOMAIN E2E_PIN_SUBDOMAIN E2E_REGION E2E_SIZE E2E_IMAGE \
              E2E_ACME_CA E2E_GIT_URL E2E_GIT_REF E2E_SSH_PUBKEY E2E_ADMIN_USER \
              E2E_APPS E2E_IP_SOURCERANGE; do
         printf '%s=%q;' "${v}" "${!v}"
@@ -2148,7 +2286,7 @@ config_menu() {
     original=$(config_snapshot)
     while :; do
         ## A newly chosen full suite still needs its domain/subdomain:
-        if [[ "${E2E_SUITE}" == "full" && ( -z "${E2E_DOMAIN}" || -z "${E2E_SUBDOMAIN}" ) ]]; then
+        if [[ "${E2E_SUITE}" == "full" && -z "${E2E_DOMAIN}" ]]; then
             echo "The full suite needs a few more settings:"
             config_full_suite
         fi
@@ -2166,7 +2304,11 @@ config_menu() {
                 git_url)        value="${E2E_GIT_URL}" ;;
                 git_ref)        value="${E2E_GIT_REF}" ;;
                 domain)         value="${E2E_DOMAIN}" ;;
-                subdomain)      value="${E2E_SUBDOMAIN}" ;;
+                subdomain)      if [[ "${E2E_PIN_SUBDOMAIN}" == "true" && -n "${E2E_SUBDOMAIN}" ]]; then
+                                    value="${E2E_SUBDOMAIN}"
+                                else
+                                    value="(fresh each provision)"
+                                fi ;;
                 acme_ca)        [[ "${E2E_ACME_CA}" == acme-v02.* ]] \
                                     && value="production" || value="staging" ;;
                 apps)           value="${E2E_APPS}" ;;
@@ -2227,6 +2369,12 @@ cmd_list() {
     done
     shopt -u nullglob
     [[ ${found} -eq 0 ]] && echo "  (none - create one with: $0 make <NAME> config)"
+    echo ""
+    echo "Droplets tagged ${E2E_TAG} (every harness droplet, including a random subdomain):"
+    if ! doctl compute droplet list --tag-name "${E2E_TAG}" \
+            --format ID,Name,PublicIPv4,Status,Tags --no-header 2>/dev/null; then
+        echo "  (doctl unavailable)"
+    fi
 }
 
 run_phase() {
@@ -2294,10 +2442,12 @@ cmd_destroy() {
     ## Droplet(s) by tag, then by exact name:
     local ids id
     ids=$(doctl compute droplet list --tag-name "${E2E_NAME}" --format ID --no-header || true)
-    if [[ -z "${ids}" ]]; then
-        ids=$(doctl compute droplet list --format ID,Name --no-header \
-                  | awk -v n="${E2E_NAME}" '$2==n {print $1}')
+    if [[ -n "${E2E_SUBDOMAIN}" ]]; then
+        ids+=$'\n'"$(doctl compute droplet list --tag-name "run-${E2E_SUBDOMAIN}" --format ID --no-header || true)"
     fi
+    ids+=$'\n'"$(doctl compute droplet list --format ID,Name --no-header \
+              | awk -v n="${E2E_NAME}" '$2==n {print $1}')"
+    ids=$(printf '%s\n' "${ids}" | awk 'NF && !seen[$1]++ {print $1}')
     for id in ${ids}; do
         echo "Deleting droplet ${id} ..."
         doctl compute droplet delete "${id}" --force
@@ -2327,16 +2477,16 @@ cmd_destroy() {
             doctl compute domain records delete "${E2E_DOMAIN}" "${id}" --force 2>/dev/null || true
         done
         if [[ -n "${E2E_SUBDOMAIN}" ]]; then
-            for rec in "${E2E_SUBDOMAIN}" "*.${E2E_SUBDOMAIN}" \
-                       "acme-dns.${E2E_SUBDOMAIN}" "auth.acme-dns.${E2E_SUBDOMAIN}" \
-                       "_acme-challenge.${E2E_SUBDOMAIN}"; do
-                for id in $(doctl compute domain records list "${E2E_DOMAIN}" \
-                                --format ID,Name --no-header \
-                                | awk -v n="${rec}" '$2==n {print $1}'); do
-                    echo "Deleting DNS record ${id} (${rec}) ..."
-                    doctl compute domain records delete "${E2E_DOMAIN}" "${id}" --force
-                done
-            done
+            ## Every name that is the subdomain or sits under it: the apex,
+            ## the wildcard, acme-dns, auth.acme-dns, and _acme-challenge.
+            while read -r id rec; do
+                [[ -z "${id}" ]] && continue
+                echo "Deleting DNS record ${id} (${rec}) ..."
+                doctl compute domain records delete "${E2E_DOMAIN}" "${id}" --force
+            done < <(doctl compute domain records list "${E2E_DOMAIN}" \
+                         --format ID,Name --no-header \
+                         | awk -v n="${E2E_SUBDOMAIN}" '
+                             $2==n || $2=="*." n || substr($2, length($2)-length(n))=="." n {print $1, $2}')
         fi
     else
         echo "WARNING: domain unknown (no state/--domain); skipping DNS cleanup."
@@ -2402,6 +2552,7 @@ main() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --apps)       apps_override="$2"; shift ;;
+            --subdomain)  E2E_SUBDOMAIN_ARG="$2"; shift ;;
             --timeout)    E2E_TIMEOUT="$2"; shift ;;
             --keep-going) E2E_KEEP_GOING=true ;;
             --reinstall)  E2E_REINSTALL=true ;;
@@ -2431,6 +2582,7 @@ main() {
             post_config_setup
             require_run_config
             load_state
+            bind_run_subdomain generate
             cmd_run
             ;;
         phase)
@@ -2439,24 +2591,28 @@ main() {
             post_config_setup
             require_run_config
             load_state
+            bind_run_subdomain generate
             cmd_phase
             ;;
         status)
             load_config soft
             post_config_setup
             load_state
+            bind_run_subdomain keep
             cmd_status
             ;;
         destroy)
             load_config soft
             post_config_setup
             load_state
+            bind_run_subdomain keep
             cmd_destroy
             ;;
         purge)
             load_config soft
             post_config_setup
             load_state
+            bind_run_subdomain keep
             cmd_purge
             ;;
         *)

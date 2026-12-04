@@ -16,7 +16,8 @@ The script runs one of two test suites:
 
 - **`full`** - the complete d.rymcg.tech install on a fresh server:
   droplet + DNS + Traefik + self-hosted acme-dns + a sampling of apps,
-  verified over HTTPS. The config supplies a domain and subdomain.
+  verified over HTTPS. The config supplies a domain. The public
+  subdomain is a new pronounceable name for each fresh provision.
 - **`workstation`** - sets up *only* the workstation tooling: the
   Docker **CLI** (not the Docker server), uv, the d.rymcg.tech repo and
   CLI on `PATH`. No DNS records, no firewall, no server apps. A
@@ -106,6 +107,8 @@ d e2e make myapp config
 
 ## Run it (reads myapp.conf):
 d e2e make myapp full
+## Pin the public name instead of generating one:
+d e2e make myapp full --subdomain bokatu
 
 ## Configure and run a workstation-only test called 'desk':
 d e2e make desk config         # choose the 'workstation' suite
@@ -123,9 +126,20 @@ d e2e list
 
 `config` runs an interactive wizard (script-wizard) that asks for the suite,
 region/size/image, SSH key, admin user, git remote/ref, and — for the full
-suite — the domain, subdomain, Let's Encrypt CA (staging/production), the
-app list, and the apps' IP source range. Answers are written to
-`~/.config/d.rymcg.tech/e2e/<NAME>.conf`.
+suite — the domain, an optional pinned subdomain, Let's Encrypt CA
+(staging/production), the app list, and the apps' IP source range. Answers
+are written to `~/.config/d.rymcg.tech/e2e/<NAME>.conf`.
+
+The public subdomain is not the config name. Leave it blank and each
+fresh provision invents a 5–7 letter pronounceable label (`bokatu`,
+`zemira`). It is stored in `<NAME>.state` as `E2E_RUN_SUBDOMAIN`, and
+resume, `phase`, and `destroy` keep using it. Pass `--subdomain NAME`
+to choose one. acme-dns always requests a **production** Let's Encrypt
+certificate for `acme-dns.<subdomain>.<domain>`. Reusing one exact name
+hits the duplicate-certificate limit (5 per week): no certificate is
+issued and a stale issue lock can stall the run. A new label avoids that.
+Droplets are tagged `drymcg-e2e` and `run-<subdomain>`, so `d e2e list`
+can still find a random-named run after the state file is gone.
 
 The default size is `s-2vcpu-4gb` and the default region is `nyc2`.
 DigitalOcean currently returns HTTP 422 for that size in `nyc3`. If
@@ -390,10 +404,11 @@ user would.
   A `--production` run is the true end-to-end proof: verification
   then requires a fully valid chain (curl without `-k`).
 * acme-dns always fetches a **production** Let's Encrypt certificate
-  for its own API endpoint, regardless of `--staging`. Repeated runs
-  against the same `acme-dns.SUB.DOMAIN` name can hit the duplicate
-  certificate rate limit (5/week). Keeping the droplet between runs
-  (the default) avoids this entirely.
+  for its own API endpoint, regardless of `--staging`. Let's Encrypt
+  allows 5 duplicate certificates per exact name per week. A fresh
+  provision therefore uses a new pronounceable subdomain (see above).
+  Keeping the droplet reuses the name recorded in the state file, so
+  resume does not request another certificate for a new label.
 * The acme-dns registration account is stored in the acme-sh volume
   on the droplet, so `_acme-challenge` CNAMEs remain stable across
   re-runs. If you destroy the Traefik volumes, the next run
