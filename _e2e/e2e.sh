@@ -1773,8 +1773,10 @@ phase_reboot() {
     e2e_ssh root "nohup systemctl reboot >/dev/null 2>&1 &" || true
     sleep 20
     local deadline=$((SECONDS + 300))
-    until ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=5 \
-            "${E2E_ADMIN_USER}@${DROPLET_IP}" true >/dev/null 2>&1; do
+    ## -n and /dev/null: ssh reads stdin by default. cmd_run feeds the
+    ## phase list on stdin, and this poll used to swallow upgrade and summary.
+    until ssh -n -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=5 \
+            "${E2E_ADMIN_USER}@${DROPLET_IP}" true >/dev/null 2>&1 < /dev/null; do
         (( SECONDS < deadline )) || fault "Droplet did not accept SSH within 5 minutes of reboot."
         sleep 5
     done
@@ -2451,18 +2453,36 @@ run_phase() {
 
 cmd_run() {
     setup_logging
-    local p
-    while read -r p; do
-        run_phase "${p}"
+    local p missing=""
+    local -a expected=() ran=()
+    ## Snapshot first. The run loop below must not be the only copy: a
+    ## command that reads that fd would shorten the list and hide the skip.
+    while IFS= read -r p; do
+        [[ -n "${p}" ]] || continue
+        expected+=("${p}")
     done < <(suite_phases)
+    ## fd 3, not stdin. ssh, docker, and anything else a phase runs reads
+    ## fd 0 unless told not to (phase_reboot's readiness poll did).
+    while IFS= read -r p <&3; do
+        [[ -n "${p}" ]] || continue
+        run_phase "${p}"
+        ran+=("${p}")
+    done 3< <(suite_phases)
+    if [[ "${ran[*]}" != "${expected[*]}" ]]; then
+        save_results
+        for p in "${expected[@]}"; do
+            [[ " ${ran[*]} " == *" ${p} "* ]] || missing+=" ${p}"
+        done
+        fault "full did not run every phase (missing:${missing:- unknown}). Expected: ${expected[*]}. Ran: ${ran[*]:-none}."
+    fi
 }
 
 cmd_phase() {
     [[ -n "${E2E_PHASE}" ]] || usage 1
     local valid=false p
-    while read -r p; do
+    while IFS= read -r p <&3; do
         [[ "${p}" == "${E2E_PHASE}" ]] && valid=true
-    done < <(suite_phases)
+    done 3< <(suite_phases)
     [[ "${valid}" == "true" ]] || fault "Unknown phase '${E2E_PHASE}' for suite '${E2E_SUITE}'. Valid: $(suite_phases | tr '\n' ' ')"
     setup_logging
     run_phase "${E2E_PHASE}"

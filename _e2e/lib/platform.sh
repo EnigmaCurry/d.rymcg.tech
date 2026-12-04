@@ -952,12 +952,16 @@ run_git_oidc() {
     [[ "${last}" == *git-oidc:admin-flag* ]] && RESULTS[-1]="${last/git-oidc:admin-flag/git-oidc:user}"
     local skip_tls=""
     [[ "${E2E_ACME_CA}" == *staging* ]] && skip_tls=1
+    ## Expanded here. A remote $(date) stays literal in the script text
+    ## that e2e_ssh echoes, and that echo was what the check recorded.
+    local repo_name
+    repo_name="e2e-oidc-$(date +%s)"
     local out
     out=$(e2e_remote_sh "$(platform_remote_prelude)
 set -euo pipefail
 host=${host}
+repo=${repo_name}
 trap 'sudo -n sed -i \"/ \${host}\$/d\" /etc/hosts' EXIT
-repo=e2e-oidc-\$(date +%s)
 sudo -n sed -i \"/ \${host}\$/d\" /etc/hosts
 echo \"127.0.0.1 \${host}\" | sudo -n tee -a /etc/hosts >/dev/null
 token_out=\$(fj admin user generate-access-token --username ak-member --token-name \"e2e-\${repo}\" --scopes all --raw 2>/dev/null \
@@ -986,24 +990,24 @@ code=\$(curl -sk --resolve \${host}:443:127.0.0.1 -o /dev/null -w '%{http_code}'
   -d \"\$(python3 -c 'import json,sys; print(json.dumps({\"title\":\"e2e-ssh\",\"key\":sys.stdin.read().strip()}))' < \"\${key}.pub\")\" \
   -X POST \"https://\${host}/api/v1/user/keys\")
 test \"\${code}\" = 201
-GIT_SSH_COMMAND=\"ssh -i \${key} -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null\" \
+GIT_SSH_COMMAND=\"ssh -n -i \${key} -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null\" \
   git -C \"\${d}\" push \"ssh://git@\${host}:2222/ak-member/\${repo}.git\" main
 clone=\$(mktemp -d)
 git ${skip_tls:+-c http.sslVerify=false }clone --quiet \"https://ak-member:\${token}@\${host}/ak-member/\${repo}.git\" \"\${clone}\"
 log=\$(git -C \"\${clone}\" log --format=%s)
 printf '%s\n' \"\${log}\" | grep -qx e2e-https
 printf '%s\n' \"\${log}\" | grep -qx e2e-ssh
-echo \"repo=\${repo}\"
+## Printed only after the clone check. The script text e2e_ssh echoes
+## does not have a line that starts with this marker.
+echo E2E_REPO_OK \"\${repo}\"
 rm -rf \"\${d}\" \"\${clone}\" \"\${key}\" \"\${key}.pub\"
 sudo -n sed -i \"/ \${host}\$/d\" /etc/hosts
 " 2>&1) || true
     local shown
-    shown=$(printf '%s\n' "${out}" | grep -v '^repo=' | sed -E 's/[A-Za-z0-9_]{24,}/[redacted]/g' || true)
-    if grep -q '^repo=' <<< "${out}"; then
-        local repo
-        repo=$(grep '^repo=' <<< "${out}" | tail -n 1)
+    shown=$(printf '%s\n' "${out}" | grep -v '^E2E_REPO_OK ' | sed -E 's/[A-Za-z0-9_]{24,}/[redacted]/g' || true)
+    if grep -qx "E2E_REPO_OK ${repo_name}" <<< "${out}"; then
         record_test PASS git-oidc:token "${url}" "access token created"
-        record_test PASS git-oidc:https-push "${url}" "${repo} main e2e-https"
+        record_test PASS git-oidc:https-push "${url}" "${repo_name} main e2e-https"
         record_test PASS git-oidc:ssh-push "${url}" "port 2222 e2e-ssh"
         record_test PASS git-oidc:clone "${url}" "clone has both commits"
     else
