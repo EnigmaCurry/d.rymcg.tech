@@ -102,7 +102,8 @@ which is backed by either a Docker volume or a host path (configured
 via `LLAMA_MODELS_HOST_PATH`).
 
 The server runs in **router mode** with `--models-dir /models`, which
-auto-discovers all `.gguf` files. Models are evicted using LRU when
+auto-discovers `.gguf` files both at the root of `/models` and in
+per-model subdirectories. Models are evicted using LRU when
 `LLAMA_MODELS_MAX` is reached.
 
 **Important:** The model file changes (adding or deleting `.gguf` files)
@@ -126,14 +127,81 @@ make add-models
 ```
 
 Prompts you for model sources. Supports:
+- **HF identifier alone**: `user/repo` — shows a menu of the repository's
+  model directories and loose `.gguf` files
+- **HF identifier with directory**: `user/repo:UD-Q4_K_XL` — downloads that
+  model directory directly, all shards included
+- **HF identifier with file**: `user/repo:path/to/file.gguf`
 - **Direct URLs**: `https://huggingface.co/user/repo/resolve/main/model.gguf`
-- **HF identifier with file**: `user/repo:filename.gguf`
-- **HF identifier alone**: `user/repo` (lists available `.gguf` files to choose from)
 
-For gated/private models, set `LLAMA_HF_TOKEN` in your `.env` file.
+A model directory (as used by unsloth and most current GGUF repos, where
+each quant lives in its own folder) is downloaded as one unit into
+`/models/<model>-<quant>/`, so every shard of a split GGUF stays together.
+The repository's model name prefixes the quant folder name, because the
+folder alone (`UD-Q4_K_XL`, `Q4_K_M`) is not a usable model name:
+`unsloth/Qwen4-35B-A3B-GGUF` + `UD-Q4_K_XL` becomes
+`/models/Qwen4-35B-A3B-UD-Q4_K_XL/`. You are shown that name and can change
+it before the download starts.
+
+For multimodal models, the repository's vision projector (`mmproj-*.gguf`)
+is offered after the model finishes and is placed in the same directory;
+llama.cpp pairs them automatically. If the projector is already at the root
+of `/models/`, it is linked into the model directory instead of downloaded
+again.
+
+Repositories that keep their files at the top level work too. A loose
+`.gguf` model gets its own directory, and if it is split, every shard is
+fetched into it. Companion files that are not models on their own are put
+with the model they belong to: draft models (`mtp-*`, `dspark-*`,
+`dflash-*`) go inside the model directory, and LoRA adapters go in an
+`adapters/` subfolder, which llama.cpp's model scan ignores. The command
+prints the matching `lora =` or `spec-draft-model =` line to add to
+`models.ini`.
+
+Direct URLs are saved as plain files at the root of `/models/`, where
+llama.cpp treats every `.gguf` as a model. Use the repository form for
+split models and companion files.
+
+Interrupted downloads resume where they left off; a file that is already
+complete is skipped, and if a partial file is found you are offered resume,
+re-download, or skip. Stopping `make add-models` (Ctrl-C) also stops the
+download inside the container, and a download left over from a hard-killed
+run is stopped before a new one starts for the same file.
+
+For gated/private models, set `LLAMA_HF_TOKEN` in your `.env` file. It is
+passed to `curl` through its config stream, so it never appears in a
+process list.
 
 After downloading, run `make restart` to make the new model available
 in llama.cpp.
+
+#### Organizing Existing Models
+
+```
+make organize-models
+```
+
+Models downloaded before the per-directory layout (plain `.gguf` files at
+the root of `/models/`) can be moved into place in one step. The target
+prints a plan first, then:
+
+- moves each model (and all its shards) into `/models/<model>/`
+- moves sidecar metadata files along with the model
+- moves each matching `mmproj-*.gguf` into the model directory, linking it
+  into any other model directory that needs it (a projector can serve
+  several variants, e.g. Q6_K and Q8_0)
+- puts loose LoRA adapters in `<model>/adapters/` and draft models inside
+  the model directory, instead of giving them model folders of their own
+- rewrites the `model`, `mmproj`, `lora` and `spec-draft-model` paths in
+  `models.ini`, after saving a timestamped backup of it
+
+The files are moved before `models.ini` is rewritten. If that last step
+fails, the files stay where they are, `models.ini` is left untouched, and
+the command says so.
+
+Already-organized models are left alone, so it is safe to run more than
+once. Restart afterwards. Use `make organize-models ARGS=--dry-run` to see
+the plan without changing anything.
 
 #### Listing Models
 
@@ -141,12 +209,13 @@ in llama.cpp.
 make list-models
 ```
 
-Lists all `.gguf` files in `/models/`, one per line, with their model
-ID (filename without extension):
+Lists the models in `/models/` with their model ID and total size. Split
+GGUFs are listed once (shard sizes summed); projectors, LoRA adapters and
+draft files are hidden, because they are not models on their own:
 
 ```
-Bonsai-1.7B-Q1_0.gguf (Bonsai-1.7B-Q1_0)
-Qwen3.6-35B-A3B-UD-Q8_K_XL.gguf (Qwen3.6-35B-A3B-UD-Q8_K_XL)
+Qwen3.8-27B-UD-Q8_K_XL.gguf (Qwen3.8-27B-UD-Q8_K_XL) - 29.30 GB
+Qwen4-35B-A3B-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf (Qwen4-35B-A3B-UD-Q4_K_XL) - 33.75 GB
 ```
 
 For JSON output (from the llama.cpp API, showing only loaded models):
@@ -161,9 +230,14 @@ make list-models-json
 make delete-models
 ```
 
-Interactive multi-select menu to remove models from `/models/`. If the
-models preset is enabled (`LLAMA_MODELS_PRESET_ENABLED=true`),
-corresponding sections are also removed from `models.ini`.
+Interactive multi-select menu to remove models from `/models/`. Deleting a
+model removes all of its shards; when it was the last model in its folder,
+the projector, adapters, loose companion files and the folder itself go too.
+If several quants share one folder, the shared files are kept until the last
+of them is deleted. If the models preset is enabled
+(`LLAMA_MODELS_PRESET_ENABLED=true`), the matching `models.ini` section is
+removed too, whether it is found by its `model` path or by its name. Any
+remaining section that points at a file that no longer exists is reported.
 
 After deleting a model that was currently loaded, run `make restart`
 to update llama.cpp.
@@ -173,6 +247,19 @@ to update llama.cpp.
 You can also place `.gguf` files directly:
 - **Host path**: Copy files to the path configured in `LLAMA_MODELS_HOST_PATH`
 - **Docker volume**: Use `make shell` and download via `curl` inside the container
+
+llama.cpp's `--models-dir` scanner treats every immediate subdirectory of
+`/models/` as one model, so keep a split GGUF and its projector together in
+a single subdirectory:
+
+```
+/models/
+├── Qwen3.8-27B-UD-Q8_K_XL.gguf          # single file, flat
+└── Qwen4-35B-A3B-UD-Q4_K_XL/            # split + multimodal
+    ├── Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+    ├── Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf
+    └── mmproj-F16.gguf                  # name must start with "mmproj"
+```
 
 #### Per-Model INI Configuration
 
@@ -200,6 +287,12 @@ model = /models/qwen2.5-coder-7b-instruct.Q5_K_M.gguf
 ctx-size = 16384
 ngl = 35
 threads = 8
+
+[qwen4-vl]
+model = /models/Qwen4-35B-A3B-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+mmproj = /models/Qwen4-35B-A3B-UD-Q4_K_XL/mmproj-F16.gguf
+ctx-size = 262144
+ngl = 99
 ```
 
 ##### Key config parameters

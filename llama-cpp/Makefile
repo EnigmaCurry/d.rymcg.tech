@@ -74,6 +74,10 @@ add-models:
 list-models:
 	@${ROOT_DIR}/llama-cpp/llama-list-models llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES) ${ENV_FILE}
 
+.PHONY: organize-models # Move flat models into per-model subdirectories and update models.ini
+organize-models:
+	@${ROOT_DIR}/llama-cpp/llama-organize-models llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES) ${ENV_FILE} $(ARGS)
+
 .PHONY: list-models-json # List all models llama.cpp has detected and their configs (JSON output)
 list-models-json:
 	@${ROOT_DIR}/llama-cpp/llama-list-models --json llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES) ${ENV_FILE}

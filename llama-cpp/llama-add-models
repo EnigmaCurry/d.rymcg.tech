@@ -3,6 +3,13 @@
 ## llama-add-models SERVICE [HF_TOKEN] [ENV_FILE]
 ## Prompts user for HuggingFace model identifiers or direct URLs,
 ## then downloads .gguf files directly into /models/ in the running container.
+##
+## HuggingFace repositories that store each quant in its own subdirectory
+## (e.g. unsloth/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/*.gguf) are presented as one
+## selectable model per directory, and every shard in that directory is
+## downloaded into /models/<directory>/ so llama.cpp can pair the shards and
+## the optional mmproj vision projector. Flat repositories keep working as
+## before: a single file is downloaded to /models/<filename>.
 
 BIN=$(dirname ${BASH_SOURCE})
 ROOT_DIR="${ROOT_DIR:-$(dirname ${BIN})}"
@@ -44,97 +51,783 @@ if [[ "${service_found}" != "true" ]]; then
     fault "Service '${SERVICE}' is not running. Start it first with 'make install'."
 fi
 
+TMPDIR=$(mktemp -d)
+trap 'rm -rf "${TMPDIR}"' EXIT
+TREE="${TMPDIR}/tree.tsv"
+
+# Optional HuggingFace authentication. The token is fed to curl through a
+# config file on stdin (-K -) instead of the command line, so it never shows
+# up in a process list inside the container.
+hf_curl() {
+    if [[ -n "${HF_TOKEN}" ]]; then
+        printf 'header = "Authorization: Bearer %s"\n' "${HF_TOKEN}" | curl -K - "$@"
+    else
+        curl "$@"
+    fi
+}
+
+# docker compose exec forwards stdin, which would eat the input of any
+# surrounding "while read" loop, so stdin is closed by default.
 compose_exec() {
+    ${COMPOSE} exec -T "${SERVICE}" "$@" < /dev/null
+}
+
+# Variant that keeps stdin, for callers that pipe data into the command.
+compose_exec_stdin() {
     ${COMPOSE} exec -T "${SERVICE}" "$@"
 }
 
-download_from_url() {
-    local url="$1"
-    local filename
-    filename=$(basename "$url" | sed 's/[?#].*//')
-    
-    if [[ -z "${filename}" ]]; then
-        fault "Could not determine filename from URL: ${url}"
+human_size() {
+    local bytes="${1:-0}"
+    if [[ ! "${bytes}" =~ ^[0-9]+$ ]]; then
+        echo "unknown size"
+    elif (( bytes >= 1073741824 )); then
+        awk -v b="${bytes}" 'BEGIN { printf "%.2f GiB", b / 1073741824 }'
+    elif (( bytes >= 1048576 )); then
+        awk -v b="${bytes}" 'BEGIN { printf "%.1f MiB", b / 1048576 }'
+    else
+        echo "${bytes} bytes"
     fi
-    
-    # Check if model already exists
-    if compose_exec test -f "/models/${filename}" 2>/dev/null; then
-        local size
-        size=$(compose_exec stat -c%s "/models/${filename}" 2>/dev/null || echo 0)
-        local human_size
-        human_size=$(compose_exec numfmt --to=iec-i --suffix=B "${size}" 2>/dev/null || echo "${size} bytes")
-        echo "⚠ ${filename} already exists (${human_size})."
-        confirm n "Re-download and overwrite?" || return 0
-    fi
-    
-    echo "Downloading ${filename} to /models/..."
-    
-    local curl_cmd="curl -L -f --progress-bar"
-    if [[ -n "${HF_TOKEN}" ]]; then
-        curl_cmd="${curl_cmd} -H 'Authorization: Bearer ${HF_TOKEN}'"
-    fi
-    curl_cmd="${curl_cmd} -o /models/${filename} '${url}'"
-    
-    compose_exec bash -c "${curl_cmd}"
-    
-    # Verify the file exists and show size
-    local size
-    size=$(compose_exec stat -c%s "/models/${filename}" 2>/dev/null || echo "0")
-    if [[ "${size}" == "0" ]]; then
-        fault "Download failed: /models/${filename}"
-    fi
-    
-    local human_size
-    human_size=$(compose_exec numfmt --to=iec-i --suffix=B "${size}" 2>/dev/null || echo "${size} bytes")
-    echo "✓ Downloaded: ${filename} (${human_size})"
 }
 
-download_from_hf() {
-    local repo="$1"
-    local filename="$2"
-    
-    if [[ -z "${filename}" ]]; then
-        # Query HF API for available .gguf files
-        echo "Fetching available .gguf files from ${repo}..."
-        
-        local api_url="https://huggingface.co/api/models/${repo}/tree/main"
-        local curl_opts="-s"
-        if [[ -n "${HF_TOKEN}" ]]; then
-            curl_opts="${curl_opts} -H 'Authorization: Bearer ${HF_TOKEN}'"
-        fi
-        
-        local file_list
-        file_list=$(curl ${curl_opts} "${api_url}" | jq -r '.[].path' | grep '\.gguf$' || true)
-        
-        if [[ -z "${file_list}" ]]; then
-            fault "No .gguf files found in ${repo}"
-        fi
-        
-        # Present options to user
-        readarray -t options <<< "${file_list}"
-        
-        if [[ ${#options[@]} -eq 1 ]]; then
-            filename="${options[0]}"
-            echo "Found single .gguf file: ${filename}"
+# Escape a string so it can be used inside a pgrep/pkill -f regex.
+regex_escape() {
+    printf '%s' "$1" | sed 's/[][\\.*^$+?(){}|]/\\&/g'
+}
+
+# Regex matching the curl process that downloads RELPATH inside the
+# container. The leading ^curl keeps pgrep/pkill from matching itself.
+download_process_regex() {
+    printf '^curl .*-o /models/%s( |$)' "$(regex_escape "$1")"
+}
+
+download_running() {
+    compose_exec sh -c 'pgrep -f -- "$1" >/dev/null 2>&1' sh "$(download_process_regex "$1")"
+}
+
+stop_download() {
+    local regex
+    regex=$(download_process_regex "$1")
+    compose_exec sh -c '
+        pkill -f -- "$1" 2>/dev/null || true
+        sleep 1
+        pkill -9 -f -- "$1" 2>/dev/null || true
+        exit 0
+    ' sh "${regex}"
+}
+
+# docker compose exec -T does not forward Ctrl-C into the container, so an
+# interrupted download would keep running (and keep writing the partial
+# file). Kill it when the script is interrupted.
+ACTIVE_DEST=""
+DOWNLOAD_CLIENT=""
+stop_active_download() {
+    if [[ -n "${ACTIVE_DEST}" ]]; then
+        echo "" >&2
+        echo "Stopping the download of ${ACTIVE_DEST} in the container..." >&2
+        stop_download "${ACTIVE_DEST}" || true
+    fi
+    if [[ -n "${DOWNLOAD_CLIENT}" ]]; then
+        kill "${DOWNLOAD_CLIENT}" 2>/dev/null || true
+    fi
+}
+trap 'stop_active_download; exit 130' INT
+trap 'stop_active_download; exit 143' TERM
+trap 'stop_active_download; exit 129' HUP
+
+# URL-encode spaces in a repository path (rare, but valid on HF).
+url_path() {
+    echo "${1// /%20}"
+}
+
+remote_size_of() {
+    ## remote_size_of URL → Content-Length of the final object, if reported.
+    ## An empty result means "unknown"; callers must cope with that.
+    hf_curl -sIL "$1" 2>/dev/null \
+        | tr -d '\r' \
+        | awk 'tolower($1) == "content-length:" { size = $2 } END { print size }' \
+        || true
+}
+
+download_file() {
+    ## download_file URL RELPATH
+    ## RELPATH is relative to /models/ inside the container.
+    local url="$1"
+    local rel="$2"
+    local dest="/models/${rel}"
+    local parent
+    parent=$(dirname "${rel}")
+
+    if [[ "${parent}" != "." ]]; then
+        compose_exec mkdir -p "/models/${parent}"
+    fi
+
+    # A previous run that was killed hard (SIGKILL, closed terminal) can leave
+    # curl writing this file. Never let two downloads write the same file.
+    if download_running "${rel}"; then
+        echo "⚠ A download of ${rel} is already running in the container."
+        if confirm y "Stop it and continue?"; then
+            stop_download "${rel}"
         else
-            echo "Available .gguf files:"
-            local i=1
-            for opt in "${options[@]}"; do
-                echo "  ${i}) ${opt}"
-                i=$((i + 1))
+            return 0
+        fi
+    fi
+
+    # Check if the file is already there. A complete file is skipped; a
+    # partial file (interrupted download) is resumed in place.
+    if compose_exec test -f "${dest}" 2>/dev/null; then
+        local local_size remote_size
+        local_size=$(compose_exec stat -c%s "${dest}" 2>/dev/null || echo 0)
+        remote_size=$(remote_size_of "${url}")
+
+        if [[ -n "${remote_size}" && "${local_size}" == "${remote_size}" ]]; then
+            echo "✓ Already downloaded: ${rel} ($(human_size "${local_size}"))"
+            return 0
+        fi
+
+        local detail=""
+        if [[ -n "${remote_size}" ]]; then
+            detail=" of $(human_size "${remote_size}")"
+        fi
+        echo "⚠ ${rel} already exists ($(human_size "${local_size}")${detail})."
+        local action=""
+        if [[ -n "${remote_size}" && "${local_size}" -gt "${remote_size}" ]]; then
+            # Bigger than the file on the server: nothing to resume.
+            action="2"
+        elif [[ ! -t 0 && -z "${remote_size}" ]]; then
+            # Cannot tell whether a partial file is complete. Leave it alone
+            # rather than failing on an unsupported resume.
+            echo "Kept the existing file (the server did not report a size)."
+            echo "Delete ${rel} and download again to replace it."
+            return 0
+        elif [[ -t 0 ]]; then
+            echo "  1) Resume the partial download (default)"
+            echo "  2) Delete it and download again"
+            echo "  3) Skip this file"
+            while true; do
+                read -e -p "Choose [1]: " action || { action="1"; break; }
+                action="${action:-1}"
+                case "${action}" in
+                    1|2|3) break ;;
+                    *) echo "Enter 1, 2 or 3." ;;
+                esac
             done
-            echo ""
-            read -e -p "Select a file (number): " selection
-            if [[ "${selection}" =~ ^[0-9]+$ ]] && [[ ${selection} -ge 1 ]] && [[ ${selection} -le ${#options[@]} ]]; then
-                filename="${options[$((selection - 1))]}"
-            else
-                fault "Invalid selection: ${selection}"
+        else
+            action="1"
+        fi
+        case "${action}" in
+            2)
+                compose_exec rm -f "${dest}"
+                local_size=0
+                ;;
+            3)
+                return 0
+                ;;
+        esac
+    fi
+
+    if [[ -n "${local_size}" && "${local_size}" -gt 0 && -n "${remote_size}" && "${local_size}" -lt "${remote_size}" ]]; then
+        echo "Resuming ${rel}..."
+    else
+        echo "Downloading ${rel}..."
+    fi
+
+    # -C - resumes an interrupted download instead of starting over.
+    # Run the download as a background job and wait for it: bash defers traps
+    # while a foreground command runs, and the docker compose client does not
+    # exit on Ctrl-C, so a foreground exec would never let the trap fire.
+    local rc=0
+    ACTIVE_DEST="${rel}"
+    if [[ -n "${HF_TOKEN}" ]]; then
+        printf 'header = "Authorization: Bearer %s"\n' "${HF_TOKEN}" \
+            | compose_exec_stdin curl -K - -L -f --progress-bar --retry 3 --retry-delay 5 \
+                -C - -o "${dest}" "${url}" &
+    else
+        compose_exec curl -L -f --progress-bar --retry 3 --retry-delay 5 \
+            -C - -o "${dest}" "${url}" &
+    fi
+    DOWNLOAD_CLIENT=$!
+    wait "${DOWNLOAD_CLIENT}" || rc=$?
+    DOWNLOAD_CLIENT=""
+    ACTIVE_DEST=""
+    if (( rc != 0 )); then
+        fault "Download failed: ${rel}"
+    fi
+
+    local size
+    size=$(compose_exec stat -c%s "${dest}" 2>/dev/null || echo 0)
+    if [[ "${size}" == "0" ]]; then
+        fault "Download failed: ${dest}"
+    fi
+
+    echo "✓ Downloaded: ${rel} ($(human_size "${size}"))"
+}
+
+download_loose_file() {
+    ## download_loose_file REPO PATH
+    ## Handles files that sit at the root of a HuggingFace repository, which
+    ## is how older/smaller repos are laid out. Models get their own
+    ## directory; companion files (LoRA adapters, draft models) are placed
+    ## with their model so llama.cpp does not list them as models.
+    local repo="$1"
+    local path="$2"
+    local name="${2##*/}"
+    local url="https://huggingface.co/${repo}/resolve/main/$(url_path "${path}")"
+    local dest base model_file=""
+
+    if [[ "${name,,}" == mmproj* ]]; then
+        # llama.cpp ignores root-level projectors; they are linked into a
+        # model directory when a model is downloaded.
+        download_file "${url}" "${name}"
+        return 0
+    fi
+
+    if is_companion_file "${name}"; then
+        local model_dir
+        model_dir=$(choose_companion_dir "${repo}" "${path}")
+        if is_draft_file "${name}"; then
+            dest="${model_dir}/${name}"
+        else
+            # Nested so llama.cpp's one-level model scan does not see it.
+            dest="${model_dir}/adapters/${name}"
+        fi
+        download_file "${url}" "${dest}"
+        echo ""
+        echo "Companion file, not a model on its own. Add it to the [${model_dir}] section of models.ini:"
+        if is_draft_file "${name}"; then
+            echo "  spec-draft-model = /models/${dest}"
+        else
+            echo "  lora = /models/${dest}"
+        fi
+        return 0
+    fi
+
+    base="${name%.gguf}"
+
+    # Split GGUFs at the repository root: fetch the whole set into one dir.
+    if [[ "${base}" =~ ^(.*)-[0-9]{5}-of-[0-9]{5}$ ]]; then
+        base="${BASH_REMATCH[1]}"
+        local shard shard_line
+        local shard_lines=()
+        mapfile -t shard_lines < "${TREE}"
+        for shard_line in "${shard_lines[@]}"; do
+            shard="${shard_line%%$'\t'*}"
+            [[ "${shard}" == */* ]] && continue
+            [[ "${shard}" == "${base}-"*"-of-"*.gguf ]] || continue
+            download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${shard}")" \
+                "${base}/${shard##*/}"
+            if [[ "${shard##*/}" == *-00001-of-*.gguf ]]; then
+                model_file="${base}/${shard##*/}"
+            fi
+        done
+        [[ -z "${model_file}" ]] && model_file="${base}/${name}"
+    else
+        dest="${base}/${name}"
+        download_file "${url}" "${dest}"
+        model_file="${dest}"
+    fi
+
+    echo ""
+    echo "Model directory: /models/${base}/"
+    echo "Add this section to models.ini (make manage-model-configs):"
+    echo "  [${base}]"
+    echo "  model = /models/${model_file}"
+}
+
+# ---------------------------------------------------------------------------
+# HuggingFace repository listing
+# ---------------------------------------------------------------------------
+
+hf_tree() {
+    ## hf_tree REPO
+    ## Writes "path<TAB>size" for every .gguf file (recursively) to ${TREE}.
+    local repo="$1"
+    local cursor=""
+    local page=0
+    : > "${TREE}"
+
+    while true; do
+        local url="https://huggingface.co/api/models/${repo}/tree/main?recursive=true&limit=1000"
+        if [[ -n "${cursor}" ]]; then
+            url="${url}&cursor=${cursor}"
+        fi
+
+        local hdr="${TMPDIR}/headers"
+        local body="${TMPDIR}/body"
+        if ! hf_curl -sS -L -f -D "${hdr}" -o "${body}" "${url}"; then
+            fault "Could not fetch the file list for '${repo}'. Check the repository name, or set LLAMA_HF_TOKEN for private/gated repos."
+        fi
+
+        if ! jq -e 'type == "array"' "${body}" >/dev/null 2>&1; then
+            local api_error
+            api_error=$(jq -r '.error // empty' "${body}" 2>/dev/null || true)
+            fault "HuggingFace API error for '${repo}'${api_error:+: ${api_error}}"
+        fi
+
+        jq -r '.[]
+               | select(.type == "file")
+               | select(.path | ascii_downcase | endswith(".gguf"))
+               | [.path, (.size // 0)]
+               | @tsv' "${body}" >> "${TREE}"
+
+        cursor=$(sed -n 's/.*[?&]cursor=\([^>]*\)>; *rel="next".*/\1/p' "${hdr}" | tail -1)
+        if [[ -z "${cursor}" ]]; then
+            break
+        fi
+        page=$((page + 1))
+        if (( page > 20 )); then
+            echo "⚠ Stopped paginating after 20 pages; the file list may be incomplete."
+            break
+        fi
+    done
+}
+
+# Group bookkeeping, populated by build_index.
+GROUP_KEYS=()
+GROUP_SIZE=()
+GROUP_COUNT=()
+LOOSE_PATHS=()
+LOOSE_SIZE=()
+declare -A GROUP_INDEX=()
+
+build_index() {
+    ## build_index
+    ## Splits ${TREE} into subdirectory groups (one model per directory) and
+    ## loose root-level files (single-file models, mmproj projectors, ...).
+    GROUP_KEYS=()
+    GROUP_SIZE=()
+    GROUP_COUNT=()
+    LOOSE_PATHS=()
+    LOOSE_SIZE=()
+    GROUP_INDEX=()
+
+    local path size dir idx
+    while IFS=$'\t' read -r path size; do
+        [[ -z "${path}" ]] && continue
+        if [[ "${path}" == */* ]]; then
+            dir="${path%/*}"
+            if [[ -z "${GROUP_INDEX[${dir}]:-}" ]]; then
+                idx=${#GROUP_KEYS[@]}
+                GROUP_INDEX[${dir}]=${idx}
+                GROUP_KEYS+=("${dir}")
+                GROUP_SIZE+=(0)
+                GROUP_COUNT+=(0)
+            fi
+            idx=${GROUP_INDEX[${dir}]}
+            GROUP_SIZE[${idx}]=$(( GROUP_SIZE[${idx}] + size ))
+            GROUP_COUNT[${idx}]=$(( GROUP_COUNT[${idx}] + 1 ))
+        else
+            LOOSE_PATHS+=("${path}")
+            LOOSE_SIZE+=("${size}")
+        fi
+    done < "${TREE}"
+}
+
+group_files() {
+    ## group_files DIR → newline separated repository paths in DIR
+    awk -F'\t' -v prefix="$1/" 'index($1, prefix) == 1 { print $1 }' "${TREE}"
+}
+
+repo_model_name() {
+    ## repo_model_name REPO → model name embedded in the repository name.
+    ## unsloth/Qwen4-35B-A3B-GGUF → Qwen4-35B-A3B
+    local base="${1##*/}"
+    base="${base%-GGUF}"
+    base="${base%-gguf}"
+    echo "${base}"
+}
+
+model_dir_name() {
+    ## model_dir_name REPO DIR → unique model directory name.
+    ## Repositories keep each quant in a subdirectory named after the quant
+    ## only (UD-Q4_K_XL, Q4_K_M, ...), which is not a usable model name, so
+    ## the repository's model name is prefixed. A subdirectory that already
+    ## contains the model name is kept as-is, and nesting is flattened with
+    ## dashes because llama.cpp only scans one level of subdirectories.
+    local repo_model
+    repo_model=$(repo_model_name "$1")
+    local flat="${2//\//-}"
+    if [[ "${flat,,}" == "${repo_model,,}"* ]]; then
+        echo "${flat}"
+    else
+        echo "${repo_model}-${flat}"
+    fi
+}
+
+dest_rel() {
+    ## dest_rel REPO PATH → path relative to /models inside the container.
+    local repo="$1"
+    local rel="$2"
+    if [[ "${rel}" != */* ]]; then
+        echo "${rel}"
+    else
+        local dir="${rel%/*}"
+        echo "$(model_dir_name "${repo}" "${dir}")/${rel##*/}"
+    fi
+}
+
+loose_mmprojs() {
+    ## loose_mmprojs → newline separated root-level projector paths
+    awk -F'\t' 'index($1, "/") == 0 && tolower($1) ~ /^mmproj/ { print $1 }' "${TREE}"
+}
+
+is_companion_file() {
+    ## is_companion_file NAME → true if the file is not a model on its own.
+    ## llama.cpp lists every root-level .gguf as a model, so these must not be
+    ## left loose. Projectors are handled separately and live at the root.
+    ## Only names that END in -lora/-adapter count, so a real model called
+    ## "...-LoRA-merged.gguf" is not hidden.
+    local name="${1%.gguf}"
+    local restore=0
+    [[ "${name,,}" == mmproj* ]] && return 1
+    shopt -q nocasematch || restore=1
+    shopt -s nocasematch
+    local rc=1
+    if [[ "${name}" =~ ^(mtp|dspark|dflash)[-_.] ]]; then
+        rc=0
+    elif [[ "${name}" =~ [-_.](lora|adapters?)([-_.](bf16|f16|f32))?$ ]]; then
+        rc=0
+    elif [[ "${name}" =~ ^imatrix([-_.]|$) ]]; then
+        rc=0
+    fi
+    (( restore )) && shopt -u nocasematch
+    return ${rc}
+}
+
+is_draft_file() {
+    local name="${1%.gguf}"
+    local restore=0
+    shopt -q nocasematch || restore=1
+    shopt -s nocasematch
+    local rc=1
+    [[ "${name}" =~ ^(mtp|dspark|dflash)[-_.] ]] && rc=0
+    (( restore )) && shopt -u nocasematch
+    return ${rc}
+}
+
+companion_base() {
+    ## companion_base FILE → the model name a companion belongs to.
+    local base="${1%.gguf}"
+    local restore=0
+    shopt -q nocasematch || restore=1
+    shopt -s nocasematch
+    if [[ "${base}" =~ ^(mtp|dspark|dflash)[-_.](.*)$ ]]; then
+        base="${BASH_REMATCH[2]}"
+    elif [[ "${base}" =~ (.*)[-_.](lora|adapters?)([-_.](bf16|f16|f32))?$ ]]; then
+        base="${BASH_REMATCH[1]}"
+    elif [[ "${base}" =~ (.*)[-_.]imatrix.*$ ]]; then
+        base="${BASH_REMATCH[1]}"
+    fi
+    (( restore )) && shopt -u nocasematch
+    echo "${base}"
+}
+
+candidate_model_dirs() {
+    ## candidate_model_dirs REPO → model directory names this repo offers,
+    ## plus the model directories that already exist in /models.
+    local repo="$1"
+    local idx path base
+    for idx in "${!GROUP_KEYS[@]}"; do
+        model_dir_name "${repo}" "${GROUP_KEYS[${idx}]}"
+    done
+    for idx in "${!LOOSE_PATHS[@]}"; do
+        path="${LOOSE_PATHS[${idx}]}"
+        base="${path##*/}"
+        [[ "${base,,}" == mmproj* ]] && continue
+        is_companion_file "${base}" && continue
+        echo "${base%.gguf}"
+    done
+    compose_exec find /models -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null || true
+}
+
+choose_companion_dir() {
+    ## choose_companion_dir REPO PATH → model directory a companion belongs to.
+    ## Uses the longest shared name prefix among the repo's models and the
+    ## models already in /models; asks when that is ambiguous.
+    local repo="$1"
+    local name="${2##*/}"
+    local derived
+    derived=$(companion_base "${name}")
+    [[ -z "${derived}" ]] && derived="${name%.gguf}"
+
+    local choices=()
+    mapfile -t choices < <(candidate_model_dirs "${repo}" | sort -u)
+
+    local best="" bestlen=0 ties=0 c common max i
+    for c in "${choices[@]}"; do
+        [[ -z "${c}" ]] && continue
+        common=0
+        max=${#derived}
+        (( ${#c} < max )) && max=${#c}
+        for ((i = 0; i < max; i++)); do
+            [[ "${derived:i:1}" == "${c:i:1}" ]] || break
+            common=$((common + 1))
+        done
+        if (( common > bestlen )); then
+            best="${c}"
+            bestlen=${common}
+            ties=0
+        elif (( common == bestlen && common > 0 )); then
+            ties=$((ties + 1))
+        fi
+    done
+
+    if [[ -n "${best}" && ${bestlen} -ge 8 && ${ties} -eq 0 ]]; then
+        echo "${best}"
+        return 0
+    fi
+
+    if [[ -t 0 && ${#choices[@]} -gt 0 ]]; then
+        echo "" >&2
+        echo "Where should ${name} go?" >&2
+        local i=1
+        for c in "${choices[@]}"; do
+            echo "  ${i}) ${c}/" >&2
+            i=$((i + 1))
+        done
+        echo "  ${i}) ${derived}/ (new)" >&2
+        local selection
+        read -e -p "Select a model directory [${i}]: " selection || true
+        selection="${selection:-${i}}"
+        if [[ "${selection}" =~ ^[0-9]+$ ]]; then
+            selection=$((10#${selection}))
+            if (( selection >= 1 && selection <= ${#choices[@]} )); then
+                echo "${choices[$((selection - 1))]}"
+                return 0
             fi
         fi
     fi
-    
-    local url="https://huggingface.co/${repo}/resolve/main/${filename}"
-    download_from_url "${url}"
+
+    echo "${derived}"
+}
+
+print_menu() {
+    echo ""
+    echo "Available downloads from ${HF_REPO}:"
+    local i=1
+    local idx
+    for idx in "${!GROUP_KEYS[@]}"; do
+        local dir="${GROUP_KEYS[${idx}]}"
+        local dest
+        dest=$(model_dir_name "${HF_REPO}" "${dir}")
+        local note=""
+        [[ "${dest}" != "${dir}" ]] && note=" → ${dest}/"
+        printf "  %2d) %s/%s  (%d file%s, %s)\n" \
+            "${i}" "${dir}" "${note}" \
+            "${GROUP_COUNT[${idx}]}" \
+            "$([[ ${GROUP_COUNT[${idx}]} -eq 1 ]] && echo "" || echo "s")" \
+            "$(human_size "${GROUP_SIZE[${idx}]}")"
+        i=$((i + 1))
+    done
+    for idx in "${!LOOSE_PATHS[@]}"; do
+        printf "  %2d) %s  (%s)\n" "${i}" "${LOOSE_PATHS[${idx}]}" "$(human_size "${LOOSE_SIZE[${idx}]}")"
+        i=$((i + 1))
+    done
+    if (( i == 1 )); then
+        fault "No .gguf files found in ${HF_REPO}"
+    fi
+    echo ""
+}
+
+download_group() {
+    ## download_group REPO DIR
+    ## Downloads every file in DIR into /models/DIR/, then offers the repo's
+    ## vision projector (mmproj) so llama.cpp finds it next to the model.
+    local repo="$1"
+    local dir="$2"
+    local file
+    local dest_dir
+    dest_dir=$(model_dir_name "${repo}" "${dir}")
+
+    if [[ -t 0 ]]; then
+        local answer=""
+        read -e -p "Directory name in /models [${dest_dir}]: " answer || true
+        if [[ -n "${answer}" ]]; then
+            dest_dir="${answer//\//-}"
+        fi
+    fi
+
+    local files=()
+    mapfile -t files < <(group_files "${dir}")
+    for file in "${files[@]}"; do
+        [[ -z "${file}" ]] && continue
+        download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${file}")" "${dest_dir}/${file##*/}"
+    done
+
+    local first_shard
+    first_shard=$(awk -F'\t' -v prefix="${dir}/" '
+        index($1, prefix) == 1 {
+            name = tolower($1)
+            sub(/.*\//, "", name)
+            if (name ~ /mmproj/) next
+            if (name ~ /^(mtp-|dspark-|dflash-)/) next
+            if (name ~ /(^|[-_.])(lora|adapters?)([-_.](bf16|f16|f32))?$/) next
+            if (name ~ /-00001-of-/) { print $1; found = 1; exit }
+            if (fallback == "") fallback = $1
+        }
+        END { if (!found && fallback != "") print fallback }
+    ' "${TREE}")
+    echo ""
+    echo "Model directory: /models/${dest_dir}/"
+    echo "Add this section to models.ini (make manage-model-configs):"
+    echo "  [${dest_dir}]"
+    echo "  model = /models/${dest_dir}/${first_shard##*/}"
+
+    offer_mmproj "${repo}" "${dest_dir}"
+}
+
+offer_mmproj() {
+    ## offer_mmproj REPO DIR
+    ## Downloads a root-level mmproj projector into /models/DIR/ if selected.
+    local repo="$1"
+    local dir="$2"
+    local projectors=()
+    mapfile -t projectors < <(loose_mmprojs)
+    if [[ ${#projectors[@]} -eq 0 ]]; then
+        return 0
+    fi
+
+    echo ""
+    echo "Vision projector (mmproj) available in ${repo}:"
+    local i=1
+    local default=0
+    local name
+    for name in "${projectors[@]}"; do
+        echo "  ${i}) ${name} ($(human_size "$(awk -F'\t' -v p="${name}" '$1 == p { print $2 }' "${TREE}")"))"
+        if [[ "${name}" == "mmproj-F16.gguf" ]]; then
+            default=${i}
+        fi
+        i=$((i + 1))
+    done
+    echo "  0) Skip (text-only)"
+
+    local selection
+    read -e -p "Install a projector into /models/${dir}/ [${default}]: " selection || true
+    selection="${selection:-${default}}"
+    if [[ -z "${selection}" || "${selection}" == "0" ]]; then
+        return 0
+    fi
+    if [[ ! "${selection}" =~ ^[0-9]+$ ]]; then
+        echo "Invalid selection '${selection}'; skipping the projector."
+        return 0
+    fi
+    selection=$((10#${selection}))
+    if (( selection < 1 || selection > ${#projectors[@]} )); then
+        echo "Invalid selection '${selection}'; skipping the projector."
+        return 0
+    fi
+
+    name="${projectors[$((selection - 1))]}"
+    if compose_exec test -f "/models/${name}" 2>/dev/null; then
+        # Already downloaded at the root of /models: link it into the model
+        # directory instead of spending bandwidth on a second copy.
+        compose_exec mkdir -p "/models/${dir}"
+        if ! compose_exec ln "/models/${name}" "/models/${dir}/${name}" 2>/dev/null; then
+            compose_exec cp "/models/${name}" "/models/${dir}/${name}"
+        fi
+        echo "✓ Linked existing ${name} into /models/${dir}/"
+    else
+        download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${name}")" "${dir}/${name}"
+    fi
+    echo "  mmproj = /models/${dir}/${name}"
+}
+
+download_from_hf() {
+    ## download_from_hf REPO [SPEC]
+    ## Without SPEC: show a menu. With SPEC, match a directory (all shards),
+    ## an exact file path, or a unique substring of one of those.
+    local repo="$1"
+    local spec="$2"
+    local path
+    local matches=()
+    HF_REPO="${repo}"
+
+    echo "Fetching available .gguf files from ${repo}..."
+    hf_tree "${repo}"
+
+    if [[ ! -s "${TREE}" ]]; then
+        fault "No .gguf files found in ${repo}"
+    fi
+
+    build_index
+
+    if [[ -z "${spec}" ]]; then
+        print_menu
+        local selection
+        read -e -p "Select a download (number): " selection || true
+        if [[ ! "${selection}" =~ ^[0-9]+$ ]]; then
+            fault "Invalid selection: ${selection}"
+        fi
+        selection=$((10#${selection}))
+
+        local total=$(( ${#GROUP_KEYS[@]} + ${#LOOSE_PATHS[@]} ))
+        if (( selection < 1 || selection > total )); then
+            fault "Invalid selection: ${selection}"
+        fi
+
+        if (( selection <= ${#GROUP_KEYS[@]} )); then
+            download_group "${repo}" "${GROUP_KEYS[$((selection - 1))]}"
+        else
+            local idx=$(( selection - ${#GROUP_KEYS[@]} - 1 ))
+            path="${LOOSE_PATHS[${idx}]}"
+            download_loose_file "${repo}" "${path}"
+        fi
+        return 0
+    fi
+
+    # Non-interactive match: directory name, exact path, or unique substring.
+    local dir
+    for dir in "${GROUP_KEYS[@]}"; do
+        if [[ "${dir}" == "${spec}" || "${dir##*/}" == "${spec}" ]]; then
+            download_group "${repo}" "${dir}"
+            return 0
+        fi
+    done
+
+    if awk -F'\t' -v p="${spec}" '$1 == p { found = 1 } END { exit !found }' "${TREE}"; then
+        if [[ "${spec}" == */* ]]; then
+            download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${spec}")" "$(dest_rel "${repo}" "${spec}")"
+        else
+            download_loose_file "${repo}" "${spec}"
+        fi
+        return 0
+    fi
+
+    mapfile -t matches < <(awk -F'\t' -v s="${spec}" 'index($1, s) > 0 { print $1 }' "${TREE}")
+    if [[ ${#matches[@]} -eq 1 ]]; then
+        path="${matches[0]}"
+        if [[ "${path}" == */* ]]; then
+            download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${path}")" "$(dest_rel "${repo}" "${path}")"
+        else
+            download_loose_file "${repo}" "${path}"
+        fi
+        return 0
+    fi
+
+    echo "No single match for '${spec}'. Available:" >&2
+    local available
+    for available in "${GROUP_KEYS[@]}"; do
+        echo "  ${available}/" >&2
+    done
+    for available in "${LOOSE_PATHS[@]}"; do
+        echo "  ${available}" >&2
+    done
+    fault "Could not resolve '${spec}' in ${repo}"
+}
+
+download_from_url() {
+    ## download_from_url URL
+    ## Direct links keep their plain filename at the root of /models/, so
+    ## multi-shard models should be fetched from the repository listing.
+    local url="$1"
+    local filename
+    filename=$(basename "${url}" | sed 's/[?#].*//')
+
+    if [[ -z "${filename}" ]]; then
+        fault "Could not determine filename from URL: ${url}"
+    fi
+
+    download_file "${url}" "${filename}"
 }
 
 echo "=== llama.cpp Model Downloader ==="
@@ -143,26 +836,27 @@ echo ""
 
 while true; do
     echo ""
-    read -e -p "Enter model source (URL, HF user/repo:file, or HF user/repo), or blank to finish: " source
-    
-    # Blank input = done
+    read -e -p "Enter model source (URL, HF user/repo, or HF user/repo:folder), or blank to finish: " source || break
+
+    # Blank input = done (EOF also ends the loop)
     if [[ -z "${source}" ]]; then
         break
     fi
-    
+
     if [[ "${source}" =~ ^https?:// ]]; then
         # Direct URL
         download_from_url "${source}"
     elif [[ "${source}" == *":"* ]]; then
-        # HF identifier with filename: user/repo:filename
-        local_repo="${source%%:*}"
-        local_filename="${source#*:}"
-        download_from_hf "${local_repo}" "${local_filename}"
+        # HF identifier with folder or filename: user/repo:folder
+        repo="${source%%:*}"
+        spec="${source#*:}"
+        download_from_hf "${repo}" "${spec}"
     else
-        # HF identifier without filename: user/repo
+        # HF identifier without a file: user/repo
         download_from_hf "${source}" ""
     fi
 done
 
 echo ""
 echo "All downloads complete."
+echo "Run 'make restart' in llama-cpp so llama.cpp picks up the new models."

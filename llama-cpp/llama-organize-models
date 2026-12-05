@@ -1,0 +1,445 @@
+#!/bin/bash
+
+## llama-organize-models SERVICE [ENV_FILE] [--dry-run]
+## Moves flat .gguf files in /models into one subdirectory per model, taking
+## each matching mmproj vision projector along with it, and rewrites the
+## model/mmproj paths in models.ini.
+##
+## llama.cpp treats every immediate subdirectory of --models-dir as one model,
+## so this is the layout it expects for split GGUFs and multimodal models.
+## Already-organized models are left alone.
+
+BIN=$(dirname ${BASH_SOURCE})
+ROOT_DIR="${ROOT_DIR:-$(dirname ${BIN})}"
+source ${ROOT_DIR}/_scripts/funcs.sh
+set -eo pipefail
+
+SERVICE=""
+ENV_FILE=""
+DRY_RUN=false
+
+for arg in "$@"; do
+    case "$arg" in
+        --dry-run)
+            DRY_RUN=true
+            ;;
+        *)
+            if [[ -z "${SERVICE}" ]]; then
+                SERVICE="$arg"
+            elif [[ -z "${ENV_FILE}" ]]; then
+                ENV_FILE="$arg"
+            else
+                fault "Usage: llama-organize-models SERVICE [ENV_FILE] [--dry-run]"
+            fi
+            ;;
+    esac
+done
+
+if [[ -z "${SERVICE}" ]]; then
+    fault "Usage: llama-organize-models SERVICE [ENV_FILE] [--dry-run]"
+fi
+
+COMPOSE="docker compose"
+if [[ -n "${ENV_FILE}" ]]; then
+    COMPOSE="docker compose --env-file ${ENV_FILE}"
+fi
+
+# docker compose exec forwards stdin, so close it unless it is needed.
+compose_exec() {
+    ${COMPOSE} exec -T "${SERVICE}" "$@" < /dev/null
+}
+
+compose_exec_stdin() {
+    ${COMPOSE} exec -T "${SERVICE}" "$@"
+}
+
+# Verify the service is running
+running_services=$(${COMPOSE} ps --format json 2>/dev/null || true)
+if [[ -z "${running_services}" ]]; then
+    fault "Service '${SERVICE}' is not running. Start it first with 'make install'."
+fi
+
+service_found=false
+if echo "${running_services}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    if echo "${running_services}" | jq -r '.[].Name' 2>/dev/null | grep -q "${SERVICE}"; then
+        service_found=true
+    fi
+else
+    if echo "${running_services}" | jq -r '.Name' 2>/dev/null | grep -q "${SERVICE}"; then
+        service_found=true
+    fi
+fi
+
+if [[ "${service_found}" != "true" ]]; then
+    fault "Service '${SERVICE}' is not running. Start it first with 'make install'."
+fi
+
+# Words from a model or projector name, used to pair a projector with its
+# model: "mmproj-RadixArk_DaisyRose-27B-f16.gguf" -> radixark daisyrose 27b
+name_tokens() {
+    echo "$1" \
+        | tr '[:upper:]' '[:lower:]' \
+        | sed -E -e 's/\.gguf$//' -e 's/[-_](bf16|f16|f32)$//' -e 's/^mmproj[-_]//' \
+        | tr -c 'a-z0-9.' '\n' \
+        | sed '/^$/d'
+}
+
+is_draft_name() {
+    local n="${1%.gguf}"
+    local restore=0
+    shopt -q nocasematch || restore=1
+    shopt -s nocasematch
+    local rc=1
+    [[ "${n}" =~ ^(mtp|dspark|dflash)[-_.] ]] && rc=0
+    (( restore )) && shopt -u nocasematch
+    return ${rc}
+}
+
+is_companion_name() {
+    local n="${1%.gguf}"
+    local restore=0
+    [[ "${n,,}" == mmproj* ]] && return 1
+    shopt -q nocasematch || restore=1
+    shopt -s nocasematch
+    local rc=1
+    if [[ "${n}" =~ ^(mtp|dspark|dflash)[-_.] ]]; then
+        rc=0
+    elif [[ "${n}" =~ [-_.](lora|adapters?)([-_.](bf16|f16|f32))?$ ]]; then
+        rc=0
+    elif [[ "${n}" =~ ^imatrix([-_.]|$) ]]; then
+        rc=0
+    fi
+    (( restore )) && shopt -u nocasematch
+    return ${rc}
+}
+
+companion_base() {
+    ## companion_base FILE → the model name a companion belongs to.
+    ## Case-insensitive without GNU sed's I flag.
+    local base="${1%.gguf}"
+    local restore=0
+    shopt -q nocasematch || restore=1
+    shopt -s nocasematch
+    if [[ "${base}" =~ ^(mtp|dspark|dflash)[-_.](.*)$ ]]; then
+        base="${BASH_REMATCH[2]}"
+    elif [[ "${base}" =~ (.*)[-_.](lora|adapters?)([-_.](bf16|f16|f32))?$ ]]; then
+        base="${BASH_REMATCH[1]}"
+    elif [[ "${base}" =~ (.*)[-_.]imatrix.*$ ]]; then
+        base="${BASH_REMATCH[1]}"
+    fi
+    (( restore )) && shopt -u nocasematch
+    echo "${base}"
+}
+
+mapfile -t entries < <(compose_exec find /models -maxdepth 1 -type f -name '*.gguf' -printf '%f\n' | sort)
+
+declare -A MODEL_DIR=()     # flat filename -> directory name
+declare -A MODEL_FILES=()   # directory name -> newline separated filenames
+declare -a DIRS=()
+PROJECTORS=()
+COMPANIONS=()
+
+for name in "${entries[@]}"; do
+    [[ -z "${name}" ]] && continue
+    lower="${name,,}"
+    if [[ "${lower}" == mmproj* ]]; then
+        PROJECTORS+=("${name}")
+        continue
+    fi
+    if is_companion_name "${name}"; then
+        COMPANIONS+=("${name}")
+        continue
+    fi
+    base="${name%.gguf}"
+    if [[ "${base}" =~ ^(.*)-[0-9]{5}-of-[0-9]{5}$ ]]; then
+        base="${BASH_REMATCH[1]}"
+    fi
+    if [[ -z "${MODEL_FILES[${base}]:-}" ]]; then
+        DIRS+=("${base}")
+    fi
+    MODEL_DIR["${name}"]="${base}"
+    MODEL_FILES["${base}"]+="${name}"$'\n'
+done
+
+if [[ ${#DIRS[@]} -eq 0 && ${#PROJECTORS[@]} -eq 0 && ${#COMPANIONS[@]} -eq 0 ]]; then
+    echo "Nothing to organize: no flat .gguf files in /models."
+    exit 0
+fi
+
+# Pick the model directory a companion (LoRA, draft) belongs to, using the
+# longest shared name prefix against the models in /models.
+pick_model_dir() {
+    local derived="$1"
+    local choices=()
+    mapfile -t choices < <(
+        {
+            printf '%s\n' "${DIRS[@]}"
+            compose_exec find /models -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null
+        } | sed '/^$/d' | sort -u
+    )
+
+    local best="" bestlen=0 ties=0 c common max i
+    for c in "${choices[@]}"; do
+        common=0
+        max=${#derived}
+        (( ${#c} < max )) && max=${#c}
+        for ((i = 0; i < max; i++)); do
+            [[ "${derived:i:1}" == "${c:i:1}" ]] || break
+            common=$((common + 1))
+        done
+        if (( common > bestlen )); then
+            best="${c}"
+            bestlen=${common}
+            ties=0
+        elif (( common == bestlen && common > 0 )); then
+            ties=$((ties + 1))
+        fi
+    done
+
+    if [[ -n "${best}" && ${bestlen} -ge 8 && ${ties} -eq 0 ]]; then
+        echo "${best}"
+    else
+        echo "${derived}"
+    fi
+}
+
+# Destination of each companion, relative to /models.
+declare -A COMPANION_DEST=()
+for name in "${COMPANIONS[@]}"; do
+    target=$(pick_model_dir "$(companion_base "${name}")")
+    if is_draft_name "${name}"; then
+        COMPANION_DEST["${name}"]="${target}/${name}"
+    else
+        COMPANION_DEST["${name}"]="${target}/adapters/${name}"
+    fi
+done
+
+# Pair projectors with models by token overlap. A projector may legitimately
+# serve several variants of the same model (e.g. Q6_K and Q8_0).
+declare -A PROJ_TARGETS=()
+declare -a UNMATCHED=()
+
+for proj in "${PROJECTORS[@]}"; do
+    mapfile -t ptokens < <(name_tokens "${proj}")
+    targets=()
+    if [[ ${#ptokens[@]} -gt 0 ]]; then
+        for dir in "${DIRS[@]}"; do
+            mapfile -t mtokens < <(name_tokens "${dir}")
+            matched=0
+            for t in "${ptokens[@]}"; do
+                for m in "${mtokens[@]}"; do
+                    [[ "${t}" == "${m}" ]] && matched=$((matched + 1)) && break
+                done
+            done
+            if (( ${#ptokens[@]} > 0 )) && \
+                    (( matched == ${#ptokens[@]} || (matched >= 2 && matched * 3 >= ${#ptokens[@]} * 2) )); then
+                targets+=("${dir}")
+            fi
+        done
+    fi
+    if [[ ${#targets[@]} -eq 0 ]]; then
+        UNMATCHED+=("${proj}")
+    else
+        PROJ_TARGETS["${proj}"]="$(printf '%s\n' "${targets[@]}")"
+    fi
+done
+
+echo "=== Model organization plan for /models ==="
+echo ""
+total_moves=0
+for dir in "${DIRS[@]}"; do
+    echo "  ${dir}/"
+    mapfile -t dir_files <<< "${MODEL_FILES[${dir}]}"
+    for file in "${dir_files[@]}"; do
+        [[ -z "${file}" ]] && continue
+        echo "      ${file}"
+        total_moves=$((total_moves + 1))
+    done
+    # Sidecar metadata (e.g. ornith-1.0-35b-Q8_0.json) travels with the model.
+    if compose_exec test -f "/models/${dir}.json" 2>/dev/null; then
+        echo "      ${dir}.json"
+    fi
+    for proj in "${!PROJ_TARGETS[@]}"; do
+        if grep -qxF "${dir}" <<< "${PROJ_TARGETS[${proj}]}"; then
+            echo "      ${proj} (linked)"
+        fi
+    done
+done
+
+for name in "${COMPANIONS[@]}"; do
+    rel="${COMPANION_DEST[${name}]}"
+    echo "  ${rel%/*}/"
+    echo "      ${name} (companion)"
+    total_moves=$((total_moves + 1))
+done
+echo ""
+
+if [[ ${#UNMATCHED[@]} -gt 0 ]]; then
+    echo "Projectors with no matching model (left in /models, ignored by llama.cpp):"
+    for proj in "${UNMATCHED[@]}"; do
+        echo "  - ${proj}"
+    done
+    echo ""
+fi
+
+if [[ "${DRY_RUN}" == "true" ]]; then
+    echo "Dry run: nothing was moved."
+    exit 0
+fi
+
+confirm y "Move ${total_moves} file(s) into per-model directories and update models.ini?"
+
+# Move the models (and their sidecars) into their directories.
+for dir in "${DIRS[@]}"; do
+    compose_exec mkdir -p "/models/${dir}"
+    mapfile -t dir_files <<< "${MODEL_FILES[${dir}]}"
+    for file in "${dir_files[@]}"; do
+        [[ -z "${file}" ]] && continue
+        compose_exec mv "/models/${file}" "/models/${dir}/${file}"
+    done
+    if compose_exec test -f "/models/${dir}.json" 2>/dev/null; then
+        compose_exec mv "/models/${dir}.json" "/models/${dir}/${dir}.json"
+    fi
+done
+
+# Move each projector into the first model directory it belongs to, then
+# hardlink it into the others. Hardlinks avoid storing the same projector
+# twice; fall back to a copy if links are not allowed.
+plan_tsv=""
+mmproj_tsv=""
+for dir in "${DIRS[@]}"; do
+    mapfile -t dir_files <<< "${MODEL_FILES[${dir}]}"
+    for file in "${dir_files[@]}"; do
+        [[ -z "${file}" ]] && continue
+        plan_tsv+="M"$'\t'"/models/${file}"$'\t'"/models/${dir}/${file}"$'\n'
+    done
+done
+
+for proj in "${!PROJ_TARGETS[@]}"; do
+    mapfile -t targets <<< "${PROJ_TARGETS[${proj}]}"
+    src=""
+    for dir in "${targets[@]}"; do
+        [[ -z "${dir}" ]] && continue
+        dest="/models/${dir}/${proj}"
+        if [[ -z "${src}" ]]; then
+            compose_exec mv "/models/${proj}" "${dest}"
+            src="${dest}"
+            echo "Moved ${proj} -> ${dest}"
+        else
+            if ! compose_exec ln "${src}" "${dest}" 2>/dev/null; then
+                compose_exec cp "${src}" "${dest}"
+                echo "Copied ${proj} -> ${dest}"
+            else
+                echo "Linked ${proj} -> ${dest}"
+            fi
+        fi
+        mmproj_tsv+="P"$'\t'"/models/${proj}"$'\t'"${dest}"$'\n'
+    done
+done
+
+companion_tsv=""
+for name in "${COMPANIONS[@]}"; do
+    rel="${COMPANION_DEST[${name}]}"
+    compose_exec mkdir -p "/models/$(dirname "${rel}")"
+    compose_exec mv "/models/${name}" "/models/${rel}"
+    echo "Moved ${name} -> /models/${rel}"
+    companion_tsv+="C"$'\t'"/models/${name}"$'\t'"/models/${rel}"$'\n'
+done
+
+PYCODE=$(cat <<'PY'
+import os
+import re
+import sys
+
+ini = sys.argv[1]
+models = {}
+paths = {}
+for line in sys.stdin.read().splitlines():
+    if not line:
+        continue
+    kind, old, new = line.split("\t")
+    if kind == "M":
+        models[old] = new
+    else:
+        paths.setdefault(old, []).append(new)
+
+if not os.path.exists(ini):
+    print("SKIP")
+    raise SystemExit(0)
+
+out = []
+current_model = None
+option_re = re.compile(r"^(\s*(model|mmproj|lora|spec-draft-model)\s*=\s*)(.+?)(\s*)$")
+
+def resolve(key, old):
+    if key == "model":
+        return models.get(old)
+    candidates = paths.get(old, [])
+    if not candidates:
+        return None
+    if key == "mmproj" and current_model:
+        same_dir = os.path.join(os.path.dirname(current_model), os.path.basename(old))
+        if same_dir in candidates:
+            return same_dir
+    return candidates[0]
+
+for raw in open(ini).read().splitlines(True):
+    line = raw.rstrip("\n")
+    if line.lstrip().startswith("["):
+        current_model = None
+    m = option_re.match(line)
+    if m:
+        key = m.group(2)
+        parts = [p.strip() for p in m.group(3).split(",")]
+        changed = False
+        new_parts = []
+        for part in parts:
+            new = resolve(key, part)
+            if key == "model" and new:
+                current_model = new
+            if new:
+                new_parts.append(new)
+                changed = True
+            else:
+                new_parts.append(part)
+        if changed:
+            line = m.group(1) + ",".join(new_parts) + m.group(4)
+        raw = line + "\n"
+    out.append(raw)
+
+open(ini, "w").writelines(out)
+print("OK")
+PY
+)
+
+echo ""
+echo "Updating models.ini paths..."
+ini_backup=""
+if compose_exec test -f /models/models.ini 2>/dev/null; then
+    ini_backup="/models/models.ini.bak-$(date +%Y%m%d-%H%M%S)"
+    compose_exec cp /models/models.ini "${ini_backup}"
+fi
+ini_result=$(printf '%s' "${plan_tsv}${mmproj_tsv}${companion_tsv}" \
+    | compose_exec_stdin python3 -c "${PYCODE}" /models/models.ini) || ini_result="FAILED"
+case "${ini_result}" in
+    SKIP)
+        echo "No models.ini found; paths were not updated."
+        ;;
+    FAILED)
+        echo "⚠ Files were moved, but models.ini was NOT updated."
+        if [[ -n "${ini_backup}" ]]; then
+            echo "  Backup of the old file: ${ini_backup}"
+        fi
+        echo "  Fix the paths by hand, or move the files back."
+        ;;
+    *)
+        echo "✓ models.ini updated (backup: ${ini_backup})."
+        ;;
+esac
+
+echo ""
+echo "✓ Organized ${total_moves} file(s) into ${#DIRS[@]} model director(ies)."
+echo ""
+echo "Restart llama.cpp to pick up the new layout:"
+echo "  make restart"
+echo ""
