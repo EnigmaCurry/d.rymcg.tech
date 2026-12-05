@@ -164,7 +164,9 @@ split models and companion files.
 
 Interrupted downloads resume where they left off; a file that is already
 complete is skipped, and if a partial file is found you are offered resume,
-re-download, or skip.
+re-download, or skip. Stopping `make add-models` (Ctrl-C) also stops the
+download inside the container, and a download left over from a hard-killed
+run is stopped before a new one starts for the same file.
 
 For gated/private models, set `LLAMA_HF_TOKEN` in your `.env` file. It is
 passed to `curl` through its config stream, so it never appears in a

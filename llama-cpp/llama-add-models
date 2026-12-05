@@ -66,14 +66,6 @@ hf_curl() {
     fi
 }
 
-hf_curl_in_container() {
-    if [[ -n "${HF_TOKEN}" ]]; then
-        printf 'header = "Authorization: Bearer %s"\n' "${HF_TOKEN}" | compose_exec_stdin curl -K - "$@"
-    else
-        compose_exec curl "$@"
-    fi
-}
-
 # docker compose exec forwards stdin, which would eat the input of any
 # surrounding "while read" loop, so stdin is closed by default.
 compose_exec() {
@@ -97,6 +89,51 @@ human_size() {
         echo "${bytes} bytes"
     fi
 }
+
+# Escape a string so it can be used inside a pgrep/pkill -f regex.
+regex_escape() {
+    printf '%s' "$1" | sed 's/[][\\.*^$+?(){}|]/\\&/g'
+}
+
+# Regex matching the curl process that downloads RELPATH inside the
+# container. The leading ^curl keeps pgrep/pkill from matching itself.
+download_process_regex() {
+    printf '^curl .*-o /models/%s( |$)' "$(regex_escape "$1")"
+}
+
+download_running() {
+    compose_exec sh -c 'pgrep -f -- "$1" >/dev/null 2>&1' sh "$(download_process_regex "$1")"
+}
+
+stop_download() {
+    local regex
+    regex=$(download_process_regex "$1")
+    compose_exec sh -c '
+        pkill -f -- "$1" 2>/dev/null || true
+        sleep 1
+        pkill -9 -f -- "$1" 2>/dev/null || true
+        exit 0
+    ' sh "${regex}"
+}
+
+# docker compose exec -T does not forward Ctrl-C into the container, so an
+# interrupted download would keep running (and keep writing the partial
+# file). Kill it when the script is interrupted.
+ACTIVE_DEST=""
+DOWNLOAD_CLIENT=""
+stop_active_download() {
+    if [[ -n "${ACTIVE_DEST}" ]]; then
+        echo "" >&2
+        echo "Stopping the download of ${ACTIVE_DEST} in the container..." >&2
+        stop_download "${ACTIVE_DEST}" || true
+    fi
+    if [[ -n "${DOWNLOAD_CLIENT}" ]]; then
+        kill "${DOWNLOAD_CLIENT}" 2>/dev/null || true
+    fi
+}
+trap 'stop_active_download; exit 130' INT
+trap 'stop_active_download; exit 143' TERM
+trap 'stop_active_download; exit 129' HUP
 
 # URL-encode spaces in a repository path (rare, but valid on HF).
 url_path() {
@@ -123,6 +160,17 @@ download_file() {
 
     if [[ "${parent}" != "." ]]; then
         compose_exec mkdir -p "/models/${parent}"
+    fi
+
+    # A previous run that was killed hard (SIGKILL, closed terminal) can leave
+    # curl writing this file. Never let two downloads write the same file.
+    if download_running "${rel}"; then
+        echo "⚠ A download of ${rel} is already running in the container."
+        if confirm y "Stop it and continue?"; then
+            stop_download "${rel}"
+        else
+            return 0
+        fi
     fi
 
     # Check if the file is already there. A complete file is skipped; a
@@ -185,8 +233,24 @@ download_file() {
     fi
 
     # -C - resumes an interrupted download instead of starting over.
-    if ! hf_curl_in_container -L -f --progress-bar --retry 3 --retry-delay 5 -C - \
-            -o "${dest}" "${url}"; then
+    # Run the download as a background job and wait for it: bash defers traps
+    # while a foreground command runs, and the docker compose client does not
+    # exit on Ctrl-C, so a foreground exec would never let the trap fire.
+    local rc=0
+    ACTIVE_DEST="${rel}"
+    if [[ -n "${HF_TOKEN}" ]]; then
+        printf 'header = "Authorization: Bearer %s"\n' "${HF_TOKEN}" \
+            | compose_exec_stdin curl -L -f --progress-bar --retry 3 --retry-delay 5 \
+                -C - -o "${dest}" "${url}" &
+    else
+        compose_exec curl -L -f --progress-bar --retry 3 --retry-delay 5 \
+            -C - -o "${dest}" "${url}" &
+    fi
+    DOWNLOAD_CLIENT=$!
+    wait "${DOWNLOAD_CLIENT}" || rc=$?
+    DOWNLOAD_CLIENT=""
+    ACTIVE_DEST=""
+    if (( rc != 0 )); then
         fault "Download failed: ${rel}"
     fi
 
