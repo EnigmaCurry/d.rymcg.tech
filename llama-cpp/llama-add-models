@@ -142,16 +142,30 @@ download_file() {
             detail=" of $(human_size "${remote_size}")"
         fi
         echo "⚠ ${rel} already exists ($(human_size "${local_size}")${detail})."
-        local action="1"
+        local action=""
         if [[ -n "${remote_size}" && "${local_size}" -gt "${remote_size}" ]]; then
             # Bigger than the file on the server: nothing to resume.
             action="2"
+        elif [[ ! -t 0 && -z "${remote_size}" ]]; then
+            # Cannot tell whether a partial file is complete. Leave it alone
+            # rather than failing on an unsupported resume.
+            echo "Kept the existing file (the server did not report a size)."
+            echo "Delete ${rel} and download again to replace it."
+            return 0
         elif [[ -t 0 ]]; then
             echo "  1) Resume the partial download (default)"
             echo "  2) Delete it and download again"
             echo "  3) Skip this file"
-            read -e -p "Choose [1]: " action || true
-            action="${action:-1}"
+            while true; do
+                read -e -p "Choose [1]: " action || { action="1"; break; }
+                action="${action:-1}"
+                case "${action}" in
+                    1|2|3) break ;;
+                    *) echo "Enter 1, 2 or 3." ;;
+                esac
+            done
+        else
+            action="1"
         fi
         case "${action}" in
             2)
@@ -397,17 +411,51 @@ is_companion_file() {
     ## is_companion_file NAME → true if the file is not a model on its own.
     ## llama.cpp lists every root-level .gguf as a model, so these must not be
     ## left loose. Projectors are handled separately and live at the root.
-    local name="${1,,}"
-    [[ "${name}" == mmproj* ]] && return 1
-    [[ "${name}" == mtp-* || "${name}" == dspark-* || "${name}" == dflash-* ]] && return 0
-    [[ "${name}" =~ (^|[-_.])(lora|adapter|adapters)([-_.]|$) ]] && return 0
-    [[ "${name}" =~ imatrix ]] && return 0
-    return 1
+    ## Only names that END in -lora/-adapter count, so a real model called
+    ## "...-LoRA-merged.gguf" is not hidden.
+    local name="${1%.gguf}"
+    local restore=0
+    [[ "${name,,}" == mmproj* ]] && return 1
+    shopt -q nocasematch || restore=1
+    shopt -s nocasematch
+    local rc=1
+    if [[ "${name}" =~ ^(mtp|dspark|dflash)[-_.] ]]; then
+        rc=0
+    elif [[ "${name}" =~ [-_.](lora|adapters?)([-_.](bf16|f16|f32))?$ ]]; then
+        rc=0
+    elif [[ "${name}" =~ ^imatrix([-_.]|$) ]]; then
+        rc=0
+    fi
+    (( restore )) && shopt -u nocasematch
+    return ${rc}
 }
 
 is_draft_file() {
-    local name="${1,,}"
-    [[ "${name}" == mtp-* || "${name}" == dspark-* || "${name}" == dflash-* ]]
+    local name="${1%.gguf}"
+    local restore=0
+    shopt -q nocasematch || restore=1
+    shopt -s nocasematch
+    local rc=1
+    [[ "${name}" =~ ^(mtp|dspark|dflash)[-_.] ]] && rc=0
+    (( restore )) && shopt -u nocasematch
+    return ${rc}
+}
+
+companion_base() {
+    ## companion_base FILE → the model name a companion belongs to.
+    local base="${1%.gguf}"
+    local restore=0
+    shopt -q nocasematch || restore=1
+    shopt -s nocasematch
+    if [[ "${base}" =~ ^(mtp|dspark|dflash)[-_.](.*)$ ]]; then
+        base="${BASH_REMATCH[2]}"
+    elif [[ "${base}" =~ (.*)[-_.](lora|adapters?)([-_.](bf16|f16|f32))?$ ]]; then
+        base="${BASH_REMATCH[1]}"
+    elif [[ "${base}" =~ (.*)[-_.]imatrix.*$ ]]; then
+        base="${BASH_REMATCH[1]}"
+    fi
+    (( restore )) && shopt -u nocasematch
+    echo "${base}"
 }
 
 candidate_model_dirs() {
@@ -434,13 +482,9 @@ choose_companion_dir() {
     ## models already in /models; asks when that is ambiguous.
     local repo="$1"
     local name="${2##*/}"
-    local base="${name%.gguf}"
     local derived
-    derived=$(echo "${base}" \
-        | sed -E 's/[-_.](lora|adapter|adapters)//Ig' \
-        | sed -E 's/^(mtp|dspark|dflash)[-_]//I' \
-        | sed -E 's/[-_.]imatrix.*$//I')
-    [[ -z "${derived}" ]] && derived="${base}"
+    derived=$(companion_base "${name}")
+    [[ -z "${derived}" ]] && derived="${name%.gguf}"
 
     local choices=()
     mapfile -t choices < <(candidate_model_dirs "${repo}" | sort -u)
@@ -553,7 +597,7 @@ download_group() {
             sub(/.*\//, "", name)
             if (name ~ /mmproj/) next
             if (name ~ /^(mtp-|dspark-|dflash-)/) next
-            if (name ~ /(^|[-_.])(lora|adapter|adapters)([-_.]|$)/) next
+            if (name ~ /(^|[-_.])(lora|adapters?)([-_.](bf16|f16|f32))?$/) next
             if (name ~ /-00001-of-/) { print $1; found = 1; exit }
             if (fallback == "") fallback = $1
         }

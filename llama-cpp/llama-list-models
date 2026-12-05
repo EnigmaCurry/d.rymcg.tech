@@ -93,6 +93,27 @@ human_size() {
     fi
 }
 
+is_companion_file() {
+    ## Projectors, LoRA adapters and draft files are not models.
+    ## Only names that END in -lora/-adapter count, so a real model called
+    ## "...-LoRA-merged.gguf" is still listed.
+    local name="${1%.gguf}"
+    local restore=0
+    [[ "${name,,}" == mmproj* ]] && return 0
+    shopt -q nocasematch || restore=1
+    shopt -s nocasematch
+    local rc=1
+    if [[ "${name}" =~ ^(mtp|dspark|dflash)[-_.] ]]; then
+        rc=0
+    elif [[ "${name}" =~ [-_.](lora|adapters?)([-_.](bf16|f16|f32))?$ ]]; then
+        rc=0
+    elif [[ "${name}" =~ ^imatrix([-_.]|$) ]]; then
+        rc=0
+    fi
+    (( restore )) && shopt -u nocasematch
+    return ${rc}
+}
+
 # List every .gguf in /models/ (flat files and subdirectories), then collapse
 # the shards of a split model into a single entry.
 mapfile -t entries < <(${COMPOSE} exec -T "${SERVICE}" \
@@ -110,14 +131,10 @@ for entry in "${entries[@]}"; do
     [[ -z "${rel}" ]] && continue
 
     file="${rel##*/}"
-    file_lc="${file,,}"
     # Vision projectors and companion files (LoRA, draft, imatrix) are not
     # models on their own.
-    [[ "${file_lc}" == mmproj* ]] && continue
     [[ "${rel}" == */adapters/* ]] && continue
-    [[ "${file_lc}" == mtp-* || "${file_lc}" == dspark-* || "${file_lc}" == dflash-* ]] && continue
-    [[ "${file_lc}" =~ (^|[-_.])(lora|adapter|adapters)([-_.]|$) ]] && continue
-    [[ "${file_lc}" =~ imatrix ]] && continue
+    is_companion_file "${file}" && continue
 
     if [[ "${rel}" == */* ]]; then
         dir="${rel%/*}"

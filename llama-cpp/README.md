@@ -229,10 +229,13 @@ make delete-models
 ```
 
 Interactive multi-select menu to remove models from `/models/`. Deleting a
-model removes all of its shards, its vision projector, its `adapters/`
-folder and its directory. If the models preset is enabled
+model removes all of its shards; when it was the last model in its folder,
+the projector, `adapters/` folder and folder itself go too. If several
+quants share one folder, the shared files are kept until the last of them is
+deleted. If the models preset is enabled
 (`LLAMA_MODELS_PRESET_ENABLED=true`), the matching `models.ini` section is
-removed too, whether it is found by its `model` path or by its name.
+removed too, whether it is found by its `model` path or by its name. Any
+remaining section that points at a file that no longer exists is reported.
 
 After deleting a model that was currently loaded, run `make restart`
 to update llama.cpp.

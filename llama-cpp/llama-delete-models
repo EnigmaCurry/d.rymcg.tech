@@ -75,6 +75,27 @@ human_size() {
     fi
 }
 
+is_companion_file() {
+    ## Projectors, LoRA adapters and draft files are not models.
+    ## Only names that END in -lora/-adapter count, so a real model called
+    ## "...-LoRA-merged.gguf" is still deletable.
+    local name="${1%.gguf}"
+    local restore=0
+    [[ "${name,,}" == mmproj* ]] && return 0
+    shopt -q nocasematch || restore=1
+    shopt -s nocasematch
+    local rc=1
+    if [[ "${name}" =~ ^(mtp|dspark|dflash)[-_.] ]]; then
+        rc=0
+    elif [[ "${name}" =~ [-_.](lora|adapters?)([-_.](bf16|f16|f32))?$ ]]; then
+        rc=0
+    elif [[ "${name}" =~ ^imatrix([-_.]|$) ]]; then
+        rc=0
+    fi
+    (( restore )) && shopt -u nocasematch
+    return ${rc}
+}
+
 mapfile -t entries < <(compose_exec \
     find /models -maxdepth 4 -type f -name '*.gguf' -printf '%P\t%s\n' 2>/dev/null | sort)
 
@@ -90,14 +111,10 @@ for entry in "${entries[@]}"; do
     [[ -z "${rel}" ]] && continue
 
     file="${rel##*/}"
-    file_lc="${file,,}"
     # Never offer projectors or companion files (LoRA, draft, imatrix) for
     # deletion on their own; they go with their model.
-    [[ "${file_lc}" == mmproj* ]] && continue
     [[ "${rel}" == */adapters/* ]] && continue
-    [[ "${file_lc}" == mtp-* || "${file_lc}" == dspark-* || "${file_lc}" == dflash-* ]] && continue
-    [[ "${file_lc}" =~ (^|[-_.])(lora|adapter|adapters)([-_.]|$) ]] && continue
-    [[ "${file_lc}" =~ imatrix ]] && continue
+    is_companion_file "${file}" && continue
 
     if [[ "${rel}" == */* ]]; then
         dir="${rel%/*}"
@@ -205,22 +222,42 @@ for key in "${selected_keys[@]}"; do
     if [[ "${dir}" == "." ]]; then
         compose_exec rm -f "/models/${base}.json"
     else
-        # One directory per model: remove the projector, adapters and
-        # sidecar metadata that live with it, then prune the directory.
-        compose_exec sh -c '
+        # A folder can hold several quants that share one projector and one
+        # adapters/ folder. Only clean those up when no other model is left.
+        others=$(compose_exec sh -c '
             dir="/models/$1"
-            rm -f "$dir"/mmproj*.gguf "$dir"/*.json
-            rm -rf "$dir"/adapters
-        ' sh "${dir}"
-        deleted_names+=("${dir}")
-
-        if compose_exec rmdir "/models/${dir}" 2>/dev/null; then
-            deleted_dirs+=("/models/${dir}")
-            parent=$(dirname "/models/${dir}")
-            while [[ "${parent}" == /models/* ]] && \
-                    compose_exec rmdir "${parent}" 2>/dev/null; do
-                parent=$(dirname "${parent}")
+            n=0
+            for f in "$dir"/*.gguf; do
+                [ -e "$f" ] || continue
+                b=$(basename "$f")
+                case "$b" in
+                    [Mm][Mm][Pp][Rr][Oo][Jj]*) continue ;;
+                    [Mm][Tt][Pp][-_]*|[Dd][Ss][Pp][Aa][Rr][Kk][-_]*|[Dd][Ff][Ll][Aa][Ss][Hh][-_]*) continue ;;
+                esac
+                n=$((n + 1))
             done
+            echo "$n"
+        ' sh "${dir}")
+
+        if [[ "${others}" == "0" ]]; then
+            # Last model in this folder: remove what belonged to it.
+            compose_exec sh -c '
+                dir="/models/$1"
+                rm -f "$dir"/mmproj*.gguf "$dir"/*.json
+                rm -rf "$dir"/adapters
+            ' sh "${dir}"
+            deleted_names+=("${dir}")
+
+            if compose_exec rmdir "/models/${dir}" 2>/dev/null; then
+                deleted_dirs+=("/models/${dir}")
+                parent=$(dirname "/models/${dir}")
+                while [[ "${parent}" == /models/* ]] && \
+                        compose_exec rmdir "${parent}" 2>/dev/null; do
+                    parent=$(dirname "${parent}")
+                done
+            fi
+        else
+            echo "Kept the projector/adapters in /models/${dir}/ (${others} other model(s) still there)."
         fi
     fi
 done
@@ -272,15 +309,35 @@ if removed > 0:
         c.write(f)
 
 print(removed)
+
+# Warn about sections whose paths no longer exist (e.g. a shared projector
+# that was stored under another model's folder).
+seen = set()
+for section in c.sections():
+    for key in ("model", "mmproj", "lora", "spec-draft-model"):
+        for part in c[section].get(key, "").split(","):
+            path = part.strip()
+            if not path.startswith("/models/"):
+                continue
+            if os.path.exists(path) or path in seen:
+                continue
+            seen.add(path)
+            print("MISSING " + path)
 PY
 )
-    deleted_ini=${INI_SECTION_REMOVED:-0}
+    deleted_ini=$(printf '%s\n' "${INI_SECTION_REMOVED}" | head -1)
+    missing_paths=$(printf '%s\n' "${INI_SECTION_REMOVED}" | grep '^MISSING ' || true)
 fi
 
 echo ""
 echo "✓ Deleted ${#selected_keys[@]} model(s)."
 if [[ ${deleted_ini:-0} -gt 0 ]]; then
     echo "✓ Removed ${deleted_ini} section(s) from models.ini."
+fi
+if [[ -n "${missing_paths:-}" ]]; then
+    echo ""
+    echo "⚠ Some models.ini sections point at files that no longer exist:"
+    printf '%s\n' "${missing_paths}" | sed 's/^MISSING /  - /'
 fi
 echo ""
 echo "NOTE: If you deleted a model that was currently loaded,"

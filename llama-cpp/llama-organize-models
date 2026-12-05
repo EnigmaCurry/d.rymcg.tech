@@ -85,24 +85,50 @@ name_tokens() {
 }
 
 is_draft_name() {
-    local n="${1,,}"
-    [[ "${n}" == mtp-* || "${n}" == dspark-* || "${n}" == dflash-* ]]
+    local n="${1%.gguf}"
+    local restore=0
+    shopt -q nocasematch || restore=1
+    shopt -s nocasematch
+    local rc=1
+    [[ "${n}" =~ ^(mtp|dspark|dflash)[-_.] ]] && rc=0
+    (( restore )) && shopt -u nocasematch
+    return ${rc}
 }
 
 is_companion_name() {
-    local n="${1,,}"
-    is_draft_name "${n}" && return 0
-    [[ "${n}" =~ (^|[-_.])(lora|adapter|adapters)([-_.]|$) ]] && return 0
-    [[ "${n}" =~ imatrix ]] && return 0
-    return 1
+    local n="${1%.gguf}"
+    local restore=0
+    [[ "${n,,}" == mmproj* ]] && return 1
+    shopt -q nocasematch || restore=1
+    shopt -s nocasematch
+    local rc=1
+    if [[ "${n}" =~ ^(mtp|dspark|dflash)[-_.] ]]; then
+        rc=0
+    elif [[ "${n}" =~ [-_.](lora|adapters?)([-_.](bf16|f16|f32))?$ ]]; then
+        rc=0
+    elif [[ "${n}" =~ ^imatrix([-_.]|$) ]]; then
+        rc=0
+    fi
+    (( restore )) && shopt -u nocasematch
+    return ${rc}
 }
 
 companion_base() {
     ## companion_base FILE → the model name a companion belongs to.
-    echo "${1%.gguf}" \
-        | sed -E -e 's/[-_.](lora|adapter|adapters)//Ig' \
-        | sed -E -e 's/^(mtp|dspark|dflash)[-_]//I' \
-        | sed -E -e 's/[-_.]imatrix.*$//I'
+    ## Case-insensitive without GNU sed's I flag.
+    local base="${1%.gguf}"
+    local restore=0
+    shopt -q nocasematch || restore=1
+    shopt -s nocasematch
+    if [[ "${base}" =~ ^(mtp|dspark|dflash)[-_.](.*)$ ]]; then
+        base="${BASH_REMATCH[2]}"
+    elif [[ "${base}" =~ (.*)[-_.](lora|adapters?)([-_.](bf16|f16|f32))?$ ]]; then
+        base="${BASH_REMATCH[1]}"
+    elif [[ "${base}" =~ (.*)[-_.]imatrix.*$ ]]; then
+        base="${BASH_REMATCH[1]}"
+    fi
+    (( restore )) && shopt -u nocasematch
+    echo "${base}"
 }
 
 mapfile -t entries < <(compose_exec find /models -maxdepth 1 -type f -name '*.gguf' -printf '%f\n' | sort)
@@ -343,7 +369,20 @@ if not os.path.exists(ini):
 
 out = []
 current_model = None
-option_re = re.compile(r"^(\s*(model|mmproj|lora|spec-draft-model)\s*=\s*)(\S+)(\s*)$")
+option_re = re.compile(r"^(\s*(model|mmproj|lora|spec-draft-model)\s*=\s*)(.+?)(\s*)$")
+
+def resolve(key, old):
+    if key == "model":
+        return models.get(old)
+    candidates = paths.get(old, [])
+    if not candidates:
+        return None
+    if key == "mmproj" and current_model:
+        same_dir = os.path.join(os.path.dirname(current_model), os.path.basename(old))
+        if same_dir in candidates:
+            return same_dir
+    return candidates[0]
+
 for raw in open(ini).read().splitlines(True):
     line = raw.rstrip("\n")
     if line.lstrip().startswith("["):
@@ -351,22 +390,20 @@ for raw in open(ini).read().splitlines(True):
     m = option_re.match(line)
     if m:
         key = m.group(2)
-        old = m.group(3)
-        new = None
-        if key == "model":
-            new = models.get(old)
-            if new:
+        parts = [p.strip() for p in m.group(3).split(",")]
+        changed = False
+        new_parts = []
+        for part in parts:
+            new = resolve(key, part)
+            if key == "model" and new:
                 current_model = new
-        else:
-            candidates = paths.get(old, [])
-            if candidates:
-                if key == "mmproj" and current_model:
-                    same_dir = os.path.join(os.path.dirname(current_model), os.path.basename(old))
-                    if same_dir in candidates:
-                        new = same_dir
-                new = new or candidates[0]
-        if new:
-            line = m.group(1) + new + m.group(4)
+            if new:
+                new_parts.append(new)
+                changed = True
+            else:
+                new_parts.append(part)
+        if changed:
+            line = m.group(1) + ",".join(new_parts) + m.group(4)
         raw = line + "\n"
     out.append(raw)
 
