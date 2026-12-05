@@ -66,8 +66,15 @@ if [[ "${service_found}" != "true" ]]; then
 fi
 
 if [[ "${JSON_OUTPUT}" == "true" ]]; then
-    # Fetch models from the API for JSON output
-    models_json=$(${COMPOSE} exec -T "${SERVICE}" curl -s http://localhost:8080/v1/models 2>/dev/null || true)
+    # Fetch models from the API for JSON output. The API key is already in the
+    # container's environment (LLAMA_API_KEY), so it never appears in argv.
+    models_json=$(${COMPOSE} exec -T "${SERVICE}" sh -c '
+        if [ -n "${LLAMA_API_KEY:-}" ]; then
+            curl -s -H "Authorization: Bearer ${LLAMA_API_KEY}" http://localhost:8080/v1/models
+        else
+            curl -s http://localhost:8080/v1/models
+        fi
+    ' 2>/dev/null || true)
     if [[ -z "${models_json}" ]]; then
         fault "Could not query the API. Is the server running?"
     fi
