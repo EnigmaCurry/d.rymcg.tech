@@ -240,7 +240,7 @@ download_file() {
     ACTIVE_DEST="${rel}"
     if [[ -n "${HF_TOKEN}" ]]; then
         printf 'header = "Authorization: Bearer %s"\n' "${HF_TOKEN}" \
-            | compose_exec_stdin curl -L -f --progress-bar --retry 3 --retry-delay 5 \
+            | compose_exec_stdin curl -K - -L -f --progress-bar --retry 3 --retry-delay 5 \
                 -C - -o "${dest}" "${url}" &
     else
         compose_exec curl -L -f --progress-bar --retry 3 --retry-delay 5 \

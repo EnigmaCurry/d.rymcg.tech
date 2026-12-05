@@ -224,26 +224,28 @@ for key in "${selected_keys[@]}"; do
     else
         # A folder can hold several quants that share one projector and one
         # adapters/ folder. Only clean those up when no other model is left.
-        others=$(compose_exec sh -c '
-            dir="/models/$1"
-            n=0
-            for f in "$dir"/*.gguf; do
+        # Companion files (LoRA, imatrix, draft) do not count as models.
+        others=0
+        mapfile -t remaining < <(compose_exec sh -c '
+            for f in "$1"/*.gguf; do
                 [ -e "$f" ] || continue
-                b=$(basename "$f")
-                case "$b" in
-                    [Mm][Mm][Pp][Rr][Oo][Jj]*) continue ;;
-                    [Mm][Tt][Pp][-_]*|[Dd][Ss][Pp][Aa][Rr][Kk][-_]*|[Dd][Ff][Ll][Aa][Ss][Hh][-_]*) continue ;;
-                esac
-                n=$((n + 1))
+                basename "$f"
             done
-            echo "$n"
-        ' sh "${dir}")
+        ' sh "/models/${dir}")
+        if [[ ${#remaining[@]} -gt 0 ]]; then
+            for remaining_name in "${remaining[@]}"; do
+                [[ -z "${remaining_name}" ]] && continue
+                is_companion_file "${remaining_name}" && continue
+                others=$((others + 1))
+            done
+        fi
 
-        if [[ "${others}" == "0" ]]; then
-            # Last model in this folder: remove what belonged to it.
+        if [[ "${others}" -eq 0 ]]; then
+            # Last model in this folder: remove it and the companions that
+            # belong to it (projector, drafts, loose LoRA/imatrix files).
             compose_exec sh -c '
                 dir="/models/$1"
-                rm -f "$dir"/mmproj*.gguf "$dir"/*.json
+                rm -f "$dir"/*.gguf "$dir"/*.json
                 rm -rf "$dir"/adapters
             ' sh "${dir}"
             deleted_names+=("${dir}")

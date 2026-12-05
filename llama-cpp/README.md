@@ -232,9 +232,9 @@ make delete-models
 
 Interactive multi-select menu to remove models from `/models/`. Deleting a
 model removes all of its shards; when it was the last model in its folder,
-the projector, `adapters/` folder and folder itself go too. If several
-quants share one folder, the shared files are kept until the last of them is
-deleted. If the models preset is enabled
+the projector, adapters, loose companion files and the folder itself go too.
+If several quants share one folder, the shared files are kept until the last
+of them is deleted. If the models preset is enabled
 (`LLAMA_MODELS_PRESET_ENABLED=true`), the matching `models.ini` section is
 removed too, whether it is found by its `model` path or by its name. Any
 remaining section that points at a file that no longer exists is reported.
