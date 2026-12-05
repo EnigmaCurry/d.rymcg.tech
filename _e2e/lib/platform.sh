@@ -991,7 +991,9 @@ code=\$(curl -sk --resolve \${host}:443:127.0.0.1 -o /dev/null -w '%{http_code}'
   -d \"\$(python3 -c 'import json,sys; print(json.dumps({\"title\":\"e2e-ssh\",\"key\":sys.stdin.read().strip()}))' < \"\${key}.pub\")\" \
   -X POST \"https://\${host}/api/v1/user/keys\")
 test \"\${code}\" = 201
-GIT_SSH_COMMAND=\"ssh -n -i \${key} -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null\" \
+## No -n: that redirects stdin from /dev/null, so git-receive-pack never
+## gets the pack. BatchMode keeps the prompt from blocking.
+GIT_SSH_COMMAND=\"ssh -i \${key} -p 2222 -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null\" \
   git -C \"\${d}\" push \"ssh://git@\${host}:2222/ak-member/\${repo}.git\" main
 clone=\$(mktemp -d)
 git ${skip_tls:+-c http.sslVerify=false }clone --quiet \"https://ak-member:\${token}@\${host}/ak-member/\${repo}.git\" \"\${clone}\"
