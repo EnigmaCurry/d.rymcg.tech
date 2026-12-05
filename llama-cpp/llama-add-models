@@ -68,13 +68,20 @@ hf_curl() {
 
 hf_curl_in_container() {
     if [[ -n "${HF_TOKEN}" ]]; then
-        printf 'header = "Authorization: Bearer %s"\n' "${HF_TOKEN}" | compose_exec curl -K - "$@"
+        printf 'header = "Authorization: Bearer %s"\n' "${HF_TOKEN}" | compose_exec_stdin curl -K - "$@"
     else
         compose_exec curl "$@"
     fi
 }
 
+# docker compose exec forwards stdin, which would eat the input of any
+# surrounding "while read" loop, so stdin is closed by default.
 compose_exec() {
+    ${COMPOSE} exec -T "${SERVICE}" "$@" < /dev/null
+}
+
+# Variant that keeps stdin, for callers that pipe data into the command.
+compose_exec_stdin() {
     ${COMPOSE} exec -T "${SERVICE}" "$@"
 }
 
@@ -98,9 +105,11 @@ url_path() {
 
 remote_size_of() {
     ## remote_size_of URL → Content-Length of the final object, if reported.
+    ## An empty result means "unknown"; callers must cope with that.
     hf_curl -sIL "$1" 2>/dev/null \
         | tr -d '\r' \
-        | awk 'tolower($1) == "content-length:" { size = $2 } END { print size }'
+        | awk 'tolower($1) == "content-length:" { size = $2 } END { print size }' \
+        || true
 }
 
 download_file() {
@@ -133,15 +142,29 @@ download_file() {
             detail=" of $(human_size "${remote_size}")"
         fi
         echo "⚠ ${rel} already exists ($(human_size "${local_size}")${detail})."
-        if ! confirm y "Resume or overwrite?"; then
-            return 0
-        fi
+        local action="1"
         if [[ -n "${remote_size}" && "${local_size}" -gt "${remote_size}" ]]; then
-            compose_exec rm -f "${dest}"
+            # Bigger than the file on the server: nothing to resume.
+            action="2"
+        elif [[ -t 0 ]]; then
+            echo "  1) Resume the partial download (default)"
+            echo "  2) Delete it and download again"
+            echo "  3) Skip this file"
+            read -e -p "Choose [1]: " action || true
+            action="${action:-1}"
         fi
+        case "${action}" in
+            2)
+                compose_exec rm -f "${dest}"
+                local_size=0
+                ;;
+            3)
+                return 0
+                ;;
+        esac
     fi
 
-    if [[ -n "${remote_size}" && "${local_size}" -lt "${remote_size}" ]]; then
+    if [[ -n "${local_size}" && "${local_size}" -gt 0 && -n "${remote_size}" && "${local_size}" -lt "${remote_size}" ]]; then
         echo "Resuming ${rel}..."
     else
         echo "Downloading ${rel}..."
@@ -206,8 +229,11 @@ download_loose_file() {
     # Split GGUFs at the repository root: fetch the whole set into one dir.
     if [[ "${base}" =~ ^(.*)-[0-9]{5}-of-[0-9]{5}$ ]]; then
         base="${BASH_REMATCH[1]}"
-        local shard
-        while IFS=$'\t' read -r shard _size; do
+        local shard shard_line
+        local shard_lines=()
+        mapfile -t shard_lines < "${TREE}"
+        for shard_line in "${shard_lines[@]}"; do
+            shard="${shard_line%%$'\t'*}"
             [[ "${shard}" == */* ]] && continue
             [[ "${shard}" == "${base}-"*"-of-"*.gguf ]] || continue
             download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${shard}")" \
@@ -215,7 +241,7 @@ download_loose_file() {
             if [[ "${shard##*/}" == *-00001-of-*.gguf ]]; then
                 model_file="${base}/${shard##*/}"
             fi
-        done < "${TREE}"
+        done
         [[ -z "${model_file}" ]] && model_file="${base}/${name}"
     else
         dest="${base}/${name}"
@@ -474,9 +500,10 @@ print_menu() {
     local idx
     for idx in "${!GROUP_KEYS[@]}"; do
         local dir="${GROUP_KEYS[${idx}]}"
-        local dest="${dir//\//-}"
+        local dest
+        dest=$(model_dir_name "${HF_REPO}" "${dir}")
         local note=""
-        [[ "${dest}" != "${dir}" ]] && note=" → /models/${dest}"
+        [[ "${dest}" != "${dir}" ]] && note=" → ${dest}/"
         printf "  %2d) %s/%s  (%d file%s, %s)\n" \
             "${i}" "${dir}" "${note}" \
             "${GROUP_COUNT[${idx}]}" \
@@ -520,7 +547,18 @@ download_group() {
     done
 
     local first_shard
-    first_shard=$(awk -F'\t' -v prefix="${dir}/" 'index($1, prefix) == 1 { print $1; exit }' "${TREE}")
+    first_shard=$(awk -F'\t' -v prefix="${dir}/" '
+        index($1, prefix) == 1 {
+            name = tolower($1)
+            sub(/.*\//, "", name)
+            if (name ~ /mmproj/) next
+            if (name ~ /^(mtp-|dspark-|dflash-)/) next
+            if (name ~ /(^|[-_.])(lora|adapter|adapters)([-_.]|$)/) next
+            if (name ~ /-00001-of-/) { print $1; found = 1; exit }
+            if (fallback == "") fallback = $1
+        }
+        END { if (!found && fallback != "") print fallback }
+    ' "${TREE}")
     echo ""
     echo "Model directory: /models/${dest_dir}/"
     echo "Add this section to models.ini (make manage-model-configs):"

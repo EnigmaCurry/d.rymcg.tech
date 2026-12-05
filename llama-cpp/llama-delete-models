@@ -3,8 +3,8 @@
 ## llama-delete-models SERVICE [ENV_FILE]
 ## Lists all .gguf models in /models/ (flat files and per-model
 ## subdirectories), lets the user select 1 or more to delete.
-## All shards of a split model are deleted together, and the model's
-## directory is removed when it becomes empty.
+## All shards of a split model are deleted together, along with its vision
+## projector, adapters/ folder and directory.
 ## Also removes corresponding sections from models.ini if the preset file
 ## is enabled.
 
@@ -28,6 +28,16 @@ else
     COMPOSE="docker compose"
     DOTENV="${BIN}/dotenv get"
 fi
+
+# docker compose exec forwards stdin, which would eat the input of a
+# surrounding "while read" loop, so stdin is closed unless it is needed.
+compose_exec() {
+    ${COMPOSE} exec -T "${SERVICE}" "$@" < /dev/null
+}
+
+compose_exec_stdin() {
+    ${COMPOSE} exec -T "${SERVICE}" "$@"
+}
 
 # Get models_preset_enabled
 MODELS_PRESET_ENABLED=$(${DOTENV} LLAMA_MODELS_PRESET_ENABLED 2>/dev/null || echo "true")
@@ -65,7 +75,7 @@ human_size() {
     fi
 }
 
-mapfile -t entries < <(${COMPOSE} exec -T "${SERVICE}" \
+mapfile -t entries < <(compose_exec \
     find /models -maxdepth 4 -type f -name '*.gguf' -printf '%P\t%s\n' 2>/dev/null | sort)
 
 declare -A model_size=()
@@ -81,8 +91,13 @@ for entry in "${entries[@]}"; do
 
     file="${rel##*/}"
     file_lc="${file,,}"
-    # Never offer the vision projectors for deletion on their own.
+    # Never offer projectors or companion files (LoRA, draft, imatrix) for
+    # deletion on their own; they go with their model.
     [[ "${file_lc}" == mmproj* ]] && continue
+    [[ "${rel}" == */adapters/* ]] && continue
+    [[ "${file_lc}" == mtp-* || "${file_lc}" == dspark-* || "${file_lc}" == dflash-* ]] && continue
+    [[ "${file_lc}" =~ (^|[-_.])(lora|adapter|adapters)([-_.]|$) ]] && continue
+    [[ "${file_lc}" =~ imatrix ]] && continue
 
     if [[ "${rel}" == */* ]]; then
         dir="${rel%/*}"
@@ -172,23 +187,38 @@ confirm n "Delete ${#selected_keys[@]} model(s)?"
 
 deleted_files=()
 deleted_dirs=()
+deleted_names=()
 
 for key in "${selected_keys[@]}"; do
     dir="${key%%|*}"
-    while IFS= read -r rel; do
+    base="${key#*|}"
+    deleted_names+=("${base}")
+
+    mapfile -t paths <<< "${model_paths[${key}]}"
+    for rel in "${paths[@]}"; do
         [[ -z "${rel}" ]] && continue
         echo "Deleting ${rel}..."
-        ${COMPOSE} exec -T "${SERVICE}" rm -f "/models/${rel}"
+        compose_exec rm -f "/models/${rel}"
         deleted_files+=("/models/${rel}")
-    done <<< "${model_paths[${key}]}"
+    done
 
-    # Remove the now-empty parent directory (but never /models itself).
-    if [[ "${dir}" != "." ]]; then
-        if ${COMPOSE} exec -T "${SERVICE}" rmdir "/models/${dir}" 2>/dev/null; then
+    if [[ "${dir}" == "." ]]; then
+        compose_exec rm -f "/models/${base}.json"
+    else
+        # One directory per model: remove the projector, adapters and
+        # sidecar metadata that live with it, then prune the directory.
+        compose_exec sh -c '
+            dir="/models/$1"
+            rm -f "$dir"/mmproj*.gguf "$dir"/*.json
+            rm -rf "$dir"/adapters
+        ' sh "${dir}"
+        deleted_names+=("${dir}")
+
+        if compose_exec rmdir "/models/${dir}" 2>/dev/null; then
             deleted_dirs+=("/models/${dir}")
             parent=$(dirname "/models/${dir}")
             while [[ "${parent}" == /models/* ]] && \
-                    ${COMPOSE} exec -T "${SERVICE}" rmdir "${parent}" 2>/dev/null; do
+                    compose_exec rmdir "${parent}" 2>/dev/null; do
                 parent=$(dirname "${parent}")
             done
         fi
@@ -197,8 +227,8 @@ done
 
 # Remove sections from models.ini if preset is enabled
 if [[ "${MODELS_PRESET_ENABLED}" == "true" ]]; then
-    ini_args=("${deleted_files[@]}" "--dirs" "${deleted_dirs[@]}")
-    INI_SECTION_REMOVED=$(${COMPOSE} exec -T "${SERVICE}" python3 - "${ini_args[@]}" <<'PY' 2>/dev/null || echo "0"
+    ini_args=("${deleted_files[@]}" "--dirs" "${deleted_dirs[@]}" "--names" "${deleted_names[@]}")
+    INI_SECTION_REMOVED=$(compose_exec_stdin python3 - "${ini_args[@]}" <<'PY' 2>/dev/null || echo "0"
 import configparser
 import os
 import sys
@@ -208,14 +238,18 @@ if not os.path.exists(ini_path):
     print("0")
     raise SystemExit(0)
 
-args = sys.argv[1:]
-if "--dirs" in args:
-    cut = args.index("--dirs")
-    files = {os.path.normpath(p) for p in args[:cut]}
-    dirs = {os.path.normpath(p) for p in args[cut + 1:]}
-else:
-    files = {os.path.normpath(p) for p in args}
-    dirs = set()
+files, dirs, names = [], [], []
+target = files
+for arg in sys.argv[1:]:
+    if arg == "--dirs":
+        target = dirs
+    elif arg == "--names":
+        target = names
+    else:
+        target.append(arg)
+files = {os.path.normpath(p) for p in files}
+dirs = {os.path.normpath(p) for p in dirs}
+names = set(names)
 
 def is_deleted(path):
     path = os.path.normpath(path)
@@ -229,7 +263,7 @@ c.read(ini_path)
 removed = 0
 for section in c.sections():
     model = c[section].get("model", "").strip()
-    if model and is_deleted(model):
+    if (model and is_deleted(model)) or section in names:
         c.remove_section(section)
         removed += 1
 

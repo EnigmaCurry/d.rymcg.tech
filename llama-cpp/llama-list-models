@@ -3,8 +3,8 @@
 ## llama-list-models SERVICE [ENV_FILE] [--json]
 ## Lists models available in the running llama.cpp container.
 ## Default: simple list, one per line: "<model file> (<model id>) - <size>"
-## Multi-shard models are listed once with their combined size; mmproj
-## vision projectors are skipped. Both flat files and per-model
+## Multi-shard models are listed once with their combined size; projectors,
+## LoRA adapters and draft files are skipped. Both flat files and per-model
 ## subdirectories in /models/ are supported.
 ## With --json: full JSON output from the API.
 
@@ -66,8 +66,8 @@ if [[ "${service_found}" != "true" ]]; then
 fi
 
 if [[ "${JSON_OUTPUT}" == "true" ]]; then
-    # Fetch models from the API for JSON output. The API key is already in the
-    # container's environment (LLAMA_API_KEY), so it never appears in argv.
+    # Fetch models from the API for JSON output. The API key is read from the
+    # container's own environment, so it is not passed in from the host.
     models_json=$(${COMPOSE} exec -T "${SERVICE}" sh -c '
         if [ -n "${LLAMA_API_KEY:-}" ]; then
             curl -s -H "Authorization: Bearer ${LLAMA_API_KEY}" http://localhost:8080/v1/models
@@ -111,8 +111,13 @@ for entry in "${entries[@]}"; do
 
     file="${rel##*/}"
     file_lc="${file,,}"
-    # Vision projectors are not loadable models on their own.
+    # Vision projectors and companion files (LoRA, draft, imatrix) are not
+    # models on their own.
     [[ "${file_lc}" == mmproj* ]] && continue
+    [[ "${rel}" == */adapters/* ]] && continue
+    [[ "${file_lc}" == mtp-* || "${file_lc}" == dspark-* || "${file_lc}" == dflash-* ]] && continue
+    [[ "${file_lc}" =~ (^|[-_.])(lora|adapter|adapters)([-_.]|$) ]] && continue
+    [[ "${file_lc}" =~ imatrix ]] && continue
 
     if [[ "${rel}" == */* ]]; then
         dir="${rel%/*}"

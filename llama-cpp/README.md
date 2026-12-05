@@ -162,7 +162,9 @@ Direct URLs are saved as plain files at the root of `/models/`, where
 llama.cpp treats every `.gguf` as a model. Use the repository form for
 split models and companion files.
 
-Interrupted downloads resume where they left off.
+Interrupted downloads resume where they left off; a file that is already
+complete is skipped, and if a partial file is found you are offered resume,
+re-download, or skip.
 
 For gated/private models, set `LLAMA_HF_TOKEN` in your `.env` file. It is
 passed to `curl` through its config stream, so it never appears in a
@@ -183,10 +185,17 @@ prints a plan first, then:
 
 - moves each model (and all its shards) into `/models/<model>/`
 - moves sidecar metadata files along with the model
-- links each matching `mmproj-*.gguf` into every model directory it belongs
-  to (a projector can serve several variants, e.g. Q6_K and Q8_0)
-- rewrites the `model`/`mmproj` paths in `models.ini`, after saving a
-  timestamped backup of it
+- moves each matching `mmproj-*.gguf` into the model directory, linking it
+  into any other model directory that needs it (a projector can serve
+  several variants, e.g. Q6_K and Q8_0)
+- puts loose LoRA adapters in `<model>/adapters/` and draft models inside
+  the model directory, instead of giving them model folders of their own
+- rewrites the `model`, `mmproj`, `lora` and `spec-draft-model` paths in
+  `models.ini`, after saving a timestamped backup of it
+
+The files are moved before `models.ini` is rewritten. If that last step
+fails, the files stay where they are, `models.ini` is left untouched, and
+the command says so.
 
 Already-organized models are left alone, so it is safe to run more than
 once. Restart afterwards. Use `make organize-models ARGS=--dry-run` to see
@@ -199,8 +208,8 @@ make list-models
 ```
 
 Lists the models in `/models/` with their model ID and total size. Split
-GGUFs are listed once (shard sizes summed) and `mmproj-*.gguf` projectors
-are hidden, because they are not models on their own:
+GGUFs are listed once (shard sizes summed); projectors, LoRA adapters and
+draft files are hidden, because they are not models on their own:
 
 ```
 Qwen3.8-27B-UD-Q8_K_XL.gguf (Qwen3.8-27B-UD-Q8_K_XL) - 29.30 GB
@@ -220,10 +229,10 @@ make delete-models
 ```
 
 Interactive multi-select menu to remove models from `/models/`. Deleting a
-split model removes all of its shards, and the model's directory is removed
-once it is empty. If the models preset is enabled
-(`LLAMA_MODELS_PRESET_ENABLED=true`), every `models.ini` section whose
-`model` path points at the deleted files is removed too.
+model removes all of its shards, its vision projector, its `adapters/`
+folder and its directory. If the models preset is enabled
+(`LLAMA_MODELS_PRESET_ENABLED=true`), the matching `models.ini` section is
+removed too, whether it is found by its `model` path or by its name.
 
 After deleting a model that was currently loaded, run `make restart`
 to update llama.cpp.
