@@ -29,6 +29,10 @@ config-hook:
 		${BIN}/reconfigure ${ENV_FILE} INVOKEAI_STORE_MODELS_SEPARATELY=false \
 	)
 	@echo
+	@ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} INVOKEAI_MEM_LIMIT "Enter the maximum memory to be used by the Docker container (e.g., 32g), or leave blank for no limit."
+	@echo
+	@ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} INVOKEAI_MEMSWAP_LIMIT "Enter the maximum memory + swap the container may use before it gets OOM-killed (e.g., 32g), or leave blank for no limit."
+	@echo
 
 .PHONY: override-hook
 override-hook:
