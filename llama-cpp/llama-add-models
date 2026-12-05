@@ -162,6 +162,74 @@ download_file() {
     echo "✓ Downloaded: ${rel} ($(human_size "${size}"))"
 }
 
+download_loose_file() {
+    ## download_loose_file REPO PATH
+    ## Handles files that sit at the root of a HuggingFace repository, which
+    ## is how older/smaller repos are laid out. Models get their own
+    ## directory; companion files (LoRA adapters, draft models) are placed
+    ## with their model so llama.cpp does not list them as models.
+    local repo="$1"
+    local path="$2"
+    local name="${2##*/}"
+    local url="https://huggingface.co/${repo}/resolve/main/$(url_path "${path}")"
+    local dest base model_file=""
+
+    if [[ "${name,,}" == mmproj* ]]; then
+        # llama.cpp ignores root-level projectors; they are linked into a
+        # model directory when a model is downloaded.
+        download_file "${url}" "${name}"
+        return 0
+    fi
+
+    if is_companion_file "${name}"; then
+        local model_dir
+        model_dir=$(choose_companion_dir "${repo}" "${path}")
+        if is_draft_file "${name}"; then
+            dest="${model_dir}/${name}"
+        else
+            # Nested so llama.cpp's one-level model scan does not see it.
+            dest="${model_dir}/adapters/${name}"
+        fi
+        download_file "${url}" "${dest}"
+        echo ""
+        echo "Companion file, not a model on its own. Add it to the [${model_dir}] section of models.ini:"
+        if is_draft_file "${name}"; then
+            echo "  spec-draft-model = /models/${dest}"
+        else
+            echo "  lora = /models/${dest}"
+        fi
+        return 0
+    fi
+
+    base="${name%.gguf}"
+
+    # Split GGUFs at the repository root: fetch the whole set into one dir.
+    if [[ "${base}" =~ ^(.*)-[0-9]{5}-of-[0-9]{5}$ ]]; then
+        base="${BASH_REMATCH[1]}"
+        local shard
+        while IFS=$'\t' read -r shard _size; do
+            [[ "${shard}" == */* ]] && continue
+            [[ "${shard}" == "${base}-"*"-of-"*.gguf ]] || continue
+            download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${shard}")" \
+                "${base}/${shard##*/}"
+            if [[ "${shard##*/}" == *-00001-of-*.gguf ]]; then
+                model_file="${base}/${shard##*/}"
+            fi
+        done < "${TREE}"
+        [[ -z "${model_file}" ]] && model_file="${base}/${name}"
+    else
+        dest="${base}/${name}"
+        download_file "${url}" "${dest}"
+        model_file="${dest}"
+    fi
+
+    echo ""
+    echo "Model directory: /models/${base}/"
+    echo "Add this section to models.ini (make manage-model-configs):"
+    echo "  [${base}]"
+    echo "  model = /models/${model_file}"
+}
+
 # ---------------------------------------------------------------------------
 # HuggingFace repository listing
 # ---------------------------------------------------------------------------
@@ -297,6 +365,106 @@ dest_rel() {
 loose_mmprojs() {
     ## loose_mmprojs → newline separated root-level projector paths
     awk -F'\t' 'index($1, "/") == 0 && tolower($1) ~ /^mmproj/ { print $1 }' "${TREE}"
+}
+
+is_companion_file() {
+    ## is_companion_file NAME → true if the file is not a model on its own.
+    ## llama.cpp lists every root-level .gguf as a model, so these must not be
+    ## left loose. Projectors are handled separately and live at the root.
+    local name="${1,,}"
+    [[ "${name}" == mmproj* ]] && return 1
+    [[ "${name}" == mtp-* || "${name}" == dspark-* || "${name}" == dflash-* ]] && return 0
+    [[ "${name}" =~ (^|[-_.])(lora|adapter|adapters)([-_.]|$) ]] && return 0
+    [[ "${name}" =~ imatrix ]] && return 0
+    return 1
+}
+
+is_draft_file() {
+    local name="${1,,}"
+    [[ "${name}" == mtp-* || "${name}" == dspark-* || "${name}" == dflash-* ]]
+}
+
+candidate_model_dirs() {
+    ## candidate_model_dirs REPO → model directory names this repo offers,
+    ## plus the model directories that already exist in /models.
+    local repo="$1"
+    local idx path base
+    for idx in "${!GROUP_KEYS[@]}"; do
+        model_dir_name "${repo}" "${GROUP_KEYS[${idx}]}"
+    done
+    for idx in "${!LOOSE_PATHS[@]}"; do
+        path="${LOOSE_PATHS[${idx}]}"
+        base="${path##*/}"
+        [[ "${base,,}" == mmproj* ]] && continue
+        is_companion_file "${base}" && continue
+        echo "${base%.gguf}"
+    done
+    compose_exec find /models -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null || true
+}
+
+choose_companion_dir() {
+    ## choose_companion_dir REPO PATH → model directory a companion belongs to.
+    ## Uses the longest shared name prefix among the repo's models and the
+    ## models already in /models; asks when that is ambiguous.
+    local repo="$1"
+    local name="${2##*/}"
+    local base="${name%.gguf}"
+    local derived
+    derived=$(echo "${base}" \
+        | sed -E 's/[-_.](lora|adapter|adapters)//Ig' \
+        | sed -E 's/^(mtp|dspark|dflash)[-_]//I' \
+        | sed -E 's/[-_.]imatrix.*$//I')
+    [[ -z "${derived}" ]] && derived="${base}"
+
+    local choices=()
+    mapfile -t choices < <(candidate_model_dirs "${repo}" | sort -u)
+
+    local best="" bestlen=0 ties=0 c common max i
+    for c in "${choices[@]}"; do
+        [[ -z "${c}" ]] && continue
+        common=0
+        max=${#derived}
+        (( ${#c} < max )) && max=${#c}
+        for ((i = 0; i < max; i++)); do
+            [[ "${derived:i:1}" == "${c:i:1}" ]] || break
+            common=$((common + 1))
+        done
+        if (( common > bestlen )); then
+            best="${c}"
+            bestlen=${common}
+            ties=0
+        elif (( common == bestlen && common > 0 )); then
+            ties=$((ties + 1))
+        fi
+    done
+
+    if [[ -n "${best}" && ${bestlen} -ge 8 && ${ties} -eq 0 ]]; then
+        echo "${best}"
+        return 0
+    fi
+
+    if [[ -t 0 && ${#choices[@]} -gt 0 ]]; then
+        echo "" >&2
+        echo "Where should ${name} go?" >&2
+        local i=1
+        for c in "${choices[@]}"; do
+            echo "  ${i}) ${c}/" >&2
+            i=$((i + 1))
+        done
+        echo "  ${i}) ${derived}/ (new)" >&2
+        local selection
+        read -e -p "Select a model directory [${i}]: " selection || true
+        selection="${selection:-${i}}"
+        if [[ "${selection}" =~ ^[0-9]+$ ]]; then
+            selection=$((10#${selection}))
+            if (( selection >= 1 && selection <= ${#choices[@]} )); then
+                echo "${choices[$((selection - 1))]}"
+                return 0
+            fi
+        fi
+    fi
+
+    echo "${derived}"
 }
 
 print_menu() {
@@ -456,7 +624,7 @@ download_from_hf() {
         else
             local idx=$(( selection - ${#GROUP_KEYS[@]} - 1 ))
             path="${LOOSE_PATHS[${idx}]}"
-            download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${path}")" "$(dest_rel "${repo}" "${path}")"
+            download_loose_file "${repo}" "${path}"
         fi
         return 0
     fi
@@ -471,14 +639,22 @@ download_from_hf() {
     done
 
     if awk -F'\t' -v p="${spec}" '$1 == p { found = 1 } END { exit !found }' "${TREE}"; then
-        download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${spec}")" "$(dest_rel "${repo}" "${spec}")"
+        if [[ "${spec}" == */* ]]; then
+            download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${spec}")" "$(dest_rel "${repo}" "${spec}")"
+        else
+            download_loose_file "${repo}" "${spec}"
+        fi
         return 0
     fi
 
     mapfile -t matches < <(awk -F'\t' -v s="${spec}" 'index($1, s) > 0 { print $1 }' "${TREE}")
     if [[ ${#matches[@]} -eq 1 ]]; then
         path="${matches[0]}"
-        download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${path}")" "$(dest_rel "${repo}" "${path}")"
+        if [[ "${path}" == */* ]]; then
+            download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${path}")" "$(dest_rel "${repo}" "${path}")"
+        else
+            download_loose_file "${repo}" "${path}"
+        fi
         return 0
     fi
 

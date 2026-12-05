@@ -147,8 +147,20 @@ For multimodal models, the repository's vision projector (`mmproj-*.gguf`)
 is offered after the model finishes and is placed in the same directory;
 llama.cpp pairs them automatically. If the projector is already at the root
 of `/models/`, it is linked into the model directory instead of downloaded
-again. Direct URLs are saved as flat files at the root of `/models/`, so add
-split models through the repository listing instead.
+again.
+
+Repositories that keep their files at the top level work too. A loose
+`.gguf` model gets its own directory, and if it is split, every shard is
+fetched into it. Companion files that are not models on their own are put
+with the model they belong to: draft models (`mtp-*`, `dspark-*`,
+`dflash-*`) go inside the model directory, and LoRA adapters go in an
+`adapters/` subfolder, which llama.cpp's model scan ignores. The command
+prints the matching `lora =` or `spec-draft-model =` line to add to
+`models.ini`.
+
+Direct URLs are saved as plain files at the root of `/models/`, where
+llama.cpp treats every `.gguf` as a model. Use the repository form for
+split models and companion files.
 
 Interrupted downloads resume where they left off.
 
