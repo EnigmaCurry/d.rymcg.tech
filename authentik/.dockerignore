@@ -1,0 +1,4 @@
+.env*
+docker-compose.override*
+*.md
+smoke.sh

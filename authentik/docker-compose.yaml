@@ -1,0 +1,124 @@
+# Authentik 2026.8 keeps sessions and tasks in PostgreSQL. There is no Redis.
+#
+# TZ and ${HOST_ZONEINFO} are intentionally not set on any service here.
+# Authentik documents that changing the container timezone (mounting
+# /etc/localtime or /etc/timezone, or otherwise leaving UTC) breaks OAuth
+# and SAML. The UI localizes times for the person using it. This is an
+# exception to the repository rule that every service sets
+# TZ=${DEFAULT_TIMEZONE:-Etc/UTC} and mounts ${HOST_ZONEINFO}.
+# https://docs.goauthentik.io/install-config/install/docker-compose/
+
+x-authentik: &authentik
+  image: localhost/d-rymcg-tech/authentik:${AUTHENTIK_VERSION}
+  build:
+    context: .
+    args:
+      AUTHENTIK_IMAGE: ${AUTHENTIK_IMAGE}
+  restart: unless-stopped
+  shm_size: 512mb
+  security_opt:
+    - no-new-privileges:true
+  environment: &authentik-env
+    AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY}
+    AUTHENTIK_POSTGRESQL__HOST: postgres
+    AUTHENTIK_POSTGRESQL__NAME: ${AUTHENTIK_POSTGRES_DB}
+    AUTHENTIK_POSTGRESQL__USER: ${AUTHENTIK_POSTGRES_USER}
+    AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTHENTIK_POSTGRES_PASSWORD}
+    # The 2026.8.7 image default.yml already sets postgresql.sslmode to
+    # disable. The public configuration page currently says the default is
+    # verify-ca, which this container cannot satisfy (no TLS). Pin disable
+    # so a later image that follows the docs does not refuse the connection.
+    AUTHENTIK_POSTGRESQL__SSLMODE: disable
+    # Read on first startup only. Never set both. bootstrap.sh stores the
+    # hash (dollars escaped as $$ in the env file) and leaves the password
+    # empty. The password is the fallback if hashing cannot be done.
+    AUTHENTIK_BOOTSTRAP_PASSWORD: ${AUTHENTIK_BOOTSTRAP_PASSWORD:-}
+    AUTHENTIK_BOOTSTRAP_PASSWORD_HASH: ${AUTHENTIK_BOOTSTRAP_PASSWORD_HASH:-}
+    AUTHENTIK_BOOTSTRAP_TOKEN: ${AUTHENTIK_BOOTSTRAP_TOKEN}
+    AUTHENTIK_BOOTSTRAP_EMAIL: ${AUTHENTIK_BOOTSTRAP_EMAIL}
+    # Blueprint !Env inputs. URLs are fully rendered; an empty port suffix
+    # would be treated as unset inside the blueprint.
+    AUTHENTIK_PUBLIC_URL: ${AUTHENTIK_PUBLIC_URL}
+    AUTHENTIK_OAUTH2_PROXY_URL: ${AUTHENTIK_OAUTH2_PROXY_URL}
+    AUTHENTIK_OAUTH2_PROXY_REDIRECT_URI: ${AUTHENTIK_OAUTH2_PROXY_REDIRECT_URI}
+    AUTHENTIK_OAUTH2_PROXY_CLIENT_ID: ${AUTHENTIK_OAUTH2_PROXY_CLIENT_ID}
+    AUTHENTIK_OAUTH2_PROXY_CLIENT_SECRET: ${AUTHENTIK_OAUTH2_PROXY_CLIENT_SECRET}
+    AUTHENTIK_FORGEJO_URL: ${AUTHENTIK_FORGEJO_URL}
+    AUTHENTIK_FORGEJO_REDIRECT_URI: ${AUTHENTIK_FORGEJO_REDIRECT_URI}
+    AUTHENTIK_FORGEJO_CLIENT_ID: ${AUTHENTIK_FORGEJO_CLIENT_ID}
+    AUTHENTIK_FORGEJO_CLIENT_SECRET: ${AUTHENTIK_FORGEJO_CLIENT_SECRET}
+    AUTHENTIK_FORGEJO_USER_GROUP: ${AUTHENTIK_FORGEJO_USER_GROUP}
+    AUTHENTIK_FORGEJO_ADMIN_GROUP: ${AUTHENTIK_FORGEJO_ADMIN_GROUP}
+    # "yes" or empty. The string "false" would enable MFA. See require-mfa.yaml.
+    AUTHENTIK_MFA_CONFIGURE: ${AUTHENTIK_MFA_CONFIGURE:-}
+    # One process is enough for a single small server. Authentik recommends
+    # at least 2 web workers when the server cannot be scaled out; raise
+    # AUTHENTIK_WEB__WORKERS here if this instance gets slow.
+    AUTHENTIK_WEB__WORKERS: ${AUTHENTIK_WEB_WORKERS:-1}
+    AUTHENTIK_WORKER__PROCESSES: ${AUTHENTIK_WORKER_PROCESSES:-1}
+    AUTHENTIK_WORKER__THREADS: ${AUTHENTIK_WORKER_THREADS:-2}
+    # Names checked against the 2026.8 configuration docs and the image's
+    # /authentik/lib/default.yml (disable_update_check, disable_startup_analytics,
+    # error_reporting.enabled).
+    AUTHENTIK_DISABLE_UPDATE_CHECK: "true"
+    AUTHENTIK_DISABLE_STARTUP_ANALYTICS: "true"
+    AUTHENTIK_ERROR_REPORTING__ENABLED: "false"
+    # No Docker socket and no Kubernetes. Don't probe for either.
+    # default.yml calls this outposts.discover / outposts.disable_embedded_outpost.
+    AUTHENTIK_OUTPOSTS__DISCOVER: "false"
+    AUTHENTIK_OUTPOSTS__DISABLE_EMBEDDED_OUTPOST: "true"
+    # Copied into the system base URL on first start (2026.8). Unused for
+    # link generation until 2026.11, when the setting becomes required.
+    AUTHENTIK_WEB__BASE_URL: ${AUTHENTIK_PUBLIC_URL}
+  volumes:
+    - data:/data
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: ${AUTHENTIK_POSTGRES_IMAGE}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_DB: ${AUTHENTIK_POSTGRES_DB}
+      POSTGRES_USER: ${AUTHENTIK_POSTGRES_USER}
+      POSTGRES_PASSWORD: ${AUTHENTIK_POSTGRES_PASSWORD}
+    # postgres:18 stores its data in /var/lib/postgresql/18/docker when the
+    # volume is mounted at /var/lib/postgresql (the image's PGDATA default).
+    # A volume on the old /var/lib/postgresql/data path makes 18 refuse to
+    # start. Same layout as pl-mail.
+    volumes:
+      - database:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -d $${POSTGRES_DB} -U $${POSTGRES_USER}"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    labels:
+      - "backup-volume.stop-during-backup=true"
+
+  server:
+    <<: *authentik
+    command: server
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/-/health/live/', timeout=5)"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 90s
+    labels: []
+
+  # No user: root and no /var/run/docker.sock. The embedded outpost is off.
+  worker:
+    <<: *authentik
+    command: worker
+    labels:
+      - "backup-volume.stop-during-backup=true"
+
+volumes:
+  database:
+  data:

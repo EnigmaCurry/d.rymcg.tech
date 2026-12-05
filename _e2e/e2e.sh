@@ -50,7 +50,14 @@ set -eEo pipefail
 ## Defaults (flag > env > default):
 E2E_DOMAIN="${E2E_DOMAIN:-}"
 E2E_SUBDOMAIN="${E2E_SUBDOMAIN:-}"
+## true: E2E_SUBDOMAIN in the config is a pinned name. Otherwise each fresh
+## provision generates one (see pronounceable_name). Older configs set the
+## subdomain equal to the config name; that is not a pin.
+E2E_PIN_SUBDOMAIN="${E2E_PIN_SUBDOMAIN:-false}"
 E2E_NAME="${E2E_NAME:-}"
+## Common DigitalOcean tag on every harness droplet, so a random subdomain
+## is still discoverable after the local state file is gone:
+E2E_TAG="drymcg-e2e"
 E2E_REGION="${E2E_REGION:-nyc2}"
 E2E_SIZE="${E2E_SIZE:-s-2vcpu-4gb}"
 E2E_IMAGE="${E2E_IMAGE:-debian-13-x64}"
@@ -83,6 +90,10 @@ FIREWALL_ID=""
 SSH_KEY_ID=""
 DNS_RECORD_IDS=""
 PHASES_DONE=""
+## Public subdomain for this provision (acme-dns.<this>.<domain>). Saved in
+## the state file so resume, phase, and destroy keep using it:
+E2E_RUN_SUBDOMAIN=""
+E2E_SUBDOMAIN_ARG=""
 
 CONFIG_DIR="${HOME}/.config/d.rymcg.tech/e2e"
 LOG_DIR="${CONFIG_DIR}/logs"
@@ -99,7 +110,9 @@ REMOTE_REPO='$HOME/git/vendor/enigmacurry/d.rymcg.tech'
 ##                complete d.rymcg.tech install, verified over HTTPS).
 ##  workstation - set up only the workstation tooling (docker CLI, not the
 ##                docker server; no DNS, no firewall, no apps).
-PHASES_FULL=(preflight provision dns bootstrap rootconfig acme-dns traefik apps verify summary)
+PHASES_FULL=(preflight provision dns bootstrap rootconfig acme-dns traefik apps verify revocation git-oidc oauth2-forgejo reboot upgrade summary)
+## Same setup as full, then only the IdP checks. No verify, reboot, or upgrade.
+PHASES_IDP=(preflight provision dns bootstrap rootconfig acme-dns traefik apps revocation git-oidc oauth2-forgejo summary)
 PHASES_WORKSTATION=(preflight provision bootstrap verify summary)
 RESULTS=()
 INSTALL_TIMES=()
@@ -109,6 +122,8 @@ FAILED_APPS=()
 suite_phases() {
     if [[ "${E2E_SUITE}" == "workstation" ]]; then
         printf '%s\n' "${PHASES_WORKSTATION[@]}"
+    elif [[ "${E2E_SUITE}" == "idp" ]]; then
+        printf '%s\n' "${PHASES_IDP[@]}"
     else
         printf '%s\n' "${PHASES_FULL[@]}"
     fi
@@ -128,15 +143,22 @@ Actions:
   config        Interactive wizard; writes the config for <NAME>
   full          Run the full install suite:
                 ${PHASES_FULL[*]}
+  idp           Setup plus revocation, git-oidc, and oauth2-forgejo
+                (no verify, reboot, or upgrade). Apps default to
+                authentik,oauth2-proxy,forgejo. Teardown is still
+                'destroy', the same as full.
+                ${PHASES_IDP[*]}
   workstation   Run the workstation-only suite (docker CLI, no server/DNS):
                 ${PHASES_WORKSTATION[*]}
   status        Show config, state, and droplet status
-  phase NAME    Run a single phase of the configured suite
+  phase NAME    Run a single phase (also revocation, git-oidc, oauth2-forgejo, reboot, upgrade)
   destroy       Tear down the droplet, firewall, SSH key, and DNS records
   purge         destroy, then delete the local config/state/logs
 
 Runtime options (override the config for this run):
   --apps LIST    Comma-separated app list (full suite)
+  --subdomain N  Pin the public subdomain (default: a new pronounceable
+                 name each provision, saved in the state file)
   --timeout SECS Per-wait timeout (default: ${E2E_TIMEOUT})
   --keep-going   Continue installing apps after one fails
   --reinstall    Reinstall apps even if they already verify (apps phase)
@@ -145,7 +167,10 @@ Runtime options (override the config for this run):
 
 Examples:
   d e2e make myapp config        # configure a new test (interactive)
-  d e2e make myapp full          # provision + install the full stack
+  d e2e make myapp full          # provision + install; fresh subdomain
+  d e2e make myapp idp           # setup + revocation, git-oidc, oauth2-forgejo
+  d e2e make myapp destroy --yes # tear down; works for full and idp runs
+  d e2e make myapp full --subdomain bokatu   # pin the public name
   d e2e make desk workstation    # set up a workstation-only test
   d e2e make myapp destroy       # tear down the DigitalOcean resources
   d e2e list                     # list configured tests
@@ -175,6 +200,7 @@ save_config() {
 E2E_SUITE=${E2E_SUITE}
 E2E_DOMAIN=${E2E_DOMAIN}
 E2E_SUBDOMAIN=${E2E_SUBDOMAIN}
+E2E_PIN_SUBDOMAIN=${E2E_PIN_SUBDOMAIN}
 E2E_REGION=${E2E_REGION}
 E2E_SIZE=${E2E_SIZE}
 E2E_IMAGE=${E2E_IMAGE}
@@ -191,8 +217,21 @@ EOF
 }
 
 my_public_ip() {
-    ## This machine's public IPv4 address, as seen from the internet:
-    curl -4 -s --max-time 10 https://ifconfig.me || true
+    ## This machine's public IPv4 address, as seen from the internet.
+    ## ifconfig.me has returned an IPv6 address for some runners; refuse
+    ## anything that is not IPv4 and try a second service before giving up.
+    local ip url
+    for url in https://ifconfig.me https://api.ipify.org; do
+        ip=$(curl -4 -fsS --max-time 10 "${url}" 2>/dev/null || true)
+        ip="${ip//$'\r'/}"
+        ip="${ip//$'\n'/}"
+        if [[ "${ip}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+            echo "${ip}"
+            return 0
+        fi
+        [[ -n "${ip}" ]] && echo "WARNING: public-IP check ignored non-IPv4 answer from ${url}." >&2
+    done
+    echo "WARNING: could not detect an IPv4 address. Set E2E_IP_SOURCERANGE to this machine's IPv4/32 (or 0.0.0.0/0)." >&2
 }
 
 normalize_cidr_list() {
@@ -264,6 +303,7 @@ FIREWALL_ID=${FIREWALL_ID}
 SSH_KEY_ID=${SSH_KEY_ID}
 DNS_RECORD_IDS=${DNS_RECORD_IDS}
 PHASES_DONE=${PHASES_DONE}
+E2E_RUN_SUBDOMAIN=${E2E_RUN_SUBDOMAIN}
 EOF
     chmod 600 "${f}"
 }
@@ -280,6 +320,7 @@ load_state() {
     SSH_KEY_ID=$(state_get SSH_KEY_ID)
     DNS_RECORD_IDS=$(state_get DNS_RECORD_IDS)
     PHASES_DONE=$(state_get PHASES_DONE)
+    E2E_RUN_SUBDOMAIN=$(state_get E2E_RUN_SUBDOMAIN)
 }
 
 mark_phase_done() {
@@ -316,6 +357,7 @@ print_what_now() {
     [[ -n "${LOG_FILE}" ]] && echo "##  Full log   : ${LOG_FILE}"
     [[ -f "$(state_file)" ]] && echo "##  State file : $(state_file)"
     [[ -n "${DROPLET_IP}" ]] && echo "##  Inspect    : ssh root@${DROPLET_IP}"
+    [[ -n "${E2E_SUBDOMAIN}" ]] && echo "##  Subdomain  : ${E2E_SUBDOMAIN}.${E2E_DOMAIN}"
     echo "##  Resume     : $0 make ${E2E_NAME} ${E2E_SUITE}   (phases are idempotent)"
     echo "##  One phase  : $0 make ${E2E_NAME} phase ${CURRENT_PHASE:-NAME}"
     echo "##  Tear down  : $0 make ${E2E_NAME} destroy --yes"
@@ -454,7 +496,12 @@ e2e_ssh() {
         ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
             -o ConnectTimeout=20 "${user}@${DROPLET_IP}" "$@" < /dev/null || rc=$?
         [[ ${rc} -ne 255 ]] && return ${rc}
-        [[ ${attempt} -eq 6 ]] && return 255
+        if [[ ${attempt} -eq 6 ]]; then
+            if ! ssh-add -l >/dev/null 2>&1; then
+                echo "ssh failed and ssh-agent has no identities. BatchMode cannot prompt for a passphrase; run ssh-add, then retry." >&2
+            fi
+            return 255
+        fi
         echo "## [retry] ssh connection failed (exit 255); attempt ${attempt}/6, backing off $((attempt * 4))s ..." >&2
         sleep $((attempt * 4))
     done
@@ -705,12 +752,27 @@ phase_provision() {
         sed -e "s|__E2E_ADMIN_USER__|${E2E_ADMIN_USER}|g" \
             -e "s|__E2E_SSH_PUBKEY__|${pubkey}|g" \
             "${user_data_template}" > "${render}"
+        local create_log create_rc
+        create_log=$(mktemp)
+        set +e
         DROPLET_ID=$(doctl compute droplet create "${E2E_NAME}" \
             --region "${E2E_REGION}" --size "${E2E_SIZE}" --image "${E2E_IMAGE}" \
-            --ssh-keys "${SSH_KEY_ID}" --tag-names "${E2E_NAME}" \
+            --ssh-keys "${SSH_KEY_ID}" --tag-names "${E2E_NAME},${E2E_TAG},run-${E2E_SUBDOMAIN}" \
             --user-data-file "${render}" \
-            --wait --format ID --no-header)
+            --wait --format ID --no-header 2>"${create_log}")
+        create_rc=$?
+        set -e
         rm -f "${render}"
+        if [[ ${create_rc} -ne 0 ]]; then
+            printf '%s\n' "${DROPLET_ID}" >&2
+            cat "${create_log}" >&2
+            if grep -q '422' "${create_log}" || grep -q '422' <<< "${DROPLET_ID}"; then
+                echo "DigitalOcean rejected size ${E2E_SIZE} in ${E2E_REGION} (HTTP 422). That size is not offered in every region; nyc3 currently rejects s-2vcpu-4gb. Pick another region (nyc2 works) and re-run." >&2
+            fi
+            rm -f "${create_log}"
+            return 1
+        fi
+        rm -f "${create_log}"
     fi
     echo "Droplet id: ${DROPLET_ID}"
     save_state
@@ -1024,6 +1086,10 @@ app_entrypoints() {
     ## entrypoint (TRAEFIK_<NAME>_ENTRYPOINT_ENABLED) an app's routes use:
     case "$1" in
         inspircd) echo "IRC 6697 tcp" ;;
+        ## Forgejo's template always publishes git-over-SSH on the `ssh`
+        ## entrypoint. Leaving it disabled makes Traefik log
+        ## "EntryPoint doesn't exist" for forgejo--forgejo-ssh.
+        forgejo) echo "SSH 2222 tcp" ;;
         soju)     echo "IRC_BOUNCER 6698 tcp" ;;
         iperf)    echo "IPERF_TCP 5201 tcp"; echo "IPERF_UDP 5201 udp" ;;
         peertube) echo "RTMP 1935 tcp" ;;
@@ -1071,6 +1137,15 @@ ensure_app_entrypoints() {
     fi
 }
 
+app_public_host() {
+    ## app_public_host <app> - HTTPS hostname the suite should probe.
+    ## Authentik's default host is id.<root>, not authentik.<root>.
+    case "$1" in
+        authentik) echo "id.${E2E_ROOT_DOMAIN}" ;;
+        *) echo "$1.${E2E_ROOT_DOMAIN}" ;;
+    esac
+}
+
 app_test_vars() {
     ## app_test_vars <app> - print extra VAR=value settings (one per line)
     ## that an app needs to start without outside services. A value of
@@ -1097,14 +1172,32 @@ app_test_vars() {
         ## Platform: the OIDC provider. config-dist skips the hook that sets
         ## ROOT_URL; the admin account is created by 'make install':
         forgejo) echo "FORGEJO__server__ROOT_URL=https://forgejo.${root}"
-                 echo "FORGEJO_ADMIN_USER=root" ;;
+                 echo "FORGEJO_ADMIN_USER=root"
+                 ## Outbound OIDC to Authentik. Staging certs are not public.
+                 if [[ "${E2E_ACME_CA}" == *staging* ]]; then
+                     echo "FORGEJO_EXTRA_CA_CERT_URLS=${LE_STAGING_ROOTS}"
+                 else
+                     echo "FORGEJO_EXTRA_CA_CERT_URLS="
+                 fi ;;
+        authentik)
+            echo "AUTHENTIK_TRAEFIK_HOST=id.${root}"
+            echo "AUTHENTIK_OAUTH2_PROXY_HOST=oauth2-proxy.${root}"
+            echo "AUTHENTIK_FORGEJO_HOST=forgejo.${root}"
+            echo "AUTHENTIK_REQUIRE_MFA=false"
+            ## Tighter than the shared allowlist: the workstation can log in
+            ## and use OIDC, and is refused /if/admin and /api/v3/admin.
+            echo "AUTHENTIK_ADMIN_IP_SOURCERANGE=${DROPLET_IP}/32,${DOCKER_POOL_CIDR}" ;;
         oauth2-proxy)
             echo "OAUTH2_PROXY_COOKIE_DOMAIN=${root}"
-            echo "OAUTH2_PROXY_FORGEJO_DOMAIN=forgejo.${root}"
-            echo "OAUTH2_PROXY_OIDC_ISSUER_URL=https://forgejo.${root}"
-            echo "OAUTH2_PROXY_CLIENT_ID=@platform:OIDC_CLIENT_ID"
-            echo "OAUTH2_PROXY_CLIENT_SECRET=@platform:OIDC_CLIENT_SECRET"
-            ## It fetches Forgejo's OIDC discovery doc itself, over HTTPS:
+            echo "OAUTH2_PROXY_SELECTED_PROVIDER=authentik"
+            echo "OAUTH2_PROXY_PROVIDER=oidc"
+            echo "OAUTH2_PROXY_OIDC_ISSUER_URL=https://id.${root}/application/o/oauth2-proxy/"
+            echo "OAUTH2_PROXY_SCOPE=openid email profile"
+            echo "OAUTH2_PROXY_OIDC_GROUPS_CLAIM=groups"
+            echo "OAUTH2_PROXY_BACKEND_LOGOUT_URL="
+            echo "OAUTH2_PROXY_CLIENT_ID=@authentik:AUTHENTIK_OAUTH2_PROXY_CLIENT_ID"
+            echo "OAUTH2_PROXY_CLIENT_SECRET=@authentik:AUTHENTIK_OAUTH2_PROXY_CLIENT_SECRET"
+            ## It fetches Authentik's OIDC discovery doc itself, over HTTPS:
             if [[ "${E2E_ACME_CA}" == *staging* ]]; then
                 echo "OAUTH2_PROXY_EXTRA_CA_CERT_URLS=${LE_STAGING_ROOTS}"
             else
@@ -1258,7 +1351,8 @@ app_config_current_extra() {
 
 install_app() {
     local app="$1"
-    local host="${app}.${E2E_ROOT_DOMAIN}"
+    local host
+    host=$(app_public_host "${app}")
     local test_vars name
     test_vars=$(app_test_vars_snippet "${app}" apply)$'\n'
     local cmd env_file="${app}/.env_${E2E_NAME}_default"
@@ -1329,8 +1423,11 @@ app_deps() {
         mosquitto|nats) echo "step-ca" ;;
         ## (oauth2-proxy copies Traefik's step-ca trust, which needs step-ca
         ## set up first when it's selected):
-        oauth2-proxy) echo "forgejo"
+        oauth2-proxy) echo "authentik"
                       [[ ",${E2E_APPS}," == *,step-ca,* ]] && echo "step-ca" ;;
+        ## Authentik is Forgejo's OIDC client config. Woodpecker still uses
+        ## Forgejo's own OAuth2 apps and does not need Authentik itself.
+        forgejo) echo "authentik" ;;
         ## mTLS client certs, and Traefik's step_ca_mTLS options, come from step-ca.
         ## OAuth2 sentry is a second instance, only when oauth2-proxy is selected:
         grimoire) echo "step-ca"
@@ -1420,6 +1517,7 @@ probe_target() {
         grimoire) PROBE_KIND=grimoire; PROBE_EXPECT=401 ;;
         ## oauth2-proxy's health endpoint (everything else needs a login):
         oauth2-proxy) PROBE_PATH="ping" ;;
+        authentik) PROBE_PATH="-/health/live/" ;;
         ## The S3 API answers / with 403 to anonymous requests:
         minio) PROBE_PATH="minio/health/live" ;;
         ## MQTT over TLS on the host's own port, with a step-ca certificate
@@ -1469,7 +1567,8 @@ probe_app() {
     ## recording anything. Sets PROBE_STATUS/PROBE_URL/PROBE_CODE/PROBE_ISSUER
     ## and returns 0 on PASS:
     local app="$1"
-    local host="${app}.${E2E_ROOT_DOMAIN}"
+    local host
+    host=$(app_public_host "${app}")
     probe_target "${app}"
     local info out final
     if [[ "${PROBE_KIND}" == "stun" ]]; then
@@ -1657,6 +1756,81 @@ verify_check() {
     [[ "${status}" == "PASS" ]]
 }
 
+phase_revocation() {
+    [[ ",${E2E_APPS}," == *",authentik,"* && ",${E2E_APPS}," == *",forgejo,"* ]] || {
+        echo "Skipping revocation (needs authentik and forgejo in --apps)."
+        return 0
+    }
+    [[ -n "${DROPLET_IP}" ]] || fault "No droplet IP (run the apps phase first)."
+    run_revocation
+}
+
+phase_git_oidc() {
+    [[ ",${E2E_APPS}," == *",authentik,"* && ",${E2E_APPS}," == *",forgejo,"* ]] || {
+        echo "Skipping git-oidc (needs authentik and forgejo in --apps)."
+        return 0
+    }
+    [[ -n "${DROPLET_IP}" ]] || fault "No droplet IP (run the apps phase first)."
+    run_git_oidc
+}
+
+phase_oauth2_forgejo() {
+    [[ ",${E2E_APPS}," == *",oauth2-proxy,"* && ",${E2E_APPS}," == *",forgejo,"* && ",${E2E_APPS}," == *",authentik,"* ]] || {
+        echo "Skipping oauth2-forgejo (needs oauth2-proxy, forgejo, and authentik in --apps)."
+        return 0
+    }
+    [[ -n "${DROPLET_IP}" ]] || fault "No droplet IP (run the apps phase first)."
+    run_oauth2_forgejo
+}
+
+phase_reboot() {
+    [[ ",${E2E_APPS}," == *",authentik,"* ]] || {
+        echo "Skipping reboot (needs authentik in --apps)."
+        return 0
+    }
+    [[ -n "${DROPLET_IP}" ]] || fault "No droplet IP (run the provision phase first)."
+    echo "Rebooting ${DROPLET_IP} ..."
+    e2e_ssh root "nohup systemctl reboot >/dev/null 2>&1 &" || true
+    sleep 20
+    local deadline=$((SECONDS + 300))
+    ## -n and /dev/null: ssh reads stdin by default. cmd_run feeds the
+    ## phase list on stdin, and this poll used to swallow upgrade and summary.
+    until ssh -n -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=5 \
+            "${E2E_ADMIN_USER}@${DROPLET_IP}" true >/dev/null 2>&1 < /dev/null; do
+        (( SECONDS < deadline )) || fault "Droplet did not accept SSH within 5 minutes of reboot."
+        sleep 5
+    done
+    record_test PASS reboot:ssh "ssh://${DROPLET_IP}" "admin ssh after reboot"
+    echo "SSH is back. Waiting for healthy containers ..."
+    if e2e_remote_sh 'for i in $(seq 1 60); do
+  bad=$(docker ps --filter health=unhealthy -q | wc -l)
+  starting=$(docker ps --filter health=starting -q | wc -l)
+  running=$(docker ps -q | wc -l)
+  if [ "${running}" -gt 0 ] && [ "${bad}" -eq 0 ] && [ "${starting}" -eq 0 ]; then
+    echo healthy
+    exit 0
+  fi
+  sleep 5
+done
+docker ps --format "{{.Names}} {{.Status}}"
+exit 1'; then
+        record_test PASS reboot:healthy "ssh://${DROPLET_IP}" "all healthchecks settled"
+    else
+        record_test FAIL reboot:healthy "ssh://${DROPLET_IP}" "a container stayed unhealthy"
+        return 0
+    fi
+    run_reboot_checks
+}
+
+phase_upgrade() {
+    [[ ",${E2E_APPS}," == *",authentik,"* && ",${E2E_APPS}," == *",oauth2-proxy,"* ]] || {
+        echo "Skipping upgrade (needs authentik and oauth2-proxy in --apps)."
+        return 0
+    }
+    [[ -n "${DROPLET_IP}" ]] || fault "No droplet IP (run the apps phase first)."
+    run_upgrade
+}
+
 phase_verify() {
     if [[ "${E2E_SUITE}" == "workstation" ]]; then
         ## Workstation: confirm the CLI tooling is installed and functional,
@@ -1768,6 +1942,113 @@ phase_summary() {
 ## Commands
 ## -------------------------------------------------------------------------
 
+pronounceable_name() {
+    ## pronounceable_name - 5 to 7 lowercase letters, consonant/vowel/consonant...
+    ## DNS-safe (letters only). Examples: bokatu, zemira, kalon.
+    local -a consonants=(b c d f g h j k l m n p r s t v w z)
+    local -a vowels=(a e i o u)
+    local len=$((5 + RANDOM % 3))
+    local i out=""
+    for ((i = 0; i < len; i++)); do
+        if ((i % 2 == 0)); then
+            out+="${consonants[RANDOM % ${#consonants[@]}]}"
+        else
+            out+="${vowels[RANDOM % ${#vowels[@]}]}"
+        fi
+    done
+    printf '%s\n' "${out}"
+}
+
+subdomain_taken() {
+    ## subdomain_taken <name> - true if another run, a droplet, or DNS already
+    ## uses this label under the configured domain:
+    local name="$1" f
+    local -a states=()
+    shopt -s nullglob
+    states=("${CONFIG_DIR}"/*.state)
+    shopt -u nullglob
+    for f in "${states[@]}"; do
+        [[ "$(basename "${f}" .state)" == "${E2E_NAME}" ]] && continue
+        grep -qx "E2E_RUN_SUBDOMAIN=${name}" "${f}" && return 0
+    done
+    if [[ -n "${E2E_DOMAIN}" ]] && doctl compute domain records list "${E2E_DOMAIN}" \
+            --format Name --no-header 2>/dev/null \
+            | awk -v n="${name}" '$1==n || $1=="*." n || $1 ~ ("\\." n "$") {found=1} END {exit !found}'; then
+        return 0
+    fi
+    if doctl compute droplet list --format Name,Tags --no-header 2>/dev/null \
+            | awk -v n="${name}" '$1==n || $0 ~ ("(^|[^A-Za-z0-9-])run-" n "([^A-Za-z0-9-]|$)") {found=1} END {exit !found}'; then
+        return 0
+    fi
+    return 1
+}
+
+pick_fresh_subdomain() {
+    local i name
+    for i in $(seq 1 30); do
+        name=$(pronounceable_name)
+        if subdomain_taken "${name}"; then
+            continue
+        fi
+        printf '%s\n' "${name}"
+        return 0
+    done
+    fault "Could not find an unused subdomain after 30 tries."
+}
+
+apply_run_subdomain() {
+    ## apply_run_subdomain <chosen> [persist] - publish it as the DNS label.
+    ## persist=false leaves the state file alone (status/destroy of a legacy
+    ## config must not freeze that old name as the next provision's name):
+    local chosen="$1" persist="${2:-true}"
+    [[ "${chosen}" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] \
+        || fault "Invalid subdomain '${chosen}': lowercase letters, digits, and dashes only."
+    if [[ -n "${E2E_RUN_SUBDOMAIN}" && "${chosen}" != "${E2E_RUN_SUBDOMAIN}" ]]; then
+        echo "WARNING: replacing saved subdomain '${E2E_RUN_SUBDOMAIN}' with '${chosen}'." >&2
+        echo "Destroy cleans '${chosen}'. DNS still under '${E2E_RUN_SUBDOMAIN}' has to be removed by name." >&2
+    fi
+    E2E_RUN_SUBDOMAIN="${chosen}"
+    E2E_SUBDOMAIN="${chosen}"
+    E2E_ROOT_DOMAIN="${E2E_SUBDOMAIN}.${E2E_DOMAIN}"
+    [[ "${persist}" == "true" ]] && save_state
+}
+
+bind_run_subdomain() {
+    ## bind_run_subdomain generate|keep
+    ## The public name is not the config name. acme-dns asks Let's Encrypt
+    ## (production) for a certificate on acme-dns.<subdomain>.<domain>, and
+    ## five duplicate certificates per exact name per week is the limit.
+    ## A fresh provision therefore gets a new pronounceable label, stored in
+    ## the state file. Resume, phase, and destroy keep that label. --subdomain
+    ## or E2E_PIN_SUBDOMAIN=true selects one on purpose.
+    local mode="$1" chosen="" saved="${E2E_RUN_SUBDOMAIN}" persist=true
+    [[ "${E2E_SUITE}" == "workstation" ]] && return 0
+    [[ -n "${E2E_DOMAIN}" ]] || return 0
+    if [[ -n "${E2E_SUBDOMAIN_ARG}" ]]; then
+        chosen="${E2E_SUBDOMAIN_ARG}"
+    elif [[ -n "${saved}" ]]; then
+        chosen="${saved}"
+    elif [[ "${E2E_PIN_SUBDOMAIN}" == "true" && -n "${E2E_SUBDOMAIN}" ]]; then
+        chosen="${E2E_SUBDOMAIN}"
+    elif [[ "${mode}" == "generate" && -n "${PHASES_DONE}${DROPLET_ID}" && -n "${E2E_SUBDOMAIN}" ]]; then
+        ## Older state files did not record a run subdomain. This provision
+        ## already has resources under the config's name; keep it.
+        chosen="${E2E_SUBDOMAIN}"
+        echo "Keeping subdomain '${chosen}' from this provision (recorded for resume and destroy)."
+    elif [[ "${mode}" == "generate" ]]; then
+        chosen=$(pick_fresh_subdomain)
+        echo "Fresh subdomain '${chosen}.${E2E_DOMAIN}'."
+        echo "acme-dns obtains a production Let's Encrypt certificate for acme-dns.${chosen}.${E2E_DOMAIN}. A new name avoids the 5-duplicate-certificates-per-week limit."
+    elif [[ -n "${E2E_SUBDOMAIN}" ]]; then
+        chosen="${E2E_SUBDOMAIN}"
+        ## Legacy config name, used so destroy can still find its DNS.
+        ## Do not write it into state: the next provision should be fresh.
+        persist=false
+    fi
+    [[ -n "${chosen}" ]] || return 0
+    apply_run_subdomain "${chosen}" "${persist}"
+}
+
 ## Normalize derived settings after config/flags are resolved. Strips a
 ## fully-qualified subdomain, computes ROOT_DOMAIN, sets the DO tag, and
 ## validates required fields for the selected suite:
@@ -1777,17 +2058,21 @@ post_config_setup() {
             E2E_SUBDOMAIN="${E2E_SUBDOMAIN%".${E2E_DOMAIN}"}"
         fi
     fi
-    E2E_ROOT_DOMAIN="${E2E_SUBDOMAIN}.${E2E_DOMAIN}"
-    export GUMDROP_TAG="${E2E_NAME}"
+    if [[ -n "${E2E_SUBDOMAIN}" && -n "${E2E_DOMAIN}" ]]; then
+        E2E_ROOT_DOMAIN="${E2E_SUBDOMAIN}.${E2E_DOMAIN}"
+    else
+        E2E_ROOT_DOMAIN=""
+    fi
+    export GUMDROP_TAG="${E2E_TAG}"
 }
 
 ## Require the fields a run action needs; point back at 'config' on failure:
 require_run_config() {
-    [[ "${E2E_SUITE}" == "full" || "${E2E_SUITE}" == "workstation" ]] \
+    [[ "${E2E_SUITE}" == "full" || "${E2E_SUITE}" == "workstation" || "${E2E_SUITE}" == "idp" ]] \
         || fault "Config for '${E2E_NAME}' has no suite. Re-run:  $0 make ${E2E_NAME} config"
     if [[ "${E2E_SUITE}" != "workstation" ]]; then
-        [[ -n "${E2E_DOMAIN}" && -n "${E2E_SUBDOMAIN}" ]] \
-            || fault "The full suite needs a domain and subdomain. Re-run:  $0 make ${E2E_NAME} config"
+        [[ -n "${E2E_DOMAIN}" ]] \
+            || fault "The full suite needs a domain. Re-run:  $0 make ${E2E_NAME} config"
     fi
     [[ -f "${E2E_SSH_PUBKEY}" ]] \
         || fault "SSH public key '${E2E_SSH_PUBKEY}' not found. Re-run:  $0 make ${E2E_NAME} config"
@@ -1815,6 +2100,7 @@ _choose_slug() {
 }
 
 choose_region() {
+    ## nyc2, not nyc3: DigitalOcean returns 422 for s-2vcpu-4gb in nyc3.
     _choose_slug E2E_REGION "Droplet region" "${E2E_REGION:-nyc2}" \
         < <(doctl compute region list --format Slug,Name --no-header 2>/dev/null </dev/null || true)
 }
@@ -2008,8 +2294,17 @@ config_git_ref() {
     ask "Git ref (branch/tag/sha)" E2E_GIT_REF "${E2E_GIT_REF:-master}"
 }
 config_subdomain() {
-    ask_no_blank "Subdomain for this test to own (under ${E2E_DOMAIN})" \
-        E2E_SUBDOMAIN "${E2E_SUBDOMAIN:-${E2E_NAME}}"
+    ## Blank is the usual answer: each fresh provision invents a name.
+    ## A value here is a pin (E2E_PIN_SUBDOMAIN), reused until you clear it.
+    local previous=""
+    [[ "${E2E_PIN_SUBDOMAIN}" == "true" ]] && previous="${E2E_SUBDOMAIN}"
+    ask "Pinned subdomain under ${E2E_DOMAIN} (blank = a new pronounceable name each provision)" \
+        E2E_SUBDOMAIN "${previous}"
+    if [[ -n "${E2E_SUBDOMAIN}" ]]; then
+        E2E_PIN_SUBDOMAIN=true
+    else
+        E2E_PIN_SUBDOMAIN=false
+    fi
 }
 config_acme_ca() {
     local staging="staging (for testing; untrusted certs)"
@@ -2062,7 +2357,7 @@ config_normalize() {
 ## All saved settings on one line, to tell whether the menu changed anything:
 config_snapshot() {
     local v
-    for v in E2E_SUITE E2E_DOMAIN E2E_SUBDOMAIN E2E_REGION E2E_SIZE E2E_IMAGE \
+    for v in E2E_SUITE E2E_DOMAIN E2E_SUBDOMAIN E2E_PIN_SUBDOMAIN E2E_REGION E2E_SIZE E2E_IMAGE \
              E2E_ACME_CA E2E_GIT_URL E2E_GIT_REF E2E_SSH_PUBKEY E2E_ADMIN_USER \
              E2E_APPS E2E_IP_SOURCERANGE; do
         printf '%s=%q;' "${v}" "${!v}"
@@ -2077,7 +2372,7 @@ config_menu() {
     original=$(config_snapshot)
     while :; do
         ## A newly chosen full suite still needs its domain/subdomain:
-        if [[ "${E2E_SUITE}" == "full" && ( -z "${E2E_DOMAIN}" || -z "${E2E_SUBDOMAIN}" ) ]]; then
+        if [[ "${E2E_SUITE}" == "full" && -z "${E2E_DOMAIN}" ]]; then
             echo "The full suite needs a few more settings:"
             config_full_suite
         fi
@@ -2095,7 +2390,11 @@ config_menu() {
                 git_url)        value="${E2E_GIT_URL}" ;;
                 git_ref)        value="${E2E_GIT_REF}" ;;
                 domain)         value="${E2E_DOMAIN}" ;;
-                subdomain)      value="${E2E_SUBDOMAIN}" ;;
+                subdomain)      if [[ "${E2E_PIN_SUBDOMAIN}" == "true" && -n "${E2E_SUBDOMAIN}" ]]; then
+                                    value="${E2E_SUBDOMAIN}"
+                                else
+                                    value="(fresh each provision)"
+                                fi ;;
                 acme_ca)        [[ "${E2E_ACME_CA}" == acme-v02.* ]] \
                                     && value="production" || value="staging" ;;
                 apps)           value="${E2E_APPS}" ;;
@@ -2156,6 +2455,12 @@ cmd_list() {
     done
     shopt -u nullglob
     [[ ${found} -eq 0 ]] && echo "  (none - create one with: $0 make <NAME> config)"
+    echo ""
+    echo "Droplets tagged ${E2E_TAG} (every harness droplet, including a random subdomain):"
+    if ! doctl compute droplet list --tag-name "${E2E_TAG}" \
+            --format ID,Name,PublicIPv4,Status,Tags --no-header 2>/dev/null; then
+        echo "  (doctl unavailable)"
+    fi
 }
 
 run_phase() {
@@ -2168,18 +2473,36 @@ run_phase() {
 
 cmd_run() {
     setup_logging
-    local p
-    while read -r p; do
-        run_phase "${p}"
+    local p missing=""
+    local -a expected=() ran=()
+    ## Snapshot first. The run loop below must not be the only copy: a
+    ## command that reads that fd would shorten the list and hide the skip.
+    while IFS= read -r p; do
+        [[ -n "${p}" ]] || continue
+        expected+=("${p}")
     done < <(suite_phases)
+    ## fd 3, not stdin. ssh, docker, and anything else a phase runs reads
+    ## fd 0 unless told not to (phase_reboot's readiness poll did).
+    while IFS= read -r p <&3; do
+        [[ -n "${p}" ]] || continue
+        run_phase "${p}"
+        ran+=("${p}")
+    done 3< <(suite_phases)
+    if [[ "${ran[*]}" != "${expected[*]}" ]]; then
+        save_results
+        for p in "${expected[@]}"; do
+            [[ " ${ran[*]} " == *" ${p} "* ]] || missing+=" ${p}"
+        done
+        fault "${E2E_SUITE} did not run every phase (missing:${missing:- unknown}). Expected: ${expected[*]}. Ran: ${ran[*]:-none}."
+    fi
 }
 
 cmd_phase() {
     [[ -n "${E2E_PHASE}" ]] || usage 1
     local valid=false p
-    while read -r p; do
+    while IFS= read -r p <&3; do
         [[ "${p}" == "${E2E_PHASE}" ]] && valid=true
-    done < <(suite_phases)
+    done 3< <(suite_phases)
     [[ "${valid}" == "true" ]] || fault "Unknown phase '${E2E_PHASE}' for suite '${E2E_SUITE}'. Valid: $(suite_phases | tr '\n' ' ')"
     setup_logging
     run_phase "${E2E_PHASE}"
@@ -2223,10 +2546,12 @@ cmd_destroy() {
     ## Droplet(s) by tag, then by exact name:
     local ids id
     ids=$(doctl compute droplet list --tag-name "${E2E_NAME}" --format ID --no-header || true)
-    if [[ -z "${ids}" ]]; then
-        ids=$(doctl compute droplet list --format ID,Name --no-header \
-                  | awk -v n="${E2E_NAME}" '$2==n {print $1}')
+    if [[ -n "${E2E_SUBDOMAIN}" ]]; then
+        ids+=$'\n'"$(doctl compute droplet list --tag-name "run-${E2E_SUBDOMAIN}" --format ID --no-header || true)"
     fi
+    ids+=$'\n'"$(doctl compute droplet list --format ID,Name --no-header \
+              | awk -v n="${E2E_NAME}" '$2==n {print $1}')"
+    ids=$(printf '%s\n' "${ids}" | awk 'NF && !seen[$1]++ {print $1}')
     for id in ${ids}; do
         echo "Deleting droplet ${id} ..."
         doctl compute droplet delete "${id}" --force
@@ -2256,16 +2581,16 @@ cmd_destroy() {
             doctl compute domain records delete "${E2E_DOMAIN}" "${id}" --force 2>/dev/null || true
         done
         if [[ -n "${E2E_SUBDOMAIN}" ]]; then
-            for rec in "${E2E_SUBDOMAIN}" "*.${E2E_SUBDOMAIN}" \
-                       "acme-dns.${E2E_SUBDOMAIN}" "auth.acme-dns.${E2E_SUBDOMAIN}" \
-                       "_acme-challenge.${E2E_SUBDOMAIN}"; do
-                for id in $(doctl compute domain records list "${E2E_DOMAIN}" \
-                                --format ID,Name --no-header \
-                                | awk -v n="${rec}" '$2==n {print $1}'); do
-                    echo "Deleting DNS record ${id} (${rec}) ..."
-                    doctl compute domain records delete "${E2E_DOMAIN}" "${id}" --force
-                done
-            done
+            ## Every name that is the subdomain or sits under it: the apex,
+            ## the wildcard, acme-dns, auth.acme-dns, and _acme-challenge.
+            while read -r id rec; do
+                [[ -z "${id}" ]] && continue
+                echo "Deleting DNS record ${id} (${rec}) ..."
+                doctl compute domain records delete "${E2E_DOMAIN}" "${id}" --force
+            done < <(doctl compute domain records list "${E2E_DOMAIN}" \
+                         --format ID,Name --no-header \
+                         | awk -v n="${E2E_SUBDOMAIN}" '
+                             $2==n || $2=="*." n || substr($2, length($2)-length(n))=="." n {print $1, $2}')
         fi
     else
         echo "WARNING: domain unknown (no state/--domain); skipping DNS cleanup."
@@ -2331,6 +2656,7 @@ main() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --apps)       apps_override="$2"; shift ;;
+            --subdomain)  E2E_SUBDOMAIN_ARG="$2"; shift ;;
             --timeout)    E2E_TIMEOUT="$2"; shift ;;
             --keep-going) E2E_KEEP_GOING=true ;;
             --reinstall)  E2E_REINSTALL=true ;;
@@ -2353,13 +2679,18 @@ main() {
         config)
             cmd_config
             ;;
-        full|workstation)
+        full|workstation|idp)
             load_config
             E2E_SUITE="${command}"
-            [[ -n "${apps_override}" ]] && E2E_APPS="${apps_override}"
+            if [[ -n "${apps_override}" ]]; then
+                E2E_APPS="${apps_override}"
+            elif [[ "${command}" == "idp" ]]; then
+                E2E_APPS="authentik,oauth2-proxy,forgejo"
+            fi
             post_config_setup
             require_run_config
             load_state
+            bind_run_subdomain generate
             cmd_run
             ;;
         phase)
@@ -2368,24 +2699,28 @@ main() {
             post_config_setup
             require_run_config
             load_state
+            bind_run_subdomain generate
             cmd_phase
             ;;
         status)
             load_config soft
             post_config_setup
             load_state
+            bind_run_subdomain keep
             cmd_status
             ;;
         destroy)
             load_config soft
             post_config_setup
             load_state
+            bind_run_subdomain keep
             cmd_destroy
             ;;
         purge)
             load_config soft
             post_config_setup
             load_state
+            bind_run_subdomain keep
             cmd_purge
             ;;
         *)

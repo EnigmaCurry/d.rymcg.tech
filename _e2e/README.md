@@ -16,7 +16,8 @@ The script runs one of two test suites:
 
 - **`full`** - the complete d.rymcg.tech install on a fresh server:
   droplet + DNS + Traefik + self-hosted acme-dns + a sampling of apps,
-  verified over HTTPS. The config supplies a domain and subdomain.
+  verified over HTTPS. The config supplies a domain. The public
+  subdomain is a new pronounceable name for each fresh provision.
 - **`workstation`** - sets up *only* the workstation tooling: the
   Docker **CLI** (not the Docker server), uv, the d.rymcg.tech repo and
   CLI on `PATH`. No DNS records, no firewall, no server apps. A
@@ -106,6 +107,8 @@ d e2e make myapp config
 
 ## Run it (reads myapp.conf):
 d e2e make myapp full
+## Pin the public name instead of generating one:
+d e2e make myapp full --subdomain bokatu
 
 ## Configure and run a workstation-only test called 'desk':
 d e2e make desk config         # choose the 'workstation' suite
@@ -123,9 +126,25 @@ d e2e list
 
 `config` runs an interactive wizard (script-wizard) that asks for the suite,
 region/size/image, SSH key, admin user, git remote/ref, and — for the full
-suite — the domain, subdomain, Let's Encrypt CA (staging/production), the
-app list, and the apps' IP source range. Answers are written to
-`~/.config/d.rymcg.tech/e2e/<NAME>.conf`.
+suite — the domain, an optional pinned subdomain, Let's Encrypt CA
+(staging/production), the app list, and the apps' IP source range. Answers
+are written to `~/.config/d.rymcg.tech/e2e/<NAME>.conf`.
+
+The public subdomain is not the config name. Leave it blank and each
+fresh provision invents a 5–7 letter pronounceable label (`bokatu`,
+`zemira`). It is stored in `<NAME>.state` as `E2E_RUN_SUBDOMAIN`, and
+resume, `phase`, and `destroy` keep using it. Pass `--subdomain NAME`
+to choose one. acme-dns always requests a **production** Let's Encrypt
+certificate for `acme-dns.<subdomain>.<domain>`. Reusing one exact name
+hits the duplicate-certificate limit (5 per week): no certificate is
+issued and a stale issue lock can stall the run. A new label avoids that.
+Droplets are tagged `drymcg-e2e` and `run-<subdomain>`, so `d e2e list`
+can still find a random-named run after the state file is gone.
+
+The default size is `s-2vcpu-4gb` and the default region is `nyc2`.
+DigitalOcean currently returns HTTP 422 for that size in `nyc3`. If
+droplet create fails with 422, pick another region for that size. The
+harness prints this when it sees a 422.
 
 Running `config` again on an existing test doesn't repeat every question. It
 opens a menu listing each setting with its current value: pick one to change
@@ -175,9 +194,72 @@ first (see `app_deps` in `e2e.sh`).
 | Provider | Set up by e2e | Used by |
 |---|---|---|
 | step-ca | init (keeps the admin provisioner password it prints once), x509 policy for the test domain, root fingerprint, one-time tokens, Traefik reload so `step_ca_mTLS@file` is loaded | mosquitto, nats, grimoire |
-| forgejo | admin + test users (`e2e-admin`, `e2e-member`, `e2e-outsider`), org `e2e` / team `allowed`, OAuth2 apps | oauth2-proxy, woodpecker |
+| authentik | OIDC issuer at `id.<root>`, users `e2e-member` / `e2e-outsider` / `e2e-admin` and `ak-member` / `ak-admin` / `ak-outsider`, groups `e2e:allowed`, `forgejo-users`, `forgejo-admins`. Admin UI and `/api/v3/admin` are limited to the droplet and the Docker bridge; login and OIDC stay on the shared allowlist | oauth2-proxy, forgejo |
+| forgejo | local users for Woodpecker (`e2e-admin`, `e2e-member`, `e2e-outsider`), org `e2e` / team `allowed`, Woodpecker's OAuth2 app, and an Authentik OIDC source. The Traefik router stays direct (no oauth2-proxy in front) | woodpecker, and itself as an Authentik client |
 | minio | one bucket and user per consumer | s3-proxy, nextcloud backups |
 | sysbox runtime | `sysbox-ce` installed on the droplet | sysbox-systemd |
+
+## Authentik as the identity provider
+
+Configure a full-suite test whose git ref is this branch (the droplet
+clones `E2E_GIT_REF`; `master` does not include this wiring yet). Use
+Let's Encrypt staging or production. Then run:
+
+```bash
+_e2e/e2e.sh make authentik config
+## git ref: cursor/add-authentik-oidc-9554
+
+_e2e/e2e.sh make authentik full --apps authentik,oauth2-proxy,forgejo,grimoire
+```
+
+A shorter run installs only Authentik, oauth2-proxy, and Forgejo, then
+runs revocation, git-oidc, and oauth2-forgejo. It skips verify, reboot,
+and upgrade. Teardown is the same `destroy` command as a full run:
+
+```bash
+_e2e/e2e.sh make authentik idp
+_e2e/e2e.sh make authentik destroy --yes
+```
+
+After `verify`, the full suite also runs five phases. Each can be
+re-run alone (`d e2e make authentik phase revocation`). Together they
+add about 15–20 minutes, most of it the reboot, two oauth2-proxy
+reinstalls, and the extra sign-ins:
+
+* `revocation` — drop `ak-admin` from `forgejo-admins` and sign in again
+  (Forgejo clears site admin from the group claim on that login), then
+  deactivate `e2e-member` and expect both whoami-oauth and Forgejo to
+  refuse the login. Membership and `is_active` are restored afterward.
+* `git-oidc` — the passwordless OIDC user creates a repository, pushes
+  over HTTPS with an access token, pushes over SSH on port 2222, and
+  the clone contains both commits.
+* `oauth2-forgejo` — point oauth2-proxy at Forgejo (a local user in
+  org `e2e` team `allowed`, and an outsider), reinstall, and check
+  sign-in, the group allow and deny, and a sign-out that only clears
+  the oauth2-proxy cookie. An env with `SELECTED_PROVIDER=forgejo` and
+  no groups-claim line is checked first. Then the provider is switched
+  back to Authentik and one sign-in is checked again, so reboot and
+  upgrade still see Authentik.
+* `reboot` — reboot the droplet, wait until container healthchecks
+  settle, then re-check Authentik, one oauth2-proxy sign-in, one
+  Forgejo OIDC sign-in, and the Grimoire mTLS suite.
+* `upgrade` — point both providers back at
+  `default-provider-invalidation-flow`, keep the signed-in session,
+  run `make authentik install` (blueprint apply plus
+  `ensure-invalidation-flow`), and check the providers switched, the
+  users are still there, and one logout ends both sessions.
+
+A full run whose `--apps` list does not include authentik skips these
+phases. `revocation` and `git-oidc` also need forgejo;
+`oauth2-forgejo` needs oauth2-proxy, forgejo, and authentik;
+`upgrade` also needs oauth2-proxy.
+
+`oauth2-proxy` pulls in authentik and installs the whoami and datetime
+OAuth instances. `forgejo` pulls in authentik and registers the OIDC
+source. `grimoire` pulls in step-ca and, because oauth2-proxy is listed,
+the `grimoire-oauth` instance (mTLS, basic-or-oauth sentry, and `/mcp`).
+The admin CIDR check expects the runner to be outside the droplet: it
+curls `id.<root>` from the workstation.
 
 Values the platform produces (fingerprint, passwords, client secrets,
 S3 keys) are kept on the droplet in
@@ -190,24 +272,51 @@ rows (`app:check`):
 * **mosquitto** and **nats:** publish/subscribe with step-ca client certs.
   Also checked: a connection without a cert is refused, and an
   unauthorized client is denied.
-* **oauth2-proxy:** whoami behind OAuth2, driven by `lib/oauth2_flow.py`,
-  plus a blank-group whoami (`whoami-oauth-open`) and a datetime instance
-  (`datetime-oauth`). datetime declares no Traefik service, so its browser
-  and `OPTIONS` routers leave `service` unset and use the implicit one.
+* **authentik:** `/-/health/live/`, OIDC discovery for the `oauth2-proxy`
+  and `forgejo` clients, `/if/admin` and `/api/v3/admin` refused from the
+  workstation (admin CIDR is the droplet plus the Docker bridge), and the
+  login flow executor still answering.
+* **oauth2-proxy** (Authentik is the issuer): whoami behind OAuth2, driven
+  by `lib/oauth2_flow.py`, plus a blank-group whoami (`whoami-oauth-open`)
+  and a datetime instance (`datetime-oauth`). datetime declares no Traefik
+  service, so its browser and `OPTIONS` routers leave `service` unset and
+  use the implicit one.
   * a browser navigation (`Sec-Fetch-Mode: navigate`, or `Accept: text/html`
-    with no `Sec-Fetch-Mode`) redirects to Forgejo, and after login the
-    browser is back on the path and query it asked for;
+    with no `Sec-Fetch-Mode`) redirects to `id.<root>`, and after the
+    Authentik flow the browser is back on the path and query it asked for;
   * an API client (`Accept: application/json` or `*/*`, no `Sec-Fetch-*`)
     gets `401`, not a login redirect;
-  * a team member gets in;
-  * with a group set, a Forgejo user outside the team gets 403; with the
-    group blank, that user gets in;
+  * an Authentik user in group `e2e:allowed` gets in;
+  * with a group set, an Authentik user outside that group gets 403; with
+    the group blank, that user gets in;
   * spoofed identity headers don't pass, and a client `Authorization:
     Bearer` token does;
+  * `https://oauth2-proxy.<root>/oauth2/sign_out?rd=<authentik end-session>`
+    opens the provider invalidation flow (`default-invalidation-flow`,
+    which logs the user out of Authentik). The harness runs that
+    executor, does not POST to the display-only session-end stage, and
+    stops when invalidation redirects away so it does not start the
+    login flow. The next visit lands on
+    `/if/flow/default-authentication-flow/` and the `authentik_session`
+    cookie is gone;
   * a CORS preflight `OPTIONS` (`Origin` and `Access-Control-Request-Method`)
     reaches the app. Any other `OPTIONS` gets `401`;
   * the same browser redirect and API `401` are checked on datetime, and
     Traefik's log is checked for a missing-service error on those routers.
+* **forgejo** (Authentik is the OIDC client; the router stays direct):
+  * the `authentik` authentication source is registered;
+  * `ak-member` (group `forgejo-users`) signs in through Authentik and is
+    auto-registered, and is not a site admin;
+  * `ak-admin` (group `forgejo-admins`) becomes a site admin;
+  * `ak-outsider` (neither group) is denied by Authentik's application
+    policy;
+  * local `root` still signs in with the password stored in the platform env.
+
+  Who is signed in is read from the Forgejo page (`Signed in as`, and the
+  `/admin` link). `GET /api/v1/user` with that cookie returns 403: Forgejo
+  requires a CSRF token for cookie auth. The suite also enables Traefik's
+  `ssh` entrypoint, which Forgejo's git-over-SSH router uses, and leaves
+  `FORGEJO_WEBHOOK_HOST` blank so no `Host("")` mirror-sync router is rendered.
 
   `_e2e/oauth2_router_live.sh` runs the same router checks against a local
   Traefik, including Grimoire's `/mcp` bypass with `step_ca_mTLS@file` on
@@ -239,12 +348,14 @@ rows (`app:check`):
   ```bash
   d e2e make mtls config
   d e2e make mtls full --apps grimoire
-  ## Also install oauth2-proxy (and Forgejo) and check the OAuth2 sentry:
+  ## Also install oauth2-proxy (and Authentik) and check the OAuth2 sentry:
   d e2e make mtls full --apps grimoire,oauth2-proxy
   ```
 
   `grimoire` depends on `step-ca`, so listing `grimoire` is enough for the
-  basic-auth mTLS suite. Traefik restarts itself after the step-ca bootstrap
+  basic-auth mTLS suite. With `oauth2-proxy` in the list, that instance's
+  sentry is Authentik (oauth2-proxy depends on authentik). The mTLS and
+  `/mcp` checks are unchanged. Traefik restarts itself after the step-ca bootstrap
   (the file provider does not watch by default). The suite waits for that
   reload: the running process must be newer than `step_ca_intermediate.crt`,
   which is when `step_ca_mTLS@file` is actually loaded.
@@ -283,8 +394,10 @@ Some images ship a static BusyBox `date` that ignores zoneinfo while the
 app itself follows `TZ` (prometheus). Apps in `TZ_DATE_UNRELIABLE_APPS` still
 need the right `TZ` env, but a wrong `date` offset only counts as na.
 
-An app with no `TZ` on any container fails, unless it is itself a
-database (`TZ_EXEMPT_APPS` in `lib/platform.sh`). An app with no running
+An app with no `TZ` on any container fails, unless it is exempt
+(`TZ_EXEMPT_APPS` in `lib/platform.sh`): a database, or Authentik.
+Authentik's server and worker omit `TZ` because a container timezone
+breaks OAuth/SAML, and its Postgres stays on UTC. An app with no running
 containers reports SKIP. Containers only pick up
 a changed timezone when they are recreated, so use `--reinstall` after
 changing `E2E_TIMEZONE` on a kept droplet.
@@ -333,10 +446,11 @@ user would.
   A `--production` run is the true end-to-end proof: verification
   then requires a fully valid chain (curl without `-k`).
 * acme-dns always fetches a **production** Let's Encrypt certificate
-  for its own API endpoint, regardless of `--staging`. Repeated runs
-  against the same `acme-dns.SUB.DOMAIN` name can hit the duplicate
-  certificate rate limit (5/week). Keeping the droplet between runs
-  (the default) avoids this entirely.
+  for its own API endpoint, regardless of `--staging`. Let's Encrypt
+  allows 5 duplicate certificates per exact name per week. A fresh
+  provision therefore uses a new pronounceable subdomain (see above).
+  Keeping the droplet reuses the name recorded in the state file, so
+  resume does not request another certificate for a new label.
 * The acme-dns registration account is stored in the acme-sh volume
   on the droplet, so `_acme-challenge` CNAMEs remain stable across
   re-runs. If you destroy the Traefik volumes, the next run

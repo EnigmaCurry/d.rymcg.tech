@@ -11,8 +11,18 @@ config-hook:
 	@ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} bash ./configure_step_ca.sh
 
 	@echo
-	@${BIN}/reconfigure_choose ${ENV_FILE} OAUTH2_PROXY_SELECTED_PROVIDER "Select the OIDC provider to use" "forgejo"
-	@test "forgejo" == $$(${BIN}/dotenv -f ${ENV_FILE} get OAUTH2_PROXY_SELECTED_PROVIDER) && ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} bash ./configure_forgejo.sh || true
+	@${BIN}/reconfigure_choose ${ENV_FILE} OAUTH2_PROXY_SELECTED_PROVIDER "Select the OIDC provider to use" "authentik" "forgejo" "other-oidc"
+	@provider=$$(${BIN}/dotenv -f ${ENV_FILE} get OAUTH2_PROXY_SELECTED_PROVIDER); \
+	if [ "$$provider" = "authentik" ]; then ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} bash ./configure_authentik.sh; \
+	elif [ "$$provider" = "forgejo" ]; then ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} bash ./configure_forgejo.sh; \
+	elif [ "$$provider" = "other-oidc" ]; then ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} bash ./configure_other_oidc.sh; \
+	else echo "Unknown OIDC provider '$$provider'." >&2; exit 1; fi
+
+.PHONY: logout-url # Print the browser logout URL for the selected provider
+logout-url:
+	@provider=$$(${BIN}/dotenv -f ${ENV_FILE} get OAUTH2_PROXY_SELECTED_PROVIDER); \
+	if [ "$$provider" = "authentik" ]; then ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} bash ./configure_authentik.sh logout-url; \
+	else ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} bash ./configure_forgejo.sh logout-url; fi
 
 .PHONY: override-hook
 override-hook:

@@ -631,10 +631,9 @@ to be sure of the name.)
  * Search and replace all `example.com` with your Docker server's real
    sub-domain name: `docker-dev.example.com`.
  * Change `OAUTH2_PROXY_PROVIDER=oidc` to `OAUTH2_PROXY_PROVIDER=github`.
- * Delete or blank out `OAUTH2_PROXY_OIDC_ISSUER_URL` and
-   `OAUTH2_PROXY_FORGEJO_DOMAIN` — GitHub isn't OIDC-discoverable, and
-   oauth2-proxy has GitHub endpoints hardcoded when
-   `PROVIDER=github`.
+ * Delete or blank out `OAUTH2_PROXY_OIDC_ISSUER_URL`. GitHub isn't
+   OIDC-discoverable, and oauth2-proxy has GitHub endpoints hardcoded
+   when `PROVIDER=github`.
  * Set `OAUTH2_PROXY_CLIENT_ID` to the GitHub OAuth Client ID.
  * Set `OAUTH2_PROXY_CLIENT_SECRET` to the GitHub OAuth Client Secret.
  * Set `OAUTH2_PROXY_SCOPE=user:email` (GitHub scope, not the OIDC
