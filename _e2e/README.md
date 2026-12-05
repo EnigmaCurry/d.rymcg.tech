@@ -212,6 +212,15 @@ _e2e/e2e.sh make authentik config
 _e2e/e2e.sh make authentik full --apps authentik,oauth2-proxy,forgejo,grimoire
 ```
 
+A shorter run installs only Authentik, oauth2-proxy, and Forgejo, then
+runs revocation, git-oidc, and oauth2-forgejo. It skips verify, reboot,
+and upgrade. Teardown is the same `destroy` command as a full run:
+
+```bash
+_e2e/e2e.sh make authentik idp
+_e2e/e2e.sh make authentik destroy --yes
+```
+
 After `verify`, the full suite also runs five phases. Each can be
 re-run alone (`d e2e make authentik phase revocation`). Together they
 add about 15–20 minutes, most of it the reboot, two oauth2-proxy

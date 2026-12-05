@@ -109,6 +109,26 @@ class AuthentikDenied(Exception):
     """Authentik refused the application (policy), not a transport error."""
 
 
+AUTHORIZE_TIMEOUT = 90
+AUTHORIZE_ATTEMPTS = 3
+
+
+def _get_with_retry(session, url, log, headers=None, timeout=AUTHORIZE_TIMEOUT, attempts=AUTHORIZE_ATTEMPTS):
+    """GET with a long timeout. The Authentik authorize redirect is slow
+    right after a group change; one 30s read is not enough."""
+    last = None
+    path = urlparse(url).path or url
+    for i in range(attempts):
+        try:
+            return session.get(url, headers=headers, timeout=timeout)
+        except (requests.Timeout, requests.ConnectionError) as exc:
+            last = exc
+            if i + 1 >= attempts:
+                break
+            log(f"retry GET {path} after {type(exc).__name__} ({i + 1}/{attempts})")
+    raise last
+
+
 def authentik_login(session, app_url, username, password, log, headers=None):
     """Complete Authentik's flow executor, then follow its redirect.
 
@@ -120,13 +140,14 @@ def authentik_login(session, app_url, username, password, log, headers=None):
     Stages used here: ak-stage-identification, ak-stage-password, then
     xak-flow-redirect. An access-denied stage raises AuthentikDenied.
     """
-    r = session.get(app_url, headers=headers, timeout=30)
+    ## The first GET follows Forgejo to Authentik's authorize endpoint.
+    r = _get_with_retry(session, app_url, log, headers=headers)
     log(f"{username}: landed {r.status_code} {r.url}")
     parsed = urlparse(r.url)
     if not (parsed.hostname or "").startswith("id."):
         return r, r
     dest = _drive_authentik(session, r.url, username, password, log)
-    final = _request_retry(session, "GET", dest, log, headers=headers, timeout=30)
+    final = _get_with_retry(session, dest, log, headers=headers)
     log(f"{username}: back {final.status_code} {final.url}")
     return r, final
 
@@ -554,14 +575,124 @@ def login_refused_check(args, checks, session, log, password):
         checks.record("refused", True, exc)
 
 
-def oauth2_proxy_cookie(cookie_jar):
-    """Session cookie value, or None when oauth2-proxy has cleared it."""
-    found = None
-    for cookie in cookie_jar:
-        if cookie.name != "_oauth2_proxy":
+def _set_cookie_parts(header):
+    """Name and attributes from one Set-Cookie. The value is not returned."""
+    bits = [part.strip() for part in header.split(";") if part.strip()]
+    if not bits or "=" not in bits[0]:
+        return "", {}
+    name = bits[0].split("=", 1)[0].strip()
+    attrs = {}
+    for part in bits[1:]:
+        if "=" in part:
+            key, value = part.split("=", 1)
+            attrs[key.strip().lower()] = value.strip().strip('"')
+        else:
+            attrs[part.strip().lower()] = ""
+    return name, attrs
+
+
+def _set_cookie_is_clear(attrs):
+    """True when Set-Cookie asks the client to drop the cookie."""
+    if "max-age" in attrs:
+        try:
+            return int(attrs["max-age"]) <= 0
+        except ValueError:
+            return False
+    expires = attrs.get("expires", "")
+    if not expires:
+        return False
+    ## A deletion uses a date in 1970, or any date cookiejar would treat as past.
+    return "1970" in expires or expires.startswith("Thu, 01 Jan 1970")
+
+
+def _domain_forms(domain):
+    bare = (domain or "").lower().lstrip(".")
+    if not bare:
+        return set()
+    return {bare, "." + bare}
+
+
+def _session_cookie_names(name):
+    return name == "_oauth2_proxy" or name.startswith("_oauth2_proxy_")
+
+
+def drop_cleared_session_cookies(cookie_jar, set_cookies):
+    """Remove session cookies a clearing Set-Cookie should have dropped.
+
+    cookiejar only deletes when domain and path match exactly. Sign-out
+    often clears Path=/ while the stored cookie's path differs, or the
+    domain is stored with a leading dot and the Set-Cookie without one.
+    A browser drops that cookie. set_cookies is (response host, header).
+    """
+    for host, header in set_cookies:
+        name, attrs = _set_cookie_parts(header)
+        if not _session_cookie_names(name) or not _set_cookie_is_clear(attrs):
             continue
-        found = cookie.value or ""
-    return found
+        wanted = _domain_forms(attrs["domain"]) if "domain" in attrs else _domain_forms(host)
+        path = attrs.get("path", "")
+        doomed = []
+        for cookie in cookie_jar:
+            if cookie.name != name:
+                continue
+            if _domain_forms(cookie.domain).isdisjoint(wanted):
+                continue
+            if path and path != "/" and cookie.path != path:
+                continue
+            doomed.append(cookie)
+        for cookie in doomed:
+            try:
+                cookie_jar.clear(cookie.domain, cookie.path, cookie.name)
+            except KeyError:
+                pass
+
+
+def iter_set_cookies(response):
+    """(host, header) for every Set-Cookie on the response and its redirects."""
+    for resp in list(getattr(response, "history", []) or []) + [response]:
+        host = urlparse(getattr(resp, "url", "") or "").hostname or ""
+        raw = getattr(resp, "raw", None)
+        headers = getattr(raw, "headers", None)
+        values = []
+        if headers is not None and hasattr(headers, "getlist"):
+            values = list(headers.getlist("Set-Cookie") or [])
+        if not values:
+            one = resp.headers.get("Set-Cookie") if getattr(resp, "headers", None) else None
+            if one:
+                values = [one]
+        for header in values:
+            yield host, header
+
+
+def log_cookie_diag(log, label, cookie_jar, response=None):
+    """Set-Cookie attributes and jar cookies. Values are never logged."""
+    if response is not None:
+        for host, header in iter_set_cookies(response):
+            name, attrs = _set_cookie_parts(header)
+            log(
+                f"{label} set-cookie host={host or '-'} name={name or '-'} "
+                f"domain={attrs.get('domain', '-')} path={attrs.get('path', '-')} "
+                f"max-age={attrs.get('max-age', '-')} expires={attrs.get('expires', '-')}"
+            )
+    for cookie in cookie_jar:
+        if not _session_cookie_names(cookie.name):
+            continue
+        expired = "yes" if cookie.is_expired() else "no"
+        log(
+            f"{label} jar name={cookie.name} domain={cookie.domain or '-'} "
+            f"path={cookie.path or '-'} expired={expired}"
+        )
+
+
+def session_cookie_live(cookie_jar):
+    """True when a non-expired oauth2-proxy session cookie still has a value."""
+    for cookie in cookie_jar:
+        if not _session_cookie_names(cookie.name):
+            continue
+        if cookie.is_expired():
+            continue
+        if cookie.value:
+            return True
+    return False
 
 
 def forgejo_idp_checks(args, checks, session, log, member_pw, outsider_pw):
@@ -583,13 +714,21 @@ def forgejo_idp_checks(args, checks, session, log, member_pw, outsider_pw):
         on_app = urlparse(final.url).hostname == app_host
         ok = final.status_code == 200 and on_app and member_email in (final.text or "")
         checks.record("member-allowed", ok, f"HTTP {final.status_code} {urlparse(final.url).path}")
-        signout = s.get(f"https://{auth_host}/oauth2/sign_out", headers=nav, timeout=30)
-        cookie = oauth2_proxy_cookie(s.cookies)
+        log_cookie_diag(log, "sign-out before", s.cookies)
+        signout = s.get(f"https://{auth_host}/oauth2/sign_out", headers=nav, timeout=AUTHORIZE_TIMEOUT)
+        log_cookie_diag(log, "sign-out response", s.cookies, signout)
+        drop_cleared_session_cookies(s.cookies, list(iter_set_cookies(signout)))
+        try:
+            s.cookies.clear_expired_cookies()
+        except Exception:  # noqa: BLE001
+            pass
+        log_cookie_diag(log, "sign-out after", s.cookies)
         no_end_session = "end-session" not in (signout.url or "")
+        gone = not session_cookie_live(s.cookies)
         checks.record(
             "signed-out",
-            cookie in (None, "") and no_end_session,
-            f"cookie={'gone' if cookie in (None, '') else 'kept'} {urlparse(signout.url).hostname}{urlparse(signout.url).path}",
+            gone and no_end_session,
+            f"cookie={'gone' if gone else 'kept'} {urlparse(signout.url).hostname}{urlparse(signout.url).path}",
         )
     except Exception as exc:  # noqa: BLE001
         checks.record("member-allowed", False, exc)

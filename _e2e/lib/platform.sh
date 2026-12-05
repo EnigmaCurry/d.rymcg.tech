@@ -983,7 +983,8 @@ git -C \"\${d}\" commit -m e2e-https >/dev/null
 git -C \"\${d}\" ${skip_tls:+-c http.sslVerify=false }push \"https://ak-member:\${token}@\${host}/ak-member/\${repo}.git\" main
 echo ssh >> \"\${d}/README\"
 git -C \"\${d}\" commit -am e2e-ssh >/dev/null
-key=\$(mktemp)
+key=\$(mktemp -u)
+rm -f \"\${key}\" \"\${key}.pub\"
 ssh-keygen -t ed25519 -N '' -f \"\${key}\" >/dev/null
 code=\$(curl -sk --resolve \${host}:443:127.0.0.1 -o /dev/null -w '%{http_code}' \
   -H \"Authorization: token \${token}\" -H 'Content-Type: application/json' \
@@ -1145,10 +1146,18 @@ fi
 ## Upgrade: a copy with the groups-claim line removed still renders.
 cp \"\${envf}\" /tmp/e2e-o2-nogrps.env
 sed -i '/^OAUTH2_PROXY_OIDC_GROUPS_CLAIM=/d' /tmp/e2e-o2-nogrps.env
-rendered=\$(docker compose --env-file /tmp/e2e-o2-nogrps.env -f oauth2-proxy/docker-compose.yaml config)
-claimline=\$(printf '%s\n' \"\${rendered}\" | grep OAUTH2_PROXY_OIDC_GROUPS_CLAIM | head -n 1 || true)
-value=\$(printf '%s' \"\${claimline}\" | sed -E 's/.*OAUTH2_PROXY_OIDC_GROUPS_CLAIM=//; s/^\"//; s/\"\$//')
-if [ -z \"\${value}\" ]; then echo UPGRADE_RUNTIME_OK; else echo UPGRADE_RUNTIME_FAIL; fi
+rendered=\$(docker compose --env-file /tmp/e2e-o2-nogrps.env -f oauth2-proxy/docker-compose.yaml config --format json)
+## Compose renders environment as a YAML map or a list. Read it as JSON.
+value=\$(printf '%s' \"\${rendered}\" | jq -r '
+  .services[\"oauth2-proxy\"].environment
+  | if type == \"array\" then
+      ([.[] | select(startswith(\"OAUTH2_PROXY_OIDC_GROUPS_CLAIM=\"))
+        | sub(\"^OAUTH2_PROXY_OIDC_GROUPS_CLAIM=\"; \"\")] | .[0] // \"\")
+    elif type == \"object\" then
+      (.OAUTH2_PROXY_OIDC_GROUPS_CLAIM // \"\")
+    else \"\" end
+')
+if [ -z \"\${value}\" ] || [ \"\${value}\" = null ]; then echo UPGRADE_RUNTIME_OK; else echo UPGRADE_RUNTIME_FAIL; fi
 _scripts/dotenv -f /tmp/e2e-o2-nogrps.env set OAUTH2_PROXY_SELECTED_PROVIDER=forgejo >/dev/null
 _scripts/dotenv -f /tmp/e2e-o2-nogrps.env set OAUTH2_PROXY_FORGEJO_DOMAIN=\${fjhost} >/dev/null
 _scripts/dotenv -f /tmp/e2e-o2-nogrps.env set OAUTH2_PROXY_CLIENT_ID=\"\$(pget OAUTH2_FORGEJO_CLIENT_ID)\" >/dev/null

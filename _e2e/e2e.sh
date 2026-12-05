@@ -111,6 +111,8 @@ REMOTE_REPO='$HOME/git/vendor/enigmacurry/d.rymcg.tech'
 ##  workstation - set up only the workstation tooling (docker CLI, not the
 ##                docker server; no DNS, no firewall, no apps).
 PHASES_FULL=(preflight provision dns bootstrap rootconfig acme-dns traefik apps verify revocation git-oidc oauth2-forgejo reboot upgrade summary)
+## Same setup as full, then only the IdP checks. No verify, reboot, or upgrade.
+PHASES_IDP=(preflight provision dns bootstrap rootconfig acme-dns traefik apps revocation git-oidc oauth2-forgejo summary)
 PHASES_WORKSTATION=(preflight provision bootstrap verify summary)
 RESULTS=()
 INSTALL_TIMES=()
@@ -120,6 +122,8 @@ FAILED_APPS=()
 suite_phases() {
     if [[ "${E2E_SUITE}" == "workstation" ]]; then
         printf '%s\n' "${PHASES_WORKSTATION[@]}"
+    elif [[ "${E2E_SUITE}" == "idp" ]]; then
+        printf '%s\n' "${PHASES_IDP[@]}"
     else
         printf '%s\n' "${PHASES_FULL[@]}"
     fi
@@ -139,6 +143,11 @@ Actions:
   config        Interactive wizard; writes the config for <NAME>
   full          Run the full install suite:
                 ${PHASES_FULL[*]}
+  idp           Setup plus revocation, git-oidc, and oauth2-forgejo
+                (no verify, reboot, or upgrade). Apps default to
+                authentik,oauth2-proxy,forgejo. Teardown is still
+                'destroy', the same as full.
+                ${PHASES_IDP[*]}
   workstation   Run the workstation-only suite (docker CLI, no server/DNS):
                 ${PHASES_WORKSTATION[*]}
   status        Show config, state, and droplet status
@@ -159,6 +168,8 @@ Runtime options (override the config for this run):
 Examples:
   d e2e make myapp config        # configure a new test (interactive)
   d e2e make myapp full          # provision + install; fresh subdomain
+  d e2e make myapp idp           # setup + revocation, git-oidc, oauth2-forgejo
+  d e2e make myapp destroy --yes # tear down; works for full and idp runs
   d e2e make myapp full --subdomain bokatu   # pin the public name
   d e2e make desk workstation    # set up a workstation-only test
   d e2e make myapp destroy       # tear down the DigitalOcean resources
@@ -2057,7 +2068,7 @@ post_config_setup() {
 
 ## Require the fields a run action needs; point back at 'config' on failure:
 require_run_config() {
-    [[ "${E2E_SUITE}" == "full" || "${E2E_SUITE}" == "workstation" ]] \
+    [[ "${E2E_SUITE}" == "full" || "${E2E_SUITE}" == "workstation" || "${E2E_SUITE}" == "idp" ]] \
         || fault "Config for '${E2E_NAME}' has no suite. Re-run:  $0 make ${E2E_NAME} config"
     if [[ "${E2E_SUITE}" != "workstation" ]]; then
         [[ -n "${E2E_DOMAIN}" ]] \
@@ -2482,7 +2493,7 @@ cmd_run() {
         for p in "${expected[@]}"; do
             [[ " ${ran[*]} " == *" ${p} "* ]] || missing+=" ${p}"
         done
-        fault "full did not run every phase (missing:${missing:- unknown}). Expected: ${expected[*]}. Ran: ${ran[*]:-none}."
+        fault "${E2E_SUITE} did not run every phase (missing:${missing:- unknown}). Expected: ${expected[*]}. Ran: ${ran[*]:-none}."
     fi
 }
 
@@ -2668,10 +2679,14 @@ main() {
         config)
             cmd_config
             ;;
-        full|workstation)
+        full|workstation|idp)
             load_config
             E2E_SUITE="${command}"
-            [[ -n "${apps_override}" ]] && E2E_APPS="${apps_override}"
+            if [[ -n "${apps_override}" ]]; then
+                E2E_APPS="${apps_override}"
+            elif [[ "${command}" == "idp" ]]; then
+                E2E_APPS="authentik,oauth2-proxy,forgejo"
+            fi
             post_config_setup
             require_run_config
             load_state
