@@ -554,6 +554,72 @@ def login_refused_check(args, checks, session, log, password):
         checks.record("refused", True, exc)
 
 
+def oauth2_proxy_cookie(cookie_jar):
+    """Session cookie value, or None when oauth2-proxy has cleared it."""
+    found = None
+    for cookie in cookie_jar:
+        if cookie.name != "_oauth2_proxy":
+            continue
+        found = cookie.value or ""
+    return found
+
+
+def forgejo_idp_checks(args, checks, session, log, member_pw, outsider_pw):
+    """oauth2-proxy with Forgejo as the OIDC provider.
+
+    Sign-in is Forgejo's own login form. The group-gated app allows a
+    team member and refuses a user outside the org. Sign-out clears the
+    oauth2-proxy cookie and does not send the browser to Authentik.
+    """
+    nav = dict(BROWSER_HEADERS)
+    app_host = urlparse(args.app_url).hostname
+    forgejo_host = f"forgejo.{args.root_domain}"
+    auth_host = f"oauth2-proxy.{args.root_domain}"
+    member_email = f"{args.member}@{args.root_domain}"
+
+    s = session()
+    try:
+        _, final = login(s, args.app_url, args.member, member_pw, log, headers=nav)
+        on_app = urlparse(final.url).hostname == app_host
+        ok = final.status_code == 200 and on_app and member_email in (final.text or "")
+        checks.record("member-allowed", ok, f"HTTP {final.status_code} {urlparse(final.url).path}")
+        signout = s.get(f"https://{auth_host}/oauth2/sign_out", headers=nav, timeout=30)
+        cookie = oauth2_proxy_cookie(s.cookies)
+        no_end_session = "end-session" not in (signout.url or "")
+        checks.record(
+            "signed-out",
+            cookie in (None, "") and no_end_session,
+            f"cookie={'gone' if cookie in (None, '') else 'kept'} {urlparse(signout.url).hostname}{urlparse(signout.url).path}",
+        )
+    except Exception as exc:  # noqa: BLE001
+        checks.record("member-allowed", False, exc)
+        checks.record("signed-out", False, exc)
+
+    fresh = session()
+    try:
+        landing = fresh.get(args.app_url, headers=nav, timeout=30)
+        host = urlparse(landing.url).hostname or ""
+        checks.record(
+            "signed-out-login",
+            host == forgejo_host,
+            f"{host}{urlparse(landing.url).path}",
+        )
+    except Exception as exc:  # noqa: BLE001
+        checks.record("signed-out-login", False, exc)
+
+    s = session()
+    try:
+        _, final = login(s, args.app_url, args.outsider, outsider_pw, log, headers=nav)
+        on_app = urlparse(final.url).hostname == app_host
+        checks.record(
+            "outsider-denied",
+            final.status_code == 403 and on_app,
+            f"HTTP {final.status_code} {urlparse(final.url).path}",
+        )
+    except Exception as exc:  # noqa: BLE001
+        checks.record("outsider-denied", False, exc)
+
+
 def member_signin_check(args, checks, session, log, password):
     """One oauth2-proxy login, nothing else."""
     nav = dict(BROWSER_HEADERS)
@@ -574,7 +640,7 @@ def main():
     p.add_argument("--target", choices=[
                        "oauth2-proxy", "woodpecker", "forgejo-oidc",
                        "forgejo-role", "login-refused", "member-signin",
-                       "resume-sign-out",
+                       "resume-sign-out", "forgejo-idp",
                    ],
                    default="oauth2-proxy",
                    help="which login flow to drive")
@@ -634,6 +700,9 @@ def main():
             member_signin_check(args, checks, session, log, member_pw)
         except Exception as exc:  # noqa: BLE001
             checks.record("member-allowed", False, exc)
+        sys.exit(1 if checks.failed else 0)
+    if args.target == "forgejo-idp":
+        forgejo_idp_checks(args, checks, session, log, member_pw, outsider_pw)
         sys.exit(1 if checks.failed else 0)
     if args.target == "resume-sign-out":
         if not args.cookie_jar:

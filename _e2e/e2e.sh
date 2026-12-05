@@ -110,7 +110,7 @@ REMOTE_REPO='$HOME/git/vendor/enigmacurry/d.rymcg.tech'
 ##                complete d.rymcg.tech install, verified over HTTPS).
 ##  workstation - set up only the workstation tooling (docker CLI, not the
 ##                docker server; no DNS, no firewall, no apps).
-PHASES_FULL=(preflight provision dns bootstrap rootconfig acme-dns traefik apps verify revocation git-oidc reboot upgrade summary)
+PHASES_FULL=(preflight provision dns bootstrap rootconfig acme-dns traefik apps verify revocation git-oidc oauth2-forgejo reboot upgrade summary)
 PHASES_WORKSTATION=(preflight provision bootstrap verify summary)
 RESULTS=()
 INSTALL_TIMES=()
@@ -142,7 +142,7 @@ Actions:
   workstation   Run the workstation-only suite (docker CLI, no server/DNS):
                 ${PHASES_WORKSTATION[*]}
   status        Show config, state, and droplet status
-  phase NAME    Run a single phase (also revocation, git-oidc, reboot, upgrade)
+  phase NAME    Run a single phase (also revocation, git-oidc, oauth2-forgejo, reboot, upgrade)
   destroy       Tear down the droplet, firewall, SSH key, and DNS records
   purge         destroy, then delete the local config/state/logs
 
@@ -1761,6 +1761,15 @@ phase_git_oidc() {
     }
     [[ -n "${DROPLET_IP}" ]] || fault "No droplet IP (run the apps phase first)."
     run_git_oidc
+}
+
+phase_oauth2_forgejo() {
+    [[ ",${E2E_APPS}," == *",oauth2-proxy,"* && ",${E2E_APPS}," == *",forgejo,"* && ",${E2E_APPS}," == *",authentik,"* ]] || {
+        echo "Skipping oauth2-forgejo (needs oauth2-proxy, forgejo, and authentik in --apps)."
+        return 0
+    }
+    [[ -n "${DROPLET_IP}" ]] || fault "No droplet IP (run the apps phase first)."
+    run_oauth2_forgejo
 }
 
 phase_reboot() {

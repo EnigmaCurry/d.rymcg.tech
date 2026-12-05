@@ -407,6 +407,8 @@ Install [Authentik](authentik/README.md) first (`d make authentik config`
 and `d make authentik install`). Choosing `authentik` copies the issuer
 and the oauth2-proxy client from that config. The issuer looks like
 `https://id.widgets.example.com/application/o/oauth2-proxy/`.
+`forgejo` is still in the list for a server that already uses Forgejo
+as the OIDC provider.
 
 Now install oauth2-proxy:
 

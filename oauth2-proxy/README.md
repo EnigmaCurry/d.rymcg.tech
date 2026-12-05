@@ -8,7 +8,9 @@ d.rymcg.tech replacement for the older, unmaintained
 
 By default, it delegates authentication to a self-hosted
 [Authentik](../authentik) instance via OIDC discovery. The config wizard
-also keeps an `other-oidc` choice for any other issuer.
+also offers `forgejo` (the provider this project used before Authentik)
+and `other-oidc` for any other issuer. An existing env with
+`OAUTH2_PROXY_SELECTED_PROVIDER=forgejo` still configures and runs.
 
 ## What this container does
 
@@ -51,9 +53,13 @@ The wizard will:
 2. Generate a random cookie encryption secret.
 3. Ask for the OIDC provider. **authentik** (the default) copies the
    issuer, client id, and client secret from the Authentik config.
+   **forgejo** asks for the Forgejo host and a confidential OAuth2
+   client created at `https://<forgejo>/user/settings/applications`,
+   with redirect URI `https://<auth host>/oauth2/callback`.
    **other-oidc** asks you to paste an issuer URL and client.
-4. Set the scope to `openid email profile` and the groups claim to
-   `groups`, which is what Authentik's profile scope returns.
+4. For Authentik, set the scope to `openid email profile` and the groups
+   claim to `groups`. For Forgejo, set the scope to
+   `openid email profile groups` and the same claim name.
 
 The issuer URL must match Authentik's discovery document, including the
 trailing slash:
@@ -81,13 +87,29 @@ Apps enable sentry auth by setting `<APPNAME>_OAUTH2=true` in their
 optional. Leave it blank to allow every authenticated user. Set it to
 require membership in one OIDC group.
 
-The group name is matched against whatever your OIDC provider puts in
-the `groups` claim. With Authentik that is the group name itself
-(`OAUTH2_PROXY_OIDC_GROUPS_CLAIM=groups`). Membership is managed
-entirely at the provider — adding/removing users doesn't require any
-Traefik change. A provider that does not emit a `groups` claim needs
-the group left blank, or every login ends in `403`. Authentik's profile
-scope does emit it.
+The group name is matched against `X-Auth-Request-Groups`. Both
+Authentik and Forgejo put that list in a claim named `groups`
+(`OAUTH2_PROXY_OIDC_GROUPS_CLAIM=groups`). The strings inside the claim
+are not the same:
+
+- **Authentik:** the group name, exactly as it is written in Authentik.
+  A group called `e2e:allowed` is the string `e2e:allowed`.
+- **Forgejo:** organization names, plus `org:team` for each team the
+  user belongs to. The team half is the team's lower-case name, so
+  organization `e2e` and team `Allowed` is `e2e` and `e2e:allowed`.
+  Those values are present when the token's scope includes `groups`.
+  Membership that the user has not made public is left out unless the
+  scope also includes `read:organization`.
+
+`<APP>_OAUTH2_AUTHORIZED_GROUP` has to be one of those strings. An
+Authentik group and a Forgejo team only line up when you chose the same
+spelling, for example Authentik group `e2e:allowed` and Forgejo team
+`allowed` in organization `e2e`. Membership is managed entirely at the
+provider. Adding or removing users doesn't require a Traefik change. A
+provider that does not emit the claim needs the group left blank, or
+every login ends in `403`. An env upgraded from before
+`OAUTH2_PROXY_OIDC_GROUPS_CLAIM` existed leaves the claim empty, which
+is the old Forgejo behavior: login works, and a set group matches nothing.
 
 Each app's ytt template renders the same routers:
 
@@ -202,9 +224,11 @@ server. `make restart` does not rewrite Traefik labels.
 
 ## Logging out
 
-`make logout-url` prints one browser URL that ends both sessions. It
-clears the oauth2-proxy cookie, then sends the browser to Authentik's
-end-session endpoint:
+`make logout-url` prints the browser URL for the selected provider.
+
+With **authentik**, that URL ends both sessions. It clears the
+oauth2-proxy cookie, then sends the browser to Authentik's end-session
+endpoint:
 
 ```
 https://<auth host>/oauth2/sign_out?rd=https%3A%2F%2F<id host>%2Fapplication%2Fo%2Foauth2-proxy%2Fend-session%2F
@@ -213,8 +237,8 @@ https://<auth host>/oauth2/sign_out?rd=https%3A%2F%2F<id host>%2Fapplication%2Fo
 That provider's invalidation flow is `default-invalidation-flow`, the
 flow with the User Logout stage. `default-provider-invalidation-flow`
 does not log the user out of Authentik, so the next visit would sign
-them straight back in. Forgejo's provider uses the same flow, so
-signing out of Forgejo ends the Authentik session as well.
+them straight back in. Authentik's Forgejo OAuth provider uses the
+same flow, so signing out of Forgejo ends the Authentik session as well.
 
 `rd` is allowed because `OAUTH2_PROXY_WHITELIST_DOMAINS` includes the
 cookie domain. After that URL, the next visit to an app asks Authentik
@@ -222,6 +246,15 @@ to log in again. An Authentik that was installed before this change
 picks it up on `make authentik install`, or on
 `make authentik ensure-invalidation-flow` if the stack is already up.
 `make oauth2-proxy config` applies it too when Authentik is running.
+It does not call Authentik when the selected provider is `forgejo` or
+`other-oidc`.
+
+With **forgejo**, the URL is only
+`https://<auth host>/oauth2/sign_out`. Forgejo has no end-session
+endpoint, so this clears the oauth2-proxy cookie and leaves the Forgejo
+session in place. The next visit can sign the user straight back in
+until they log out of Forgejo as well. `other-oidc` prints the same
+cookie-only URL.
 
 `OAUTH2_PROXY_BACKEND_LOGOUT_URL` is passed through to oauth2-proxy's
 `--backend-logout-url` (v7.15). Leave it empty. When it is set,

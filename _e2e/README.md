@@ -212,9 +212,10 @@ _e2e/e2e.sh make authentik config
 _e2e/e2e.sh make authentik full --apps authentik,oauth2-proxy,forgejo,grimoire
 ```
 
-After `verify`, the full suite also runs four phases. Each can be
+After `verify`, the full suite also runs five phases. Each can be
 re-run alone (`d e2e make authentik phase revocation`). Together they
-add about 10–15 minutes, most of it the reboot and the extra sign-ins:
+add about 15–20 minutes, most of it the reboot, two oauth2-proxy
+reinstalls, and the extra sign-ins:
 
 * `revocation` — drop `ak-admin` from `forgejo-admins` and sign in again
   (Forgejo clears site admin from the group claim on that login), then
@@ -223,6 +224,13 @@ add about 10–15 minutes, most of it the reboot and the extra sign-ins:
 * `git-oidc` — the passwordless OIDC user creates a repository, pushes
   over HTTPS with an access token, pushes over SSH on port 2222, and
   the clone contains both commits.
+* `oauth2-forgejo` — point oauth2-proxy at Forgejo (a local user in
+  org `e2e` team `allowed`, and an outsider), reinstall, and check
+  sign-in, the group allow and deny, and a sign-out that only clears
+  the oauth2-proxy cookie. An env with `SELECTED_PROVIDER=forgejo` and
+  no groups-claim line is checked first. Then the provider is switched
+  back to Authentik and one sign-in is checked again, so reboot and
+  upgrade still see Authentik.
 * `reboot` — reboot the droplet, wait until container healthchecks
   settle, then re-check Authentik, one oauth2-proxy sign-in, one
   Forgejo OIDC sign-in, and the Grimoire mTLS suite.
@@ -233,7 +241,8 @@ add about 10–15 minutes, most of it the reboot and the extra sign-ins:
   users are still there, and one logout ends both sessions.
 
 A full run whose `--apps` list does not include authentik skips these
-four phases. `revocation` and `git-oidc` also need forgejo;
+phases. `revocation` and `git-oidc` also need forgejo;
+`oauth2-forgejo` needs oauth2-proxy, forgejo, and authentik;
 `upgrade` also needs oauth2-proxy.
 
 `oauth2-proxy` pulls in authentik and installs the whoami and datetime

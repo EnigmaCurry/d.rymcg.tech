@@ -1091,6 +1091,182 @@ run_upgrade() {
     rm -f "${jar}"
 }
 
+run_oauth2_forgejo() {
+    ## Point oauth2-proxy at Forgejo, check login and group gating, then
+    ## put Authentik back so reboot and upgrade still see that provider.
+    local whoami auth_host
+    whoami="https://$(E2E_OAUTH2_HOST)/"
+    auth_host="oauth2-proxy.${E2E_ROOT_DOMAIN}"
+    local fj_host="forgejo.${E2E_ROOT_DOMAIN}"
+    echo "oauth2-proxy via Forgejo, then back to Authentik ..."
+    local out
+    out=$(e2e_remote_sh "$(platform_remote_prelude)
+set -euo pipefail
+envf=oauth2-proxy/.env_${E2E_NAME}_default
+authf=authentik/.env_${E2E_NAME}_default
+fjhost=${fj_host}
+pub=\$(_scripts/dotenv -f .env_${E2E_NAME} get PUBLIC_HTTPS_PORT 2>/dev/null || true)
+[ -n \"\${pub}\" ] || pub=443
+if [ \"\${pub}\" = 443 ]; then
+  disc=https://\${fjhost}/.well-known/openid-configuration
+  resolve=\${fjhost}:443:${DROPLET_IP}
+else
+  disc=https://\${fjhost}:\${pub}/.well-known/openid-configuration
+  resolve=\${fjhost}:\${pub}:${DROPLET_IP}
+fi
+issuer=\$(curl -sk --resolve \"\${resolve}\" \"\${disc}\" | jq -r .issuer)
+test -n \"\${issuer}\" && [ \"\${issuer}\" != null ]
+echo \"FORGEJO_ISSUER=\${issuer}\"
+api() {
+  curl -sS -k --fail-with-body --resolve \${fjhost}:\${pub}:${DROPLET_IP} \\
+       -u ${E2E_OIDC_ADMIN}:\"\$(pget OIDC_ADMIN_PASSWORD)\" \\
+       -H 'Content-Type: application/json' -X \"\$1\" \"https://\${fjhost}:\${pub}/api/v1\$2\" \${3:+-d \"\$3\"}
+}
+## :443 in the URL is the same origin as the bare host. Drop it when the
+## public port is 443 so the redirect matches the browser.
+if [ \"\${pub}\" = 443 ]; then api() {
+  curl -sS -k --fail-with-body --resolve \${fjhost}:443:${DROPLET_IP} \\
+       -u ${E2E_OIDC_ADMIN}:\"\$(pget OIDC_ADMIN_PASSWORD)\" \\
+       -H 'Content-Type: application/json' -X \"\$1\" \"https://\${fjhost}/api/v1\$2\" \${3:+-d \"\$3\"}
+}; fi
+api PUT /orgs/${E2E_OIDC_ORG}/public_members/${E2E_OIDC_MEMBER} >/dev/null || true
+port=\$(_scripts/dotenv -f \"\${envf}\" get OAUTH2_PROXY_HTTPS_PORT)
+redirect=https://${auth_host}\${port}/oauth2/callback
+name=e2e-oauth2-proxy
+app=\$(api GET /user/applications/oauth2 | jq -c --arg n \"\${name}\" '.[] | select(.name==\$n)')
+app_id=\$(printf '%s' \"\${app}\" | jq -r '.id // empty')
+client_id=\$(printf '%s' \"\${app}\" | jq -r '.client_id // empty')
+if [ -z \"\${client_id}\" ] || [ \"\${client_id}\" != \"\$(pget OAUTH2_FORGEJO_CLIENT_ID)\" ] || [ -z \"\$(pget OAUTH2_FORGEJO_CLIENT_SECRET)\" ]; then
+  if [ -n \"\${app_id}\" ]; then api DELETE /user/applications/oauth2/\${app_id} >/dev/null; fi
+  created=\$(api POST /user/applications/oauth2 \"\$(jq -nc --arg n \"\${name}\" --arg r \"\${redirect}\" '{name:\$n, redirect_uris:[\$r], confidential_client:true}')\")
+  pset OAUTH2_FORGEJO_CLIENT_ID \"\$(printf '%s' \"\${created}\" | jq -r .client_id)\"
+  pset OAUTH2_FORGEJO_CLIENT_SECRET \"\$(printf '%s' \"\${created}\" | jq -r .client_secret)\"
+fi
+## Upgrade: a copy with the groups-claim line removed still renders.
+cp \"\${envf}\" /tmp/e2e-o2-nogrps.env
+sed -i '/^OAUTH2_PROXY_OIDC_GROUPS_CLAIM=/d' /tmp/e2e-o2-nogrps.env
+rendered=\$(docker compose --env-file /tmp/e2e-o2-nogrps.env -f oauth2-proxy/docker-compose.yaml config)
+claimline=\$(printf '%s\n' \"\${rendered}\" | grep OAUTH2_PROXY_OIDC_GROUPS_CLAIM | head -n 1 || true)
+value=\$(printf '%s' \"\${claimline}\" | sed -E 's/.*OAUTH2_PROXY_OIDC_GROUPS_CLAIM=//; s/^\"//; s/\"\$//')
+if [ -z \"\${value}\" ]; then echo UPGRADE_RUNTIME_OK; else echo UPGRADE_RUNTIME_FAIL; fi
+_scripts/dotenv -f /tmp/e2e-o2-nogrps.env set OAUTH2_PROXY_SELECTED_PROVIDER=forgejo >/dev/null
+_scripts/dotenv -f /tmp/e2e-o2-nogrps.env set OAUTH2_PROXY_FORGEJO_DOMAIN=\${fjhost} >/dev/null
+_scripts/dotenv -f /tmp/e2e-o2-nogrps.env set OAUTH2_PROXY_CLIENT_ID=\"\$(pget OAUTH2_FORGEJO_CLIENT_ID)\" >/dev/null
+_scripts/dotenv -f /tmp/e2e-o2-nogrps.env set OAUTH2_PROXY_CLIENT_SECRET=\"\$(pget OAUTH2_FORGEJO_CLIENT_SECRET)\" >/dev/null
+ENV_FILE=/tmp/e2e-o2-nogrps.env ROOT_DIR=\$PWD bash oauth2-proxy/configure_forgejo.sh apply >/tmp/e2e-o2-apply.out
+got=\$(_scripts/dotenv -f /tmp/e2e-o2-nogrps.env get OAUTH2_PROXY_OIDC_GROUPS_CLAIM)
+logout=\$(ENV_FILE=/tmp/e2e-o2-nogrps.env ROOT_DIR=\$PWD bash oauth2-proxy/configure_forgejo.sh logout-url)
+if [ \"\${got}\" = groups ] && ! printf '%s' \"\${logout}\" | grep -q end-session; then
+  echo UPGRADE_CONFIG_OK
+else
+  echo UPGRADE_CONFIG_FAIL
+fi
+rm -f /tmp/e2e-o2-nogrps.env /tmp/e2e-o2-apply.out
+## Live env: Forgejo issuer from discovery, client from the platform env.
+_scripts/dotenv -f \"\${envf}\" set OAUTH2_PROXY_SELECTED_PROVIDER=forgejo >/dev/null
+_scripts/dotenv -f \"\${envf}\" set OAUTH2_PROXY_FORGEJO_DOMAIN=\${fjhost} >/dev/null
+_scripts/dotenv -f \"\${envf}\" set OAUTH2_PROXY_PROVIDER=oidc >/dev/null
+_scripts/dotenv -f \"\${envf}\" set OAUTH2_PROXY_OIDC_ISSUER_URL=\"\${issuer}\" >/dev/null
+_scripts/dotenv -f \"\${envf}\" set 'OAUTH2_PROXY_SCOPE=openid email profile groups' >/dev/null
+_scripts/dotenv -f \"\${envf}\" set OAUTH2_PROXY_OIDC_GROUPS_CLAIM=groups >/dev/null
+_scripts/dotenv -f \"\${envf}\" set OAUTH2_PROXY_BACKEND_LOGOUT_URL= >/dev/null
+_scripts/dotenv -f \"\${envf}\" set OAUTH2_PROXY_CLIENT_ID=\"\$(pget OAUTH2_FORGEJO_CLIENT_ID)\" >/dev/null
+_scripts/dotenv -f \"\${envf}\" set OAUTH2_PROXY_CLIENT_SECRET=\"\$(pget OAUTH2_FORGEJO_CLIENT_SECRET)\" >/dev/null
+echo LIVE_FORGEJO_OK
+" 2>&1) || true
+    printf '%s\n' "${out}" | grep -E '^(FORGEJO_ISSUER=|UPGRADE_|LIVE_)' || true
+    if grep -q '^UPGRADE_RUNTIME_OK$' <<< "${out}"; then
+        record_test PASS oauth2-forgejo:upgrade-runtime "${whoami}" "missing groups-claim renders empty"
+    else
+        record_test FAIL oauth2-forgejo:upgrade-runtime "${whoami}" "compose config rejected a missing groups claim"
+    fi
+    if grep -q '^UPGRADE_CONFIG_OK$' <<< "${out}"; then
+        record_test PASS oauth2-forgejo:upgrade-config "${whoami}" "forgejo configure adds groups and a cookie-only logout"
+    else
+        record_test FAIL oauth2-forgejo:upgrade-config "${whoami}" "configure_forgejo.sh apply did not accept the old env"
+    fi
+    local issuer
+    issuer=$(grep '^FORGEJO_ISSUER=' <<< "${out}" | tail -n 1 | cut -d= -f2-)
+    if [[ -n "${issuer}" ]]; then
+        record_test PASS oauth2-forgejo:issuer "${issuer}" "discovery issuer"
+    else
+        record_test FAIL oauth2-forgejo:issuer "https://${fj_host}/" "discovery failed"
+    fi
+    if ! grep -q '^LIVE_FORGEJO_OK$' <<< "${out}"; then
+        local detail
+        detail=$(printf '%s\n' "${out}" | tail -n 6 | tr '\n' ' ' | sed -E 's/[A-Za-z0-9_]{24,}/[redacted]/g' | cut -c1-140)
+        record_test FAIL oauth2-forgejo:switched "${whoami}" "${detail:-live env was not pointed at Forgejo}"
+        return 0
+    fi
+    if ! e2e_make oauth2-proxy install; then
+        record_test FAIL oauth2-forgejo:reinstall "${whoami}" "make oauth2-proxy install failed"
+        oauth2_forgejo_restore
+        return 0
+    fi
+    e2e_remote_sh "make -C oauth2-proxy wait TIMEOUT=${E2E_TIMEOUT} instance=default" || true
+    local member_pw outsider_pw py_out name st detail
+    member_pw=$(platform_get OIDC_MEMBER_PASSWORD)
+    outsider_pw=$(platform_get OIDC_OUTSIDER_PASSWORD)
+    local insecure=()
+    [[ "${E2E_ACME_CA}" == *staging* ]] && insecure=(--insecure)
+    py_out=$(E2E_MEMBER_PASSWORD="${member_pw}" E2E_OUTSIDER_PASSWORD="${outsider_pw}" \
+        uv run --quiet --no-project --with requests python3 -I "${E2E_DIR}/lib/oauth2_flow.py" \
+        --target forgejo-idp --app-url "${whoami}" --root-domain "${E2E_ROOT_DOMAIN}" --ip "${DROPLET_IP}" \
+        --member "${E2E_OIDC_MEMBER}" --outsider "${E2E_OIDC_OUTSIDER}" \
+        "${insecure[@]}" 2>&1 || true)
+    echo "${py_out}" | grep -v '^CHECK ' || true
+    if ! grep -q '^CHECK ' <<< "${py_out}"; then
+        record_test FAIL oauth2-forgejo:flow "${whoami}" "test script failed"
+    else
+        while read -r _ name st detail; do
+            record_test "${st}" "oauth2-forgejo:${name}" "${whoami}" "${detail}"
+        done < <(grep '^CHECK ' <<< "${py_out}")
+    fi
+    oauth2_forgejo_restore
+}
+
+oauth2_forgejo_restore() {
+    ## Put the Authentik issuer and client back, then one sign-in.
+    local whoami restored
+    whoami="https://$(E2E_OAUTH2_HOST)/"
+    restored=$(e2e_remote_sh "$(platform_remote_prelude)
+set -euo pipefail
+envf=oauth2-proxy/.env_${E2E_NAME}_default
+authf=authentik/.env_${E2E_NAME}_default
+base=\$(_scripts/dotenv -f \"\${authf}\" get AUTHENTIK_PUBLIC_URL)
+base=\${base%/}
+id=\$(_scripts/dotenv -f \"\${authf}\" get AUTHENTIK_OAUTH2_PROXY_CLIENT_ID)
+secret=\$(_scripts/dotenv -f \"\${authf}\" get AUTHENTIK_OAUTH2_PROXY_CLIENT_SECRET)
+test -n \"\${base}\" && test -n \"\${id}\" && test -n \"\${secret}\"
+_scripts/dotenv -f \"\${envf}\" set OAUTH2_PROXY_SELECTED_PROVIDER=authentik >/dev/null
+_scripts/dotenv -f \"\${envf}\" set OAUTH2_PROXY_PROVIDER=oidc >/dev/null
+_scripts/dotenv -f \"\${envf}\" set OAUTH2_PROXY_OIDC_ISSUER_URL=\"\${base}/application/o/oauth2-proxy/\" >/dev/null
+_scripts/dotenv -f \"\${envf}\" set 'OAUTH2_PROXY_SCOPE=openid email profile' >/dev/null
+_scripts/dotenv -f \"\${envf}\" set OAUTH2_PROXY_OIDC_GROUPS_CLAIM=groups >/dev/null
+_scripts/dotenv -f \"\${envf}\" set OAUTH2_PROXY_BACKEND_LOGOUT_URL= >/dev/null
+_scripts/dotenv -f \"\${envf}\" set OAUTH2_PROXY_CLIENT_ID=\"\${id}\" >/dev/null
+_scripts/dotenv -f \"\${envf}\" set OAUTH2_PROXY_CLIENT_SECRET=\"\${secret}\" >/dev/null
+echo RESTORED_OK
+" 2>&1) || true
+    if ! grep -q '^RESTORED_OK$' <<< "${restored}"; then
+        record_test FAIL oauth2-forgejo:restored "${whoami}" "Authentik client was not written back"
+        return 0
+    fi
+    if ! e2e_make oauth2-proxy install; then
+        record_test FAIL oauth2-forgejo:restored "${whoami}" "reinstall after switching back failed"
+        return 0
+    fi
+    e2e_remote_sh "make -C oauth2-proxy wait TIMEOUT=${E2E_TIMEOUT} instance=default" || true
+    run_flow oauth2-forgejo member-signin "${whoami}" "${E2E_OIDC_MEMBER}" OIDC_MEMBER_PASSWORD || true
+    local last="${RESULTS[-1]}"
+    if [[ "${last}" == *oauth2-forgejo:member-allowed* ]]; then
+        RESULTS[-1]="${last/oauth2-forgejo:member-allowed/oauth2-forgejo:authentik-again}"
+    fi
+    if grep -q '^RESTORED_OK$' <<< "${restored}"; then
+        record_test PASS oauth2-forgejo:restored "${whoami}" "Authentik issuer and client are back"
+    fi
+}
+
 test_oauth2() {
     ## test_oauth2 <oauth2-proxy|oauth2-open|woodpecker> <url> - the login flow
     ## runs from this machine (outside the droplet), like a browser would: see
