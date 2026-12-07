@@ -1,6 +1,6 @@
 #!/bin/bash
 
-## llama-add-models SERVICE [HF_TOKEN] [ENV_FILE]
+## llama-add-models SERVICE [ENV_FILE]
 ## Prompts user for HuggingFace model identifiers or direct URLs,
 ## then downloads .gguf files directly into /models/ in the running container.
 ##
@@ -10,6 +10,10 @@
 ## downloaded into /models/<directory>/ so llama.cpp can pair the shards and
 ## the optional mmproj vision projector. Flat repositories keep working as
 ## before: a single file is downloaded to /models/<filename>.
+##
+## The HuggingFace token is read from LLAMA_HF_TOKEN in the environment (the
+## Makefile exports it from the configured .env file) and is only ever sent
+## to huggingface.co.
 
 BIN=$(dirname ${BASH_SOURCE})
 ROOT_DIR="${ROOT_DIR:-$(dirname ${BIN})}"
@@ -17,11 +21,11 @@ source ${ROOT_DIR}/_scripts/funcs.sh
 set -eo pipefail
 
 SERVICE="${1}"
-HF_TOKEN="${2:-}"
-ENV_FILE="${3:-}"
+ENV_FILE="${2:-}"
+HF_TOKEN="${LLAMA_HF_TOKEN:-}"
 
 if [[ -z "${SERVICE}" ]]; then
-    fault "Usage: llama-add-models SERVICE [HF_TOKEN] [ENV_FILE]"
+    fault "Usage: llama-add-models SERVICE [ENV_FILE] (token via LLAMA_HF_TOKEN)"
 fi
 
 COMPOSE="docker compose"
@@ -57,9 +61,27 @@ TREE="${TMPDIR}/tree.tsv"
 
 # Optional HuggingFace authentication. The token is fed to curl through a
 # config file on stdin (-K -) instead of the command line, so it never shows
-# up in a process list inside the container.
+# up in a process list inside the container. It is only attached to
+# huggingface.co URLs, so a direct URL download cannot leak it to another
+# host.
+is_hf_url() {
+    local url="$1"
+    local restore=0
+    shopt -q nocasematch || restore=1
+    shopt -s nocasematch
+    local rc=1
+    [[ "${url}" =~ ^https://([^/]+\.)?huggingface\.co([:/]|$) ]] && rc=0
+    (( restore )) && shopt -u nocasematch
+    return ${rc}
+}
+
 hf_curl() {
-    if [[ -n "${HF_TOKEN}" ]]; then
+    local url=""
+    local arg
+    for arg in "$@"; do
+        [[ "${arg}" == http://* || "${arg}" == https://* ]] && { url="${arg}"; break; }
+    done
+    if [[ -n "${HF_TOKEN}" ]] && is_hf_url "${url}"; then
         printf 'header = "Authorization: Bearer %s"\n' "${HF_TOKEN}" | curl -K - "$@"
     else
         curl "$@"
@@ -238,7 +260,7 @@ download_file() {
     # exit on Ctrl-C, so a foreground exec would never let the trap fire.
     local rc=0
     ACTIVE_DEST="${rel}"
-    if [[ -n "${HF_TOKEN}" ]]; then
+    if [[ -n "${HF_TOKEN}" ]] && is_hf_url "${url}"; then
         printf 'header = "Authorization: Bearer %s"\n' "${HF_TOKEN}" \
             | compose_exec_stdin curl -K - -L -f --progress-bar --retry 3 --retry-delay 5 \
                 -C - -o "${dest}" "${url}" &
@@ -332,6 +354,11 @@ download_loose_file() {
     echo "Add this section to models.ini (make manage-model-configs):"
     echo "  [${base}]"
     echo "  model = /models/${model_file}"
+
+    # A flat repo may keep its vision projector at the root of the repository.
+    # Offer it here too, so it does not stay loose in /models (organize-models
+    # cannot pair a root-level projector with an already-organized folder).
+    offer_mmproj "${repo}" "${base}"
 }
 
 # ---------------------------------------------------------------------------

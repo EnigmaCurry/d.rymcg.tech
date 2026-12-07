@@ -169,8 +169,9 @@ download inside the container, and a download left over from a hard-killed
 run is stopped before a new one starts for the same file.
 
 For gated/private models, set `LLAMA_HF_TOKEN` in your `.env` file. It is
-passed to `curl` through its config stream, so it never appears in a
-process list.
+read from the environment and handed to `curl` through its config stream,
+so it is not part of any command line, and it is only sent to
+`huggingface.co` (never to a direct URL on another host).
 
 After downloading, run `make restart` to make the new model available
 in llama.cpp.

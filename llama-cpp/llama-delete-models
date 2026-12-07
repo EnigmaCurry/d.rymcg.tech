@@ -206,6 +206,54 @@ deleted_files=()
 deleted_dirs=()
 deleted_names=()
 
+# Snapshot every affected folder BEFORE deleting anything. A failed listing
+# must abort: an empty "remaining" list would otherwise look like "no other
+# model is left" and the cleanup below would delete the other quants.
+declare -A folder_files=()
+declare -A others_in_folder=()
+declare -A pending_in_folder=()
+declare -A selected_names=()
+
+for key in "${selected_keys[@]}"; do
+    dir="${key%%|*}"
+    [[ "${dir}" == "." ]] && continue
+
+    pending_in_folder[${dir}]=$(( ${pending_in_folder[${dir}]:-0} + 1 ))
+
+    if [[ -z "${folder_files[${dir}]+set}" ]]; then
+        listing=$(compose_exec sh -c '
+            for f in "$1"/*.gguf; do
+                [ -e "$f" ] || continue
+                basename "$f"
+            done
+        ' sh "/models/${dir}") || \
+            fault "Could not list /models/${dir}. Nothing was deleted."
+        folder_files[${dir}]="${listing}"
+    fi
+done
+
+# Record every file selected for deletion, so the "what is left" count below
+# does not count the models being deleted (including several from one folder).
+for key in "${selected_keys[@]}"; do
+    dir="${key%%|*}"
+    while IFS= read -r rel; do
+        [[ -z "${rel}" ]] && continue
+        selected_names["${dir}"$'\t'"${rel##*/}"]=1
+    done <<< "${model_paths[${key}]}"
+done
+
+# Count the models (companions excluded) that will remain in each folder.
+for dir in "${!folder_files[@]}"; do
+    others=0
+    while IFS= read -r name; do
+        [[ -z "${name}" ]] && continue
+        is_companion_file "${name}" && continue
+        [[ -n "${selected_names["${dir}"$'\t'"${name}"]:-}" ]] && continue
+        others=$((others + 1))
+    done <<< "${folder_files[${dir}]}"
+    others_in_folder[${dir}]=${others}
+done
+
 for key in "${selected_keys[@]}"; do
     dir="${key%%|*}"
     base="${key#*|}"
@@ -223,29 +271,22 @@ for key in "${selected_keys[@]}"; do
         compose_exec rm -f "/models/${base}.json"
     else
         # A folder can hold several quants that share one projector and one
-        # adapters/ folder. Only clean those up when no other model is left.
-        # Companion files (LoRA, imatrix, draft) do not count as models.
-        others=0
-        mapfile -t remaining < <(compose_exec sh -c '
-            for f in "$1"/*.gguf; do
-                [ -e "$f" ] || continue
-                basename "$f"
-            done
-        ' sh "/models/${dir}")
-        if [[ ${#remaining[@]} -gt 0 ]]; then
-            for remaining_name in "${remaining[@]}"; do
-                [[ -z "${remaining_name}" ]] && continue
-                is_companion_file "${remaining_name}" && continue
-                others=$((others + 1))
-            done
-        fi
+        # adapters/ folder. Only clean those up after the last selected model
+        # in this folder is gone and no other model is left.
+        pending_in_folder[${dir}]=$(( pending_in_folder[${dir}] - 1 ))
+        others=${others_in_folder[${dir}]}
 
-        if [[ "${others}" -eq 0 ]]; then
-            # Last model in this folder: remove it and the companions that
-            # belong to it (projector, drafts, loose LoRA/imatrix files).
+        if [[ "${pending_in_folder[${dir}]}" -eq 0 && "${others}" -eq 0 ]]; then
+            # Remove only the companions that were actually there (plus the
+            # sidecar metadata and adapters/) rather than globbing *.gguf.
+            while IFS= read -r name; do
+                [[ -z "${name}" ]] && continue
+                is_companion_file "${name}" || continue
+                compose_exec rm -f "/models/${dir}/${name}"
+            done <<< "${folder_files[${dir}]}"
             compose_exec sh -c '
                 dir="/models/$1"
-                rm -f "$dir"/*.gguf "$dir"/*.json
+                rm -f "$dir"/*.json
                 rm -rf "$dir"/adapters
             ' sh "${dir}"
             deleted_names+=("${dir}")
@@ -258,6 +299,8 @@ for key in "${selected_keys[@]}"; do
                     parent=$(dirname "${parent}")
                 done
             fi
+        elif [[ "${pending_in_folder[${dir}]}" -gt 0 ]]; then
+            echo "Kept the projector/adapters in /models/${dir}/ (more selected models to delete)."
         else
             echo "Kept the projector/adapters in /models/${dir}/ (${others} other model(s) still there)."
         fi

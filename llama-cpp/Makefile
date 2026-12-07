@@ -63,8 +63,9 @@ shell:
 	@make --no-print-directory docker-compose-shell SERVICE=llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES)
 
 .PHONY: add-models # Download models from HuggingFace or direct URLs and add them to llama.cpp
+add-models: export LLAMA_HF_TOKEN := $(shell ${BIN}/dotenv -f ${ENV_FILE} get LLAMA_HF_TOKEN 2>/dev/null)
 add-models:
-	@${ROOT_DIR}/llama-cpp/llama-add-models llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES) $$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_HF_TOKEN) ${ENV_FILE}
+	@${ROOT_DIR}/llama-cpp/llama-add-models llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES) ${ENV_FILE}
 
 .PHONY: list-models # List all models in /models/
 list-models:

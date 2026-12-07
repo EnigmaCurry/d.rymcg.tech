@@ -352,6 +352,7 @@ import re
 import sys
 
 ini = sys.argv[1]
+new_ini = sys.argv[2]
 models = {}
 paths = {}
 for line in sys.stdin.read().splitlines():
@@ -407,33 +408,45 @@ for raw in open(ini).read().splitlines(True):
         raw = line + "\n"
     out.append(raw)
 
-open(ini, "w").writelines(out)
+# Write only when the content actually changes: re-running organize with
+# nothing to rewrite must not touch the file or create another backup.
+original = open(ini).read()
+if "".join(out) == original:
+    print("UNCHANGED")
+    raise SystemExit(0)
+
+with open(new_ini, "w") as f:
+    f.writelines(out)
 print("OK")
 PY
 )
 
 echo ""
 echo "Updating models.ini paths..."
-ini_backup=""
-if compose_exec test -f /models/models.ini 2>/dev/null; then
-    ini_backup="/models/models.ini.bak-$(date +%Y%m%d-%H%M%S)"
-    compose_exec cp /models/models.ini "${ini_backup}"
-fi
 ini_result=$(printf '%s' "${plan_tsv}${mmproj_tsv}${companion_tsv}" \
-    | compose_exec_stdin python3 -c "${PYCODE}" /models/models.ini) || ini_result="FAILED"
+    | compose_exec_stdin python3 -c "${PYCODE}" /models/models.ini /models/models.ini.new) || ini_result="FAILED"
 case "${ini_result}" in
     SKIP)
         echo "No models.ini found; paths were not updated."
         ;;
+    UNCHANGED)
+        echo "models.ini already up to date; nothing changed."
+        ;;
     FAILED)
+        compose_exec rm -f /models/models.ini.new 2>/dev/null || true
         echo "⚠ Files were moved, but models.ini was NOT updated."
-        if [[ -n "${ini_backup}" ]]; then
-            echo "  Backup of the old file: ${ini_backup}"
-        fi
         echo "  Fix the paths by hand, or move the files back."
         ;;
     *)
-        echo "✓ models.ini updated (backup: ${ini_backup})."
+        ini_backup="/models/models.ini.bak-$(date +%Y%m%d-%H%M%S)"
+        if compose_exec cp /models/models.ini "${ini_backup}" && \
+                compose_exec mv /models/models.ini.new /models/models.ini; then
+            echo "✓ models.ini updated (backup: ${ini_backup})."
+        else
+            compose_exec rm -f /models/models.ini.new 2>/dev/null || true
+            echo "⚠ Files were moved, but models.ini was NOT updated."
+            echo "  Fix the paths by hand, or move the files back."
+        fi
         ;;
 esac
 
