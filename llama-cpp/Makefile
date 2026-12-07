@@ -65,7 +65,7 @@ shell:
 .PHONY: add-models # Download models from HuggingFace or direct URLs and add them to llama.cpp
 add-models: export LLAMA_HF_TOKEN := $(shell ${BIN}/dotenv -f ${ENV_FILE} get LLAMA_HF_TOKEN 2>/dev/null)
 add-models:
-	@${ROOT_DIR}/llama-cpp/llama-add-models llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES) ${ENV_FILE}
+	@${ROOT_DIR}/llama-cpp/llama-add-models llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES) ${ENV_FILE} $(ARGS)
 
 .PHONY: list-models # List all models in /models/
 list-models:
@@ -75,17 +75,17 @@ list-models:
 organize-models:
 	@${ROOT_DIR}/llama-cpp/llama-organize-models llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES) ${ENV_FILE} $(ARGS)
 
-.PHONY: list-models-json # List all models llama.cpp has detected and their configs (JSON output)
+.PHONY: list-models-json # List models in /models/ as JSON (same inventory as list-models)
 list-models-json:
 	@${ROOT_DIR}/llama-cpp/llama-list-models --json llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES) ${ENV_FILE}
 
 .PHONY: delete-models # Delete selected models from /models/
 delete-models:
-	@${ROOT_DIR}/llama-cpp/llama-delete-models llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES) ${ENV_FILE}
+	@${ROOT_DIR}/llama-cpp/llama-delete-models llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES) ${ENV_FILE} $(ARGS)
 
 .PHONY: manage-model-configs # Edit per-model INI configuration in models.ini
 manage-model-configs:
-	@${ROOT_DIR}/llama-cpp/llama-manage-model-configs llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES) ${ENV_FILE}
+	@${ROOT_DIR}/llama-cpp/llama-manage-model-configs llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES) ${ENV_FILE} $(ARGS)
 
 .PHONY: install-hook
 install-hook:

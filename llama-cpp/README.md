@@ -120,6 +120,14 @@ is being developed upstream that will allow llama.cpp to rescan its models
 directory without a restart. Once available, this will be integrated into
 the model management targets.
 
+The model tools operate on `/models` directly, so they work even when the
+service is stopped or will not start. In that case a temporary container is
+started from the service definition for the duration of the command (one
+container per command, removed afterwards). Use `--yes` with
+`make delete-models ARGS=--yes` (or any of the tools) in scripts: without a
+terminal, the tools refuse to confirm destructive actions unless `--yes` is
+given.
+
 #### Adding Models
 
 ```
@@ -145,9 +153,10 @@ it before the download starts.
 
 For multimodal models, the repository's vision projector (`mmproj-*.gguf`)
 is offered after the model finishes and is placed in the same directory;
-llama.cpp pairs them automatically. If the projector is already at the root
-of `/models/`, it is linked into the model directory instead of downloaded
-again.
+llama.cpp pairs them automatically. If the projector already exists anywhere
+in `/models` (at the root or inside another model folder), it is hardlinked
+into the model directory instead of downloaded or stored again; the link
+falls back to a copy only if hardlinks are not possible.
 
 Repositories that keep their files at the top level work too. A loose
 `.gguf` model gets its own directory, and if it is split, every shard is
@@ -164,7 +173,9 @@ split models and companion files.
 
 Interrupted downloads resume where they left off; a file that is already
 complete is skipped, and if a partial file is found you are offered resume,
-re-download, or skip. Stopping `make add-models` (Ctrl-C) also stops the
+re-download, or skip. Before a download starts, the free space in `/models`
+is checked against the remote size and the download is refused if it will not
+fit. Stopping `make add-models` (Ctrl-C) also stops the
 download inside the container, and a download left over from a hard-killed
 run is stopped before a new one starts for the same file.
 
@@ -191,10 +202,17 @@ prints a plan first, then:
 - moves each matching `mmproj-*.gguf` into the model directory, linking it
   into any other model directory that needs it (a projector can serve
   several variants, e.g. Q6_K and Q8_0)
+- hardlinks a projector that already sits inside one model folder into the
+  other folders that use it, so it is stored once
 - puts loose LoRA adapters in `<model>/adapters/` and draft models inside
   the model directory, instead of giving them model folders of their own
+- pairs a loose projector with an already-organized model folder when no
+  flat model matches it
 - rewrites the `model`, `mmproj`, `lora` and `spec-draft-model` paths in
-  `models.ini`, after saving a timestamped backup of it
+  `models.ini`, and adds a `mmproj =` line to every section whose model folder
+  now contains a projector (including the hardlinked copies), after saving a
+  timestamped backup of it (only when the file actually changes; the preset
+  must be enabled)
 
 The files are moved before `models.ini` is rewritten. If that last step
 fails, the files stay where they are, `models.ini` is left untouched, and
@@ -219,11 +237,15 @@ Qwen3.8-27B-UD-Q8_K_XL.gguf (Qwen3.8-27B-UD-Q8_K_XL) - 29.30 GB
 Qwen4-35B-A3B-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf (Qwen4-35B-A3B-UD-Q4_K_XL) - 33.75 GB
 ```
 
-For JSON output (from the llama.cpp API, showing only loaded models):
+For JSON output of the same inventory (one object per model, with its shard
+files and total size):
 
 ```
 make list-models-json
 ```
+
+`make list-models ARGS=--api` shows the raw JSON that llama.cpp itself
+reports instead (requires the service to be running).
 
 #### Deleting Models
 
@@ -234,8 +256,20 @@ make delete-models
 Interactive multi-select menu to remove models from `/models/`. Deleting a
 model removes all of its shards; when it was the last model in its folder,
 the projector, adapters, loose companion files and the folder itself go too.
+For scripts, skip the menu and name the models instead:
+
+```
+make delete-models ARGS="--yes --model Qwen4-35B-A3B-UD-Q4_K_XL"
+```
+
+`--model` matches the labels shown by `list-models` and can be repeated.
 If several quants share one folder, the shared files are kept until the last
-of them is deleted. If the models preset is enabled
+of them is deleted. Deleting a flat model also removes the loose companions
+that are named after it; a loose projector is left alone because it may be
+shared. Uppercase `.GGUF` files are shown with a note: llama.cpp's scan is
+case-sensitive and ignores them, but the tools count them when deciding
+whether a folder still holds models, so a shared projector is not removed by
+mistake. If the models preset is enabled
 (`LLAMA_MODELS_PRESET_ENABLED=true`), the matching `models.ini` section is
 removed too, whether it is found by its `model` path or by its name. Any
 remaining section that points at a file that no longer exists is reported.

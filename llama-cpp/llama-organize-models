@@ -1,17 +1,21 @@
 #!/bin/bash
 
-## llama-organize-models SERVICE [ENV_FILE] [--dry-run]
+## llama-organize-models SERVICE [ENV_FILE] [--dry-run] [--yes]
 ## Moves flat .gguf files in /models into one subdirectory per model, taking
 ## each matching mmproj vision projector along with it, and rewrites the
 ## model/mmproj paths in models.ini.
 ##
 ## llama.cpp treats every immediate subdirectory of --models-dir as one model,
 ## so this is the layout it expects for split GGUFs and multimodal models.
-## Already-organized models are left alone.
+## Already-organized models are left alone, but a loose projector is matched
+## with an existing model directory and moved into it.
+##
+## Works whether or not the service is running. --yes skips the confirmation.
 
-BIN=$(dirname ${BASH_SOURCE})
-ROOT_DIR="${ROOT_DIR:-$(dirname ${BIN})}"
+SCRIPT_DIR=$(dirname "${BASH_SOURCE[0]}")
+ROOT_DIR="${ROOT_DIR:-$(dirname ${SCRIPT_DIR})}"
 source ${ROOT_DIR}/_scripts/funcs.sh
+source "${SCRIPT_DIR}/llama-model-lib.sh"
 set -eo pipefail
 
 SERVICE=""
@@ -23,55 +27,42 @@ for arg in "$@"; do
         --dry-run)
             DRY_RUN=true
             ;;
+        -y|--yes)
+            LLAMA_ASSUME_YES=true
+            ;;
+        -h|--help)
+            awk 'NR > 1 && !found && /^##/ { found=1 } found && /^##/ { sub(/^## ?/, ""); print; next } found { exit }' "${BASH_SOURCE[0]}"
+            exit 0
+            ;;
         *)
             if [[ -z "${SERVICE}" ]]; then
                 SERVICE="$arg"
             elif [[ -z "${ENV_FILE}" ]]; then
                 ENV_FILE="$arg"
             else
-                fault "Usage: llama-organize-models SERVICE [ENV_FILE] [--dry-run]"
+                fault "Usage: llama-organize-models SERVICE [ENV_FILE] [--dry-run] [--yes]"
             fi
             ;;
     esac
 done
 
 if [[ -z "${SERVICE}" ]]; then
-    fault "Usage: llama-organize-models SERVICE [ENV_FILE] [--dry-run]"
+    fault "Usage: llama-organize-models SERVICE [ENV_FILE] [--dry-run] [--yes]"
 fi
 
-COMPOSE="docker compose"
+llama_tool_init "${SERVICE}" "${ENV_FILE}"
+
 if [[ -n "${ENV_FILE}" ]]; then
-    COMPOSE="docker compose --env-file ${ENV_FILE}"
-fi
-
-# docker compose exec forwards stdin, so close it unless it is needed.
-compose_exec() {
-    ${COMPOSE} exec -T "${SERVICE}" "$@" < /dev/null
-}
-
-compose_exec_stdin() {
-    ${COMPOSE} exec -T "${SERVICE}" "$@"
-}
-
-# Verify the service is running
-running_services=$(${COMPOSE} ps --format json 2>/dev/null || true)
-if [[ -z "${running_services}" ]]; then
-    fault "Service '${SERVICE}' is not running. Start it first with 'make install'."
-fi
-
-service_found=false
-if echo "${running_services}" | jq -e 'type == "array"' >/dev/null 2>&1; then
-    if echo "${running_services}" | jq -r '.[].Name' 2>/dev/null | grep -q "${SERVICE}"; then
-        service_found=true
-    fi
+    DOTENV="${BIN}/dotenv -f ${ENV_FILE} get"
 else
-    if echo "${running_services}" | jq -r '.Name' 2>/dev/null | grep -q "${SERVICE}"; then
-        service_found=true
-    fi
+    DOTENV="${BIN}/dotenv get"
 fi
 
-if [[ "${service_found}" != "true" ]]; then
-    fault "Service '${SERVICE}' is not running. Start it first with 'make install'."
+# models.ini is only meaningful when llama.cpp is started with the preset.
+MODELS_PRESET_ENABLED=$(${DOTENV} LLAMA_MODELS_PRESET_ENABLED 2>/dev/null || echo "true")
+if [[ "${MODELS_PRESET_ENABLED}" != "true" ]]; then
+    echo "Models preset is disabled (LLAMA_MODELS_PRESET_ENABLED=${MODELS_PRESET_ENABLED})."
+    echo "Files will still be organized, but models.ini will not be updated."
 fi
 
 # Words from a model or projector name, used to pair a projector with its
@@ -79,13 +70,14 @@ fi
 name_tokens() {
     echo "$1" \
         | tr '[:upper:]' '[:lower:]' \
-        | sed -E -e 's/\.gguf$//' -e 's/[-_](bf16|f16|f32)$//' -e 's/^mmproj[-_]//' \
+        | sed -E -e 's/\.[Gg][Gg][Uu][Ff]$//' -e 's/[-_](bf16|f16|f32)$//' -e 's/^mmproj[-_]//' \
         | tr -c 'a-z0-9.' '\n' \
         | sed '/^$/d'
 }
 
 is_draft_name() {
-    local n="${1%.gguf}"
+    local n
+    n=$(strip_gguf "$1")
     local restore=0
     shopt -q nocasematch || restore=1
     shopt -s nocasematch
@@ -95,44 +87,15 @@ is_draft_name() {
     return ${rc}
 }
 
-is_companion_name() {
-    local n="${1%.gguf}"
-    local restore=0
-    [[ "${n,,}" == mmproj* ]] && return 1
-    shopt -q nocasematch || restore=1
-    shopt -s nocasematch
-    local rc=1
-    if [[ "${n}" =~ ^(mtp|dspark|dflash)[-_.] ]]; then
-        rc=0
-    elif [[ "${n}" =~ [-_.](lora|adapters?)([-_.](bf16|f16|f32))?$ ]]; then
-        rc=0
-    elif [[ "${n}" =~ ^imatrix([-_.]|$) ]]; then
-        rc=0
-    fi
-    (( restore )) && shopt -u nocasematch
-    return ${rc}
-}
+mapfile -t entries < <(llama_exec_no_stdin \
+    find -L /models -maxdepth 1 -type f -iname '*.gguf' -printf '%f\n' 2>/dev/null | sort)
 
-companion_base() {
-    ## companion_base FILE → the model name a companion belongs to.
-    ## Case-insensitive without GNU sed's I flag.
-    local base="${1%.gguf}"
-    local restore=0
-    shopt -q nocasematch || restore=1
-    shopt -s nocasematch
-    if [[ "${base}" =~ ^(mtp|dspark|dflash)[-_.](.*)$ ]]; then
-        base="${BASH_REMATCH[2]}"
-    elif [[ "${base}" =~ (.*)[-_.](lora|adapters?)([-_.](bf16|f16|f32))?$ ]]; then
-        base="${BASH_REMATCH[1]}"
-    elif [[ "${base}" =~ (.*)[-_.]imatrix.*$ ]]; then
-        base="${BASH_REMATCH[1]}"
-    fi
-    (( restore )) && shopt -u nocasematch
-    echo "${base}"
-}
+# Model directories that already exist, also used to pair loose projectors.
+declare -a EXISTING_DIRS=()
+mapfile -t EXISTING_DIRS < <(llama_exec_no_stdin \
+    find -L /models -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort)
 
-mapfile -t entries < <(compose_exec find /models -maxdepth 1 -type f -name '*.gguf' -printf '%f\n' | sort)
-
+declare -A FLAT_DIR=()      # set of flat model directory names
 declare -A MODEL_DIR=()     # flat filename -> directory name
 declare -A MODEL_FILES=()   # directory name -> newline separated filenames
 declare -a DIRS=()
@@ -150,20 +113,27 @@ for name in "${entries[@]}"; do
         COMPANIONS+=("${name}")
         continue
     fi
-    base="${name%.gguf}"
+    base=$(strip_gguf "${name}")
     if [[ "${base}" =~ ^(.*)-[0-9]{5}-of-[0-9]{5}$ ]]; then
         base="${BASH_REMATCH[1]}"
     fi
     if [[ -z "${MODEL_FILES[${base}]:-}" ]]; then
         DIRS+=("${base}")
+        FLAT_DIR["${base}"]=1
     fi
     MODEL_DIR["${name}"]="${base}"
     MODEL_FILES["${base}"]+="${name}"$'\n'
 done
 
 if [[ ${#DIRS[@]} -eq 0 && ${#PROJECTORS[@]} -eq 0 && ${#COMPANIONS[@]} -eq 0 ]]; then
-    echo "Nothing to organize: no flat .gguf files in /models."
-    exit 0
+    # There may still be a projector inside one model folder that another
+    # folder can share; only stop when there is nothing to link either.
+    in_folder_proj=$(llama_exec_no_stdin find -L /models -mindepth 2 -maxdepth 2 \
+        -type f -iname 'mmproj*.gguf' -printf '%P\n' 2>/dev/null | head -n1)
+    if [[ -z "${in_folder_proj}" || ${#EXISTING_DIRS[@]} -lt 2 ]]; then
+        echo "Nothing to organize: no flat .gguf files in /models."
+        exit 0
+    fi
 fi
 
 # Pick the model directory a companion (LoRA, draft) belongs to, using the
@@ -174,7 +144,7 @@ pick_model_dir() {
     mapfile -t choices < <(
         {
             printf '%s\n' "${DIRS[@]}"
-            compose_exec find /models -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null
+            printf '%s\n' "${EXISTING_DIRS[@]}"
         } | sed '/^$/d' | sort -u
     )
 
@@ -223,7 +193,7 @@ for proj in "${PROJECTORS[@]}"; do
     mapfile -t ptokens < <(name_tokens "${proj}")
     targets=()
     if [[ ${#ptokens[@]} -gt 0 ]]; then
-        for dir in "${DIRS[@]}"; do
+        for dir in "${DIRS[@]}" "${EXISTING_DIRS[@]}"; do
             mapfile -t mtokens < <(name_tokens "${dir}")
             matched=0
             for t in "${ptokens[@]}"; do
@@ -256,12 +226,26 @@ for dir in "${DIRS[@]}"; do
         total_moves=$((total_moves + 1))
     done
     # Sidecar metadata (e.g. ornith-1.0-35b-Q8_0.json) travels with the model.
-    if compose_exec test -f "/models/${dir}.json" 2>/dev/null; then
+    if llama_exec_no_stdin test -f "/models/${dir}.json" 2>/dev/null; then
         echo "      ${dir}.json"
     fi
     for proj in "${!PROJ_TARGETS[@]}"; do
         if grep -qxF "${dir}" <<< "${PROJ_TARGETS[${proj}]}"; then
             echo "      ${proj} (linked)"
+        fi
+    done
+done
+
+for proj in "${!PROJ_TARGETS[@]}"; do
+    mapfile -t targets <<< "${PROJ_TARGETS[${proj}]}"
+    for dir in "${targets[@]}"; do
+        [[ -z "${dir}" ]] && continue
+        # Flat models are already shown above with their projector; existing
+        # folders only appear here.
+        if [[ -z "${FLAT_DIR[${dir}]:-}" ]]; then
+            echo "  ${dir}/"
+            echo "      ${proj} (linked)"
+            total_moves=$((total_moves + 1))
         fi
     done
 done
@@ -287,18 +271,18 @@ if [[ "${DRY_RUN}" == "true" ]]; then
     exit 0
 fi
 
-confirm y "Move ${total_moves} file(s) into per-model directories and update models.ini?"
+llama_confirm y "Move ${total_moves} file(s) into per-model directories and update models.ini?"
 
 # Move the models (and their sidecars) into their directories.
 for dir in "${DIRS[@]}"; do
-    compose_exec mkdir -p "/models/${dir}"
+    llama_exec_no_stdin mkdir -p "/models/${dir}"
     mapfile -t dir_files <<< "${MODEL_FILES[${dir}]}"
     for file in "${dir_files[@]}"; do
         [[ -z "${file}" ]] && continue
-        compose_exec mv "/models/${file}" "/models/${dir}/${file}"
+        llama_exec_no_stdin mv "/models/${file}" "/models/${dir}/${file}"
     done
-    if compose_exec test -f "/models/${dir}.json" 2>/dev/null; then
-        compose_exec mv "/models/${dir}.json" "/models/${dir}/${dir}.json"
+    if llama_exec_no_stdin test -f "/models/${dir}.json" 2>/dev/null; then
+        llama_exec_no_stdin mv "/models/${dir}.json" "/models/${dir}/${dir}.json"
     fi
 done
 
@@ -307,6 +291,7 @@ done
 # twice; fall back to a copy if links are not allowed.
 plan_tsv=""
 mmproj_tsv=""
+linked_tsv=""
 for dir in "${DIRS[@]}"; do
     mapfile -t dir_files <<< "${MODEL_FILES[${dir}]}"
     for file in "${dir_files[@]}"; do
@@ -322,26 +307,69 @@ for proj in "${!PROJ_TARGETS[@]}"; do
         [[ -z "${dir}" ]] && continue
         dest="/models/${dir}/${proj}"
         if [[ -z "${src}" ]]; then
-            compose_exec mv "/models/${proj}" "${dest}"
+            llama_exec_no_stdin mv "/models/${proj}" "${dest}"
             src="${dest}"
             echo "Moved ${proj} -> ${dest}"
         else
-            if ! compose_exec ln "${src}" "${dest}" 2>/dev/null; then
-                compose_exec cp "${src}" "${dest}"
+            if ! llama_exec_no_stdin ln "${src}" "${dest}" 2>/dev/null; then
+                llama_exec_no_stdin cp "${src}" "${dest}"
                 echo "Copied ${proj} -> ${dest}"
             else
                 echo "Linked ${proj} -> ${dest}"
             fi
         fi
         mmproj_tsv+="P"$'\t'"/models/${proj}"$'\t'"${dest}"$'\n'
+        linked_tsv+="L"$'\t'"${dir}"$'\t'"${dest}"$'\n'
+    done
+done
+
+# A projector that already lives in one model folder is shared with the other
+# folders that use it, by hardlink (falling back to a copy), so it is stored
+# once. Projectors with a generic name have no tokens to match and are left
+# alone.
+mapfile -t live_dirs < <(llama_exec_no_stdin \
+    find -L /models -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort)
+for src_dir in "${live_dirs[@]}"; do
+    [[ -z "${src_dir}" ]] && continue
+    mapfile -t dir_projs < <(llama_exec_no_stdin \
+        find -L "/models/${src_dir}" -maxdepth 1 -type f -iname 'mmproj*.gguf' -printf '%f\n' 2>/dev/null)
+    for proj in "${dir_projs[@]}"; do
+        [[ -z "${proj}" ]] && continue
+        mapfile -t ptokens < <(name_tokens "${proj}")
+        [[ ${#ptokens[@]} -eq 0 ]] && continue
+        for dir in "${live_dirs[@]}"; do
+            [[ -z "${dir}" || "${dir}" == "${src_dir}" ]] && continue
+            mapfile -t mtokens < <(name_tokens "${dir}")
+            matched=0
+            for t in "${ptokens[@]}"; do
+                for m in "${mtokens[@]}"; do
+                    [[ "${t}" == "${m}" ]] && matched=$((matched + 1)) && break
+                done
+            done
+            if (( matched == ${#ptokens[@]} || (matched >= 2 && matched * 3 >= ${#ptokens[@]} * 2) )); then
+                dest="/models/${dir}/${proj}"
+                llama_exec_no_stdin test -f "${dest}" 2>/dev/null && continue
+                if llama_exec_no_stdin ln "/models/${src_dir}/${proj}" "${dest}" 2>/dev/null; then
+                    echo "Linked /models/${src_dir}/${proj} -> ${dest}"
+                else
+                    llama_exec_no_stdin cp "/models/${src_dir}/${proj}" "${dest}"
+                    echo "Copied /models/${src_dir}/${proj} -> ${dest}"
+                fi
+                linked_tsv+="L"$'\t'"${dir}"$'\t'"${dest}"$'\n'
+                if [[ "${src_dir}" != "${dir}" ]]; then
+                    linked_tsv+="L"$'\t'"${src_dir}"$'\t'"/models/${src_dir}/${proj}"$'\n'
+                fi
+                shared_links=$(( ${shared_links:-0} + 1 ))
+            fi
+        done
     done
 done
 
 companion_tsv=""
 for name in "${COMPANIONS[@]}"; do
     rel="${COMPANION_DEST[${name}]}"
-    compose_exec mkdir -p "/models/$(dirname "${rel}")"
-    compose_exec mv "/models/${name}" "/models/${rel}"
+    llama_exec_no_stdin mkdir -p "/models/$(dirname "${rel}")"
+    llama_exec_no_stdin mv "/models/${name}" "/models/${rel}"
     echo "Moved ${name} -> /models/${rel}"
     companion_tsv+="C"$'\t'"/models/${name}"$'\t'"/models/${rel}"$'\n'
 done
@@ -355,12 +383,15 @@ ini = sys.argv[1]
 new_ini = sys.argv[2]
 models = {}
 paths = {}
+linked = {}
 for line in sys.stdin.read().splitlines():
     if not line:
         continue
     kind, old, new = line.split("\t")
     if kind == "M":
         models[old] = new
+    elif kind == "L":
+        linked[old] = new
     else:
         paths.setdefault(old, []).append(new)
 
@@ -408,6 +439,50 @@ for raw in open(ini).read().splitlines(True):
         raw = line + "\n"
     out.append(raw)
 
+# Add a mmproj line to every section that now has a projector next to its
+# model files (moved there, hardlinked there, or shared from another folder)
+# but does not mention it yet.
+def section_dir(model_path):
+    if not model_path:
+        return None
+    m = re.match(r"^/models/([^/]+)/", model_path)
+    return m.group(1) if m else None
+
+with_mmproj = []
+i = 0
+while i < len(out):
+    line = out[i]
+    if line.lstrip().startswith("["):
+        j = i + 1
+        while j < len(out) and not out[j].lstrip().startswith("["):
+            j += 1
+        block = out[i:j]
+        name = line.strip().strip("[]").strip()
+        model = None
+        model_idx = None
+        has_mmproj = False
+        for k, body_line in enumerate(block):
+            m = option_re.match(body_line.rstrip("\n"))
+            if not m:
+                continue
+            if m.group(2) == "model":
+                model = m.group(3).strip()
+                model_idx = k
+            elif m.group(2) == "mmproj":
+                has_mmproj = True
+        target = linked.get(section_dir(model)) if model else None
+        if not target:
+            target = linked.get(name)
+        if target and not has_mmproj:
+            at = (model_idx + 1) if model_idx is not None else 1
+            block.insert(at, "mmproj = %s\n" % target)
+        with_mmproj.extend(block)
+        i = j
+    else:
+        with_mmproj.append(line)
+        i += 1
+out = with_mmproj
+
 # Write only when the content actually changes: re-running organize with
 # nothing to rewrite must not touch the file or create another backup.
 original = open(ini).read()
@@ -421,37 +496,42 @@ print("OK")
 PY
 )
 
-echo ""
-echo "Updating models.ini paths..."
-ini_result=$(printf '%s' "${plan_tsv}${mmproj_tsv}${companion_tsv}" \
-    | compose_exec_stdin python3 -c "${PYCODE}" /models/models.ini /models/models.ini.new) || ini_result="FAILED"
-case "${ini_result}" in
-    SKIP)
-        echo "No models.ini found; paths were not updated."
-        ;;
-    UNCHANGED)
-        echo "models.ini already up to date; nothing changed."
-        ;;
-    FAILED)
-        compose_exec rm -f /models/models.ini.new 2>/dev/null || true
-        echo "⚠ Files were moved, but models.ini was NOT updated."
-        echo "  Fix the paths by hand, or move the files back."
-        ;;
-    *)
-        ini_backup="/models/models.ini.bak-$(date +%Y%m%d-%H%M%S)"
-        if compose_exec cp /models/models.ini "${ini_backup}" && \
-                compose_exec mv /models/models.ini.new /models/models.ini; then
-            echo "✓ models.ini updated (backup: ${ini_backup})."
-        else
-            compose_exec rm -f /models/models.ini.new 2>/dev/null || true
+if [[ "${MODELS_PRESET_ENABLED}" == "true" ]]; then
+    echo ""
+    echo "Updating models.ini paths..."
+    ini_result=$(printf '%s' "${plan_tsv}${mmproj_tsv}${companion_tsv}${linked_tsv}" \
+        | llama_exec_stdin python3 -c "${PYCODE}" /models/models.ini /models/models.ini.new) || ini_result="FAILED"
+    case "${ini_result}" in
+        SKIP)
+            echo "No models.ini found; paths were not updated."
+            ;;
+        UNCHANGED)
+            echo "models.ini already up to date; nothing changed."
+            ;;
+        FAILED)
+            llama_exec_no_stdin rm -f /models/models.ini.new 2>/dev/null || true
             echo "⚠ Files were moved, but models.ini was NOT updated."
             echo "  Fix the paths by hand, or move the files back."
-        fi
-        ;;
-esac
+            ;;
+        *)
+            ini_backup="/models/models.ini.bak-$(date +%Y%m%d-%H%M%S)"
+            if llama_exec_no_stdin cp /models/models.ini "${ini_backup}" && \
+                    llama_exec_no_stdin mv /models/models.ini.new /models/models.ini; then
+                echo "✓ models.ini updated (backup: ${ini_backup})."
+            else
+                llama_exec_no_stdin rm -f /models/models.ini.new 2>/dev/null || true
+                echo "⚠ Files were moved, but models.ini was NOT updated."
+                echo "  Fix the paths by hand, or move the files back."
+            fi
+            ;;
+    esac
+fi
 
 echo ""
 echo "✓ Organized ${total_moves} file(s) into ${#DIRS[@]} model director(ies)."
+if [[ ${shared_links:-0} -gt 0 ]]; then
+    echo "✓ Linked ${shared_links} shared projector copy(ies) across model folders."
+fi
 echo ""
 echo "Restart llama.cpp to pick up the new layout:"
 echo "  make restart"

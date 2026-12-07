@@ -14,49 +14,50 @@
 ## The HuggingFace token is read from LLAMA_HF_TOKEN in the environment (the
 ## Makefile exports it from the configured .env file) and is only ever sent
 ## to huggingface.co.
+##
+## Works whether or not the service is running: a temporary container is
+## started from the service definition when it is stopped.
+## --yes answers any "stop the existing download?" prompt with yes.
 
-BIN=$(dirname ${BASH_SOURCE})
-ROOT_DIR="${ROOT_DIR:-$(dirname ${BIN})}"
+SCRIPT_DIR=$(dirname "${BASH_SOURCE[0]}")
+ROOT_DIR="${ROOT_DIR:-$(dirname ${SCRIPT_DIR})}"
 source ${ROOT_DIR}/_scripts/funcs.sh
+source "${SCRIPT_DIR}/llama-model-lib.sh"
 set -eo pipefail
 
-SERVICE="${1}"
-ENV_FILE="${2:-}"
+SERVICE=""
+ENV_FILE=""
 HF_TOKEN="${LLAMA_HF_TOKEN:-}"
 
+for arg in "$@"; do
+    case "$arg" in
+        -y|--yes)
+            LLAMA_ASSUME_YES=true
+            ;;
+        -h|--help)
+            awk 'NR > 1 && !found && /^##/ { found=1 } found && /^##/ { sub(/^## ?/, ""); print; next } found { exit }' "${BASH_SOURCE[0]}"
+            exit 0
+            ;;
+        *)
+            if [[ -z "${SERVICE}" ]]; then
+                SERVICE="$arg"
+            elif [[ -z "${ENV_FILE}" ]]; then
+                ENV_FILE="$arg"
+            else
+                fault "Usage: llama-add-models SERVICE [ENV_FILE] [--yes] (token via LLAMA_HF_TOKEN)"
+            fi
+            ;;
+    esac
+done
+
 if [[ -z "${SERVICE}" ]]; then
-    fault "Usage: llama-add-models SERVICE [ENV_FILE] (token via LLAMA_HF_TOKEN)"
+    fault "Usage: llama-add-models SERVICE [ENV_FILE] [--yes] (token via LLAMA_HF_TOKEN)"
 fi
 
-COMPOSE="docker compose"
-if [[ -n "${ENV_FILE}" ]]; then
-    COMPOSE="docker compose --env-file ${ENV_FILE}"
-fi
-
-# Verify the service is running
-running_services=$(${COMPOSE} ps --format json 2>/dev/null || true)
-if [[ -z "${running_services}" ]]; then
-    fault "Service '${SERVICE}' is not running. Start it first with 'make install'."
-fi
-
-# Handle both array output (multiple containers) and single object output
-service_found=false
-if echo "${running_services}" | jq -e 'type == "array"' >/dev/null 2>&1; then
-    if echo "${running_services}" | jq -r '.[].Name' 2>/dev/null | grep -q "${SERVICE}"; then
-        service_found=true
-    fi
-else
-    if echo "${running_services}" | jq -r '.Name' 2>/dev/null | grep -q "${SERVICE}"; then
-        service_found=true
-    fi
-fi
-
-if [[ "${service_found}" != "true" ]]; then
-    fault "Service '${SERVICE}' is not running. Start it first with 'make install'."
-fi
+llama_tool_init "${SERVICE}" "${ENV_FILE}"
 
 TMPDIR=$(mktemp -d)
-trap 'rm -rf "${TMPDIR}"' EXIT
+trap 'llama_tool_cleanup; rm -rf "${TMPDIR}"' EXIT
 TREE="${TMPDIR}/tree.tsv"
 
 # Optional HuggingFace authentication. The token is fed to curl through a
@@ -88,30 +89,6 @@ hf_curl() {
     fi
 }
 
-# docker compose exec forwards stdin, which would eat the input of any
-# surrounding "while read" loop, so stdin is closed by default.
-compose_exec() {
-    ${COMPOSE} exec -T "${SERVICE}" "$@" < /dev/null
-}
-
-# Variant that keeps stdin, for callers that pipe data into the command.
-compose_exec_stdin() {
-    ${COMPOSE} exec -T "${SERVICE}" "$@"
-}
-
-human_size() {
-    local bytes="${1:-0}"
-    if [[ ! "${bytes}" =~ ^[0-9]+$ ]]; then
-        echo "unknown size"
-    elif (( bytes >= 1073741824 )); then
-        awk -v b="${bytes}" 'BEGIN { printf "%.2f GiB", b / 1073741824 }'
-    elif (( bytes >= 1048576 )); then
-        awk -v b="${bytes}" 'BEGIN { printf "%.1f MiB", b / 1048576 }'
-    else
-        echo "${bytes} bytes"
-    fi
-}
-
 # Escape a string so it can be used inside a pgrep/pkill -f regex.
 regex_escape() {
     printf '%s' "$1" | sed 's/[][\\.*^$+?(){}|]/\\&/g'
@@ -124,13 +101,13 @@ download_process_regex() {
 }
 
 download_running() {
-    compose_exec sh -c 'pgrep -f -- "$1" >/dev/null 2>&1' sh "$(download_process_regex "$1")"
+    llama_exec_no_stdin sh -c 'pgrep -f -- "$1" >/dev/null 2>&1' sh "$(download_process_regex "$1")"
 }
 
 stop_download() {
     local regex
     regex=$(download_process_regex "$1")
-    compose_exec sh -c '
+    llama_exec_no_stdin sh -c '
         pkill -f -- "$1" 2>/dev/null || true
         sleep 1
         pkill -9 -f -- "$1" 2>/dev/null || true
@@ -153,9 +130,9 @@ stop_active_download() {
         kill "${DOWNLOAD_CLIENT}" 2>/dev/null || true
     fi
 }
-trap 'stop_active_download; exit 130' INT
-trap 'stop_active_download; exit 143' TERM
-trap 'stop_active_download; exit 129' HUP
+trap 'stop_active_download; llama_tool_cleanup; exit 130' INT
+trap 'stop_active_download; llama_tool_cleanup; exit 143' TERM
+trap 'stop_active_download; llama_tool_cleanup; exit 129' HUP
 
 # URL-encode spaces in a repository path (rare, but valid on HF).
 url_path() {
@@ -165,10 +142,18 @@ url_path() {
 remote_size_of() {
     ## remote_size_of URL → Content-Length of the final object, if reported.
     ## An empty result means "unknown"; callers must cope with that.
-    hf_curl -sIL "$1" 2>/dev/null \
+    ## The probe runs inside the container, where the download will run, so a
+    ## direct URL that only the container can reach still gets a size.
+    local probe
+    if [[ -n "${HF_TOKEN}" ]] && is_hf_url "$1"; then
+        probe=$(printf 'header = "Authorization: Bearer %s"\n' "${HF_TOKEN}" \
+            | llama_exec_stdin curl -K - -sIL "$1" 2>/dev/null || true)
+    else
+        probe=$(llama_exec_no_stdin curl -sIL "$1" 2>/dev/null || true)
+    fi
+    printf '%s\n' "${probe}" \
         | tr -d '\r' \
-        | awk 'tolower($1) == "content-length:" { size = $2 } END { print size }' \
-        || true
+        | awk 'tolower($1) == "content-length:" { size = $2 } END { print size }'
 }
 
 download_file() {
@@ -181,14 +166,14 @@ download_file() {
     parent=$(dirname "${rel}")
 
     if [[ "${parent}" != "." ]]; then
-        compose_exec mkdir -p "/models/${parent}"
+        llama_exec_no_stdin mkdir -p "/models/${parent}"
     fi
 
     # A previous run that was killed hard (SIGKILL, closed terminal) can leave
     # curl writing this file. Never let two downloads write the same file.
     if download_running "${rel}"; then
         echo "⚠ A download of ${rel} is already running in the container."
-        if confirm y "Stop it and continue?"; then
+        if llama_confirm y "Stop it and continue?"; then
             stop_download "${rel}"
         else
             return 0
@@ -197,9 +182,9 @@ download_file() {
 
     # Check if the file is already there. A complete file is skipped; a
     # partial file (interrupted download) is resumed in place.
-    if compose_exec test -f "${dest}" 2>/dev/null; then
+    if llama_exec_no_stdin test -f "${dest}" 2>/dev/null; then
         local local_size remote_size
-        local_size=$(compose_exec stat -c%s "${dest}" 2>/dev/null || echo 0)
+        local_size=$(llama_exec_no_stdin stat -c%s "${dest}" 2>/dev/null || echo 0)
         remote_size=$(remote_size_of "${url}")
 
         if [[ -n "${remote_size}" && "${local_size}" == "${remote_size}" ]]; then
@@ -239,13 +224,28 @@ download_file() {
         fi
         case "${action}" in
             2)
-                compose_exec rm -f "${dest}"
+                llama_exec_no_stdin rm -f "${dest}"
                 local_size=0
                 ;;
             3)
                 return 0
                 ;;
         esac
+    fi
+
+    # Make sure the model fits before starting. The size is usually already
+    # known from the check above; fetch it when the file is new.
+    if [[ -z "${remote_size}" ]]; then
+        remote_size=$(remote_size_of "${url}")
+    fi
+    if [[ -n "${remote_size}" ]]; then
+        local need available
+        need=$(( remote_size - ${local_size:-0} ))
+        (( need < 0 )) && need=0
+        available=$(llama_available_bytes /models)
+        if [[ -n "${available}" && "${need}" -gt "${available}" ]]; then
+            fault "Not enough space in /models for ${rel}: need $(human_size "${need}"), $(human_size "${available}") free."
+        fi
     fi
 
     if [[ -n "${local_size}" && "${local_size}" -gt 0 && -n "${remote_size}" && "${local_size}" -lt "${remote_size}" ]]; then
@@ -262,10 +262,10 @@ download_file() {
     ACTIVE_DEST="${rel}"
     if [[ -n "${HF_TOKEN}" ]] && is_hf_url "${url}"; then
         printf 'header = "Authorization: Bearer %s"\n' "${HF_TOKEN}" \
-            | compose_exec_stdin curl -K - -L -f --progress-bar --retry 3 --retry-delay 5 \
+            | llama_exec_stdin curl -K - -L -f --progress-bar --retry 3 --retry-delay 5 \
                 -C - -o "${dest}" "${url}" &
     else
-        compose_exec curl -L -f --progress-bar --retry 3 --retry-delay 5 \
+        llama_exec_no_stdin curl -L -f --progress-bar --retry 3 --retry-delay 5 \
             -C - -o "${dest}" "${url}" &
     fi
     DOWNLOAD_CLIENT=$!
@@ -277,7 +277,7 @@ download_file() {
     fi
 
     local size
-    size=$(compose_exec stat -c%s "${dest}" 2>/dev/null || echo 0)
+    size=$(llama_exec_no_stdin stat -c%s "${dest}" 2>/dev/null || echo 0)
     if [[ "${size}" == "0" ]]; then
         fault "Download failed: ${dest}"
     fi
@@ -498,57 +498,6 @@ loose_mmprojs() {
     awk -F'\t' 'index($1, "/") == 0 && tolower($1) ~ /^mmproj/ { print $1 }' "${TREE}"
 }
 
-is_companion_file() {
-    ## is_companion_file NAME → true if the file is not a model on its own.
-    ## llama.cpp lists every root-level .gguf as a model, so these must not be
-    ## left loose. Projectors are handled separately and live at the root.
-    ## Only names that END in -lora/-adapter count, so a real model called
-    ## "...-LoRA-merged.gguf" is not hidden.
-    local name="${1%.gguf}"
-    local restore=0
-    [[ "${name,,}" == mmproj* ]] && return 1
-    shopt -q nocasematch || restore=1
-    shopt -s nocasematch
-    local rc=1
-    if [[ "${name}" =~ ^(mtp|dspark|dflash)[-_.] ]]; then
-        rc=0
-    elif [[ "${name}" =~ [-_.](lora|adapters?)([-_.](bf16|f16|f32))?$ ]]; then
-        rc=0
-    elif [[ "${name}" =~ ^imatrix([-_.]|$) ]]; then
-        rc=0
-    fi
-    (( restore )) && shopt -u nocasematch
-    return ${rc}
-}
-
-is_draft_file() {
-    local name="${1%.gguf}"
-    local restore=0
-    shopt -q nocasematch || restore=1
-    shopt -s nocasematch
-    local rc=1
-    [[ "${name}" =~ ^(mtp|dspark|dflash)[-_.] ]] && rc=0
-    (( restore )) && shopt -u nocasematch
-    return ${rc}
-}
-
-companion_base() {
-    ## companion_base FILE → the model name a companion belongs to.
-    local base="${1%.gguf}"
-    local restore=0
-    shopt -q nocasematch || restore=1
-    shopt -s nocasematch
-    if [[ "${base}" =~ ^(mtp|dspark|dflash)[-_.](.*)$ ]]; then
-        base="${BASH_REMATCH[2]}"
-    elif [[ "${base}" =~ (.*)[-_.](lora|adapters?)([-_.](bf16|f16|f32))?$ ]]; then
-        base="${BASH_REMATCH[1]}"
-    elif [[ "${base}" =~ (.*)[-_.]imatrix.*$ ]]; then
-        base="${BASH_REMATCH[1]}"
-    fi
-    (( restore )) && shopt -u nocasematch
-    echo "${base}"
-}
-
 candidate_model_dirs() {
     ## candidate_model_dirs REPO → model directory names this repo offers,
     ## plus the model directories that already exist in /models.
@@ -564,7 +513,7 @@ candidate_model_dirs() {
         is_companion_file "${base}" && continue
         echo "${base%.gguf}"
     done
-    compose_exec find /models -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null || true
+    llama_exec_no_stdin find /models -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null || true
 }
 
 choose_companion_dir() {
@@ -745,16 +694,23 @@ offer_mmproj() {
     fi
 
     name="${projectors[$((selection - 1))]}"
-    if compose_exec test -f "/models/${name}" 2>/dev/null; then
-        # Already downloaded at the root of /models: link it into the model
-        # directory instead of spending bandwidth on a second copy.
-        compose_exec mkdir -p "/models/${dir}"
-        if ! compose_exec ln "/models/${name}" "/models/${dir}/${name}" 2>/dev/null; then
-            compose_exec cp "/models/${name}" "/models/${dir}/${name}"
-        fi
-        echo "✓ Linked existing ${name} into /models/${dir}/"
+    if llama_exec_no_stdin test -f "/models/${dir}/${name}" 2>/dev/null; then
+        echo "✓ ${name} is already in /models/${dir}/"
     else
-        download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${name}")" "${dir}/${name}"
+        # Reuse a copy that another model already downloaded (root of /models
+        # or inside another model folder) instead of storing it twice.
+        local existing
+        existing=$(llama_exec_no_stdin find -L /models -maxdepth 2 -type f \
+            -name "${name}" -printf '%P\n' 2>/dev/null | head -n1)
+        if [[ -n "${existing}" ]]; then
+            llama_exec_no_stdin mkdir -p "/models/${dir}"
+            if ! llama_exec_no_stdin ln "/models/${existing}" "/models/${dir}/${name}" 2>/dev/null; then
+                llama_exec_no_stdin cp "/models/${existing}" "/models/${dir}/${name}"
+            fi
+            echo "✓ Linked existing /models/${existing} into /models/${dir}/"
+        else
+            download_file "https://huggingface.co/${repo}/resolve/main/$(url_path "${name}")" "${dir}/${name}"
+        fi
     fi
     echo "  mmproj = /models/${dir}/${name}"
 }

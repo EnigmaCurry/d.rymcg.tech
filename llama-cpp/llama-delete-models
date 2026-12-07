@@ -1,103 +1,74 @@
 #!/bin/bash
 
-## llama-delete-models SERVICE [ENV_FILE]
+## llama-delete-models SERVICE [ENV_FILE] [--yes] [--model PATTERN]...
 ## Lists all .gguf models in /models/ (flat files and per-model
 ## subdirectories), lets the user select 1 or more to delete.
 ## All shards of a split model are deleted together, along with its vision
 ## projector, adapters/ folder and directory.
 ## Also removes corresponding sections from models.ini if the preset file
 ## is enabled.
+##
+## Works whether or not the service is running: a temporary container is
+## started from the service definition when it is stopped.
+## --yes skips the confirmation prompt (required in non-interactive sessions).
+## --model PATTERN deletes every model whose label matches PATTERN instead of
+## opening the picker (repeatable), for scripts.
 
-BIN=$(dirname ${BASH_SOURCE})
-ROOT_DIR="${ROOT_DIR:-$(dirname ${BIN})}"
+SCRIPT_DIR=$(dirname "${BASH_SOURCE[0]}")
+ROOT_DIR="${ROOT_DIR:-$(dirname ${SCRIPT_DIR})}"
 source ${ROOT_DIR}/_scripts/funcs.sh
+source "${SCRIPT_DIR}/llama-model-lib.sh"
 set -eo pipefail
 
-SERVICE="${1}"
-ENV_FILE="${2:-}"
+SERVICE=""
+ENV_FILE=""
+WANTED=()
+
+while [[ $# -gt 0 ]]; do
+    arg="$1"
+    shift
+    case "$arg" in
+        -y|--yes)
+            LLAMA_ASSUME_YES=true
+            ;;
+        --model)
+            [[ $# -gt 0 ]] || fault "--model needs a pattern."
+            WANTED+=("$1")
+            shift
+            ;;
+        -h|--help)
+            awk 'NR > 1 && !found && /^##/ { found=1 } found && /^##/ { sub(/^## ?/, ""); print; next } found { exit }' "${BASH_SOURCE[0]}"
+            exit 0
+            ;;
+        *)
+            if [[ -z "${SERVICE}" ]]; then
+                SERVICE="$arg"
+            elif [[ -z "${ENV_FILE}" ]]; then
+                ENV_FILE="$arg"
+            else
+                fault "Usage: llama-delete-models SERVICE [ENV_FILE] [--yes] [--model PATTERN]"
+            fi
+            ;;
+    esac
+done
 
 if [[ -z "${SERVICE}" ]]; then
-    fault "Usage: llama-delete-models SERVICE [ENV_FILE]"
+    fault "Usage: llama-delete-models SERVICE [ENV_FILE] [--yes] [--model PATTERN]"
 fi
 
-COMPOSE="docker compose"
+llama_tool_init "${SERVICE}" "${ENV_FILE}"
+
 if [[ -n "${ENV_FILE}" ]]; then
-    COMPOSE="docker compose --env-file ${ENV_FILE}"
     DOTENV="${BIN}/dotenv -f ${ENV_FILE} get"
 else
-    COMPOSE="docker compose"
     DOTENV="${BIN}/dotenv get"
 fi
-
-# docker compose exec forwards stdin, which would eat the input of a
-# surrounding "while read" loop, so stdin is closed unless it is needed.
-compose_exec() {
-    ${COMPOSE} exec -T "${SERVICE}" "$@" < /dev/null
-}
-
-compose_exec_stdin() {
-    ${COMPOSE} exec -T "${SERVICE}" "$@"
-}
 
 # Get models_preset_enabled
 MODELS_PRESET_ENABLED=$(${DOTENV} LLAMA_MODELS_PRESET_ENABLED 2>/dev/null || echo "true")
 
-# Verify the service is running
-running_services=$(${COMPOSE} ps --format json 2>/dev/null || true)
-if [[ -z "${running_services}" ]]; then
-    fault "Service '${SERVICE}' is not running. Start it first with 'make install'."
-fi
-
-# Handle both array output (multiple containers) and single object output
-service_found=false
-if echo "${running_services}" | jq -e 'type == "array"' >/dev/null 2>&1; then
-    if echo "${running_services}" | jq -r '.[].Name' 2>/dev/null | grep -q "${SERVICE}"; then
-        service_found=true
-    fi
-else
-    if echo "${running_services}" | jq -r '.Name' 2>/dev/null | grep -q "${SERVICE}"; then
-        service_found=true
-    fi
-fi
-
-if [[ "${service_found}" != "true" ]]; then
-    fault "Service '${SERVICE}' is not running. Start it first with 'make install'."
-fi
-
-human_size() {
-    local bytes="${1:-0}"
-    if (( bytes >= 1073741824 )); then
-        awk -v b="${bytes}" 'BEGIN { printf "%.2f GB", b / 1073741824 }'
-    elif (( bytes >= 1048576 )); then
-        awk -v b="${bytes}" 'BEGIN { printf "%.2f MB", b / 1048576 }'
-    else
-        awk -v b="${bytes}" 'BEGIN { printf "%.2f KB", b / 1024 }'
-    fi
-}
-
-is_companion_file() {
-    ## Projectors, LoRA adapters and draft files are not models.
-    ## Only names that END in -lora/-adapter count, so a real model called
-    ## "...-LoRA-merged.gguf" is still deletable.
-    local name="${1%.gguf}"
-    local restore=0
-    [[ "${name,,}" == mmproj* ]] && return 0
-    shopt -q nocasematch || restore=1
-    shopt -s nocasematch
-    local rc=1
-    if [[ "${name}" =~ ^(mtp|dspark|dflash)[-_.] ]]; then
-        rc=0
-    elif [[ "${name}" =~ [-_.](lora|adapters?)([-_.](bf16|f16|f32))?$ ]]; then
-        rc=0
-    elif [[ "${name}" =~ ^imatrix([-_.]|$) ]]; then
-        rc=0
-    fi
-    (( restore )) && shopt -u nocasematch
-    return ${rc}
-}
-
-mapfile -t entries < <(compose_exec \
-    find /models -maxdepth 4 -type f -name '*.gguf' -printf '%P\t%s\n' 2>/dev/null | sort)
+mapfile -t entries < <(llama_exec_no_stdin \
+    find -L /models -maxdepth 4 -type f -iname '*.gguf' -printf '%P\t%s\n' 2>/dev/null | sort)
 
 declare -A model_size=()
 declare -A model_first=()
@@ -114,7 +85,7 @@ for entry in "${entries[@]}"; do
     # Never offer projectors or companion files (LoRA, draft, imatrix) for
     # deletion on their own; they go with their model.
     [[ "${rel}" == */adapters/* ]] && continue
-    is_companion_file "${file}" && continue
+    is_companion_name "${file}" && continue
 
     if [[ "${rel}" == */* ]]; then
         dir="${rel%/*}"
@@ -122,7 +93,7 @@ for entry in "${entries[@]}"; do
         dir="."
     fi
 
-    base="${file%.gguf}"
+    base=$(strip_gguf "${file}")
     if [[ "${base}" =~ ^(.*)-[0-9]{5}-of-[0-9]{5}$ ]]; then
         base="${BASH_REMATCH[1]}"
     fi
@@ -164,23 +135,41 @@ echo ""
 echo "Select models to delete (space to toggle, enter to confirm):"
 echo ""
 
-readarray -t selected < <(wizard select "Select models to delete:" "${labels[@]}")
-
-if [[ ${#selected[@]} -eq 0 ]]; then
-    echo "No models selected for deletion."
-    exit 0
-fi
-
-# Map the selected labels back to their model keys.
 selected_keys=()
-for label in "${selected[@]}"; do
-    for i in "${!labels[@]}"; do
-        if [[ "${labels[${i}]}" == "${label}" ]]; then
-            selected_keys+=("${keys[${i}]}")
-            break
-        fi
+if [[ ${#WANTED[@]} -gt 0 ]]; then
+    # Non-interactive selection: match each pattern against the labels.
+    declare -A picked=()
+    for pattern in "${WANTED[@]}"; do
+        for i in "${!labels[@]}"; do
+            if [[ "${labels[${i}]}" == *"${pattern}"* ]]; then
+                if [[ -z "${picked[${keys[${i}]}]:-}" ]]; then
+                    picked["${keys[${i}]}"]=1
+                    selected_keys+=("${keys[${i}]}")
+                fi
+            fi
+        done
     done
-done
+    if [[ ${#selected_keys[@]} -eq 0 ]]; then
+        fault "No model matches: ${WANTED[*]}"
+    fi
+else
+    readarray -t selected < <(wizard select "Select models to delete:" "${labels[@]}")
+
+    if [[ ${#selected[@]} -eq 0 ]]; then
+        echo "No models selected for deletion."
+        exit 0
+    fi
+
+    # Map the selected labels back to their model keys.
+    for label in "${selected[@]}"; do
+        for i in "${!labels[@]}"; do
+            if [[ "${labels[${i}]}" == "${label}" ]]; then
+                selected_keys+=("${keys[${i}]}")
+                break
+            fi
+        done
+    done
+fi
 
 if [[ ${#selected_keys[@]} -eq 0 ]]; then
     echo "No models selected for deletion."
@@ -200,7 +189,7 @@ for key in "${selected_keys[@]}"; do
 done
 echo ""
 
-confirm n "Delete ${#selected_keys[@]} model(s)?"
+llama_confirm n "Delete ${#selected_keys[@]} model(s)?"
 
 deleted_files=()
 deleted_dirs=()
@@ -221,12 +210,8 @@ for key in "${selected_keys[@]}"; do
     pending_in_folder[${dir}]=$(( ${pending_in_folder[${dir}]:-0} + 1 ))
 
     if [[ -z "${folder_files[${dir}]+set}" ]]; then
-        listing=$(compose_exec sh -c '
-            for f in "$1"/*.gguf; do
-                [ -e "$f" ] || continue
-                basename "$f"
-            done
-        ' sh "/models/${dir}") || \
+        listing=$(llama_exec_no_stdin find -L "/models/${dir}" -maxdepth 1 \
+            -type f -iname '*.gguf' -printf '%f\n') || \
             fault "Could not list /models/${dir}. Nothing was deleted."
         folder_files[${dir}]="${listing}"
     fi
@@ -247,7 +232,7 @@ for dir in "${!folder_files[@]}"; do
     others=0
     while IFS= read -r name; do
         [[ -z "${name}" ]] && continue
-        is_companion_file "${name}" && continue
+        is_companion_name "${name}" && continue
         [[ -n "${selected_names["${dir}"$'\t'"${name}"]:-}" ]] && continue
         others=$((others + 1))
     done <<< "${folder_files[${dir}]}"
@@ -263,12 +248,26 @@ for key in "${selected_keys[@]}"; do
     for rel in "${paths[@]}"; do
         [[ -z "${rel}" ]] && continue
         echo "Deleting ${rel}..."
-        compose_exec rm -f "/models/${rel}"
+        llama_exec_no_stdin rm -f "/models/${rel}"
         deleted_files+=("/models/${rel}")
     done
 
     if [[ "${dir}" == "." ]]; then
-        compose_exec rm -f "/models/${base}.json"
+        llama_exec_no_stdin rm -f "/models/${base}.json"
+        # Loose companions that belong to this flat model (LoRA adapters,
+        # draft models, imatrix files) go with it. A projector is left alone:
+        # it is often shared by several models and is handled by organize.
+        for entry in "${entries[@]}"; do
+            rel="${entry%%$'\t'*}"
+            [[ "${rel}" == */* ]] && continue
+            [[ -z "${rel}" ]] && continue
+            is_companion_name "${rel}" || continue
+            [[ "${rel,,}" == mmproj* ]] && continue
+            cb=$(companion_base "${rel}")
+            [[ "${cb,,}" == "${base,,}" ]] || continue
+            llama_exec_no_stdin rm -f "/models/${rel}"
+            deleted_files+=("/models/${rel}")
+        done
     else
         # A folder can hold several quants that share one projector and one
         # adapters/ folder. Only clean those up after the last selected model
@@ -281,21 +280,21 @@ for key in "${selected_keys[@]}"; do
             # sidecar metadata and adapters/) rather than globbing *.gguf.
             while IFS= read -r name; do
                 [[ -z "${name}" ]] && continue
-                is_companion_file "${name}" || continue
-                compose_exec rm -f "/models/${dir}/${name}"
+                is_companion_name "${name}" || continue
+                llama_exec_no_stdin rm -f "/models/${dir}/${name}"
             done <<< "${folder_files[${dir}]}"
-            compose_exec sh -c '
+            llama_exec_no_stdin sh -c '
                 dir="/models/$1"
                 rm -f "$dir"/*.json
                 rm -rf "$dir"/adapters
             ' sh "${dir}"
             deleted_names+=("${dir}")
 
-            if compose_exec rmdir "/models/${dir}" 2>/dev/null; then
+            if llama_exec_no_stdin rmdir "/models/${dir}" 2>/dev/null; then
                 deleted_dirs+=("/models/${dir}")
                 parent=$(dirname "/models/${dir}")
                 while [[ "${parent}" == /models/* ]] && \
-                        compose_exec rmdir "${parent}" 2>/dev/null; do
+                        llama_exec_no_stdin rmdir "${parent}" 2>/dev/null; do
                     parent=$(dirname "${parent}")
                 done
             fi
@@ -310,7 +309,7 @@ done
 # Remove sections from models.ini if preset is enabled
 if [[ "${MODELS_PRESET_ENABLED}" == "true" ]]; then
     ini_args=("${deleted_files[@]}" "--dirs" "${deleted_dirs[@]}" "--names" "${deleted_names[@]}")
-    INI_SECTION_REMOVED=$(compose_exec_stdin python3 - "${ini_args[@]}" <<'PY' 2>/dev/null || echo "0"
+    INI_SECTION_REMOVED=$(llama_exec_stdin python3 - "${ini_args[@]}" <<'PY' 2>/dev/null || echo "0"
 import configparser
 import os
 import sys

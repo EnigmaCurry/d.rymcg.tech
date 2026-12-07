@@ -1,26 +1,41 @@
 #!/bin/bash
 
-## llama-list-models SERVICE [ENV_FILE] [--json]
+## llama-list-models SERVICE [ENV_FILE] [--json] [--api]
 ## Lists models available in the running llama.cpp container.
-## Default: simple list, one per line: "<model file> (<model id>) - <size>"
+## Default: simple list, one per line:
+##   "<model file> (<model id>) - <size>"
 ## Multi-shard models are listed once with their combined size; projectors,
 ## LoRA adapters and draft files are skipped. Both flat files and per-model
 ## subdirectories in /models/ are supported.
-## With --json: full JSON output from the API.
+##
+## --json prints the same inventory as JSON (same source as the plain list).
+## --api  prints the raw JSON that llama.cpp itself reports (requires the
+##        service to be running).
+##
+## Works whether or not the service is running for the plain list/--json.
 
-BIN=$(dirname ${BASH_SOURCE})
-ROOT_DIR="${ROOT_DIR:-$(dirname ${BIN})}"
+SCRIPT_DIR=$(dirname "${BASH_SOURCE[0]}")
+ROOT_DIR="${ROOT_DIR:-$(dirname ${SCRIPT_DIR})}"
 source ${ROOT_DIR}/_scripts/funcs.sh
+source "${SCRIPT_DIR}/llama-model-lib.sh"
 set -eo pipefail
 
 SERVICE=""
 ENV_FILE=""
 JSON_OUTPUT=false
+API_OUTPUT=false
 
 for arg in "$@"; do
     case "$arg" in
         --json)
             JSON_OUTPUT=true
+            ;;
+        --api)
+            API_OUTPUT=true
+            ;;
+        -h|--help)
+            awk 'NR > 1 && !found && /^##/ { found=1 } found && /^##/ { sub(/^## ?/, ""); print; next } found { exit }' "${BASH_SOURCE[0]}"
+            exit 0
             ;;
         *)
             if [[ -z "${SERVICE}" ]]; then
@@ -28,53 +43,39 @@ for arg in "$@"; do
             elif [[ -z "${ENV_FILE}" ]]; then
                 ENV_FILE="$arg"
             else
-                fault "Usage: llama-list-models SERVICE [ENV_FILE] [--json]"
+                fault "Usage: llama-list-models SERVICE [ENV_FILE] [--json] [--api]"
             fi
             ;;
     esac
 done
 
 if [[ -z "${SERVICE}" ]]; then
-    fault "Usage: llama-list-models SERVICE [ENV_FILE] [--json]"
+    fault "Usage: llama-list-models SERVICE [ENV_FILE] [--json] [--api]"
 fi
 
-COMPOSE="docker compose"
+llama_tool_init "${SERVICE}" "${ENV_FILE}"
+
 if [[ -n "${ENV_FILE}" ]]; then
-    COMPOSE="docker compose --env-file ${ENV_FILE}"
-fi
-
-# Verify the service is running
-running_services=$(${COMPOSE} ps --format json 2>/dev/null || true)
-if [[ -z "${running_services}" ]]; then
-    fault "Service '${SERVICE}' is not running. Start it first with 'make install'."
-fi
-
-# Handle both array output (multiple containers) and single object output
-service_found=false
-if echo "${running_services}" | jq -e 'type == "array"' >/dev/null 2>&1; then
-    if echo "${running_services}" | jq -r '.[].Name' 2>/dev/null | grep -q "${SERVICE}"; then
-        service_found=true
-    fi
+    DOTENV="${BIN}/dotenv -f ${ENV_FILE} get"
 else
-    if echo "${running_services}" | jq -r '.Name' 2>/dev/null | grep -q "${SERVICE}"; then
-        service_found=true
+    DOTENV="${BIN}/dotenv get"
+fi
+
+if [[ "${API_OUTPUT}" == "true" ]]; then
+    if ! llama_service_running; then
+        fault "The --api view requires the service to be running."
     fi
-fi
-
-if [[ "${service_found}" != "true" ]]; then
-    fault "Service '${SERVICE}' is not running. Start it first with 'make install'."
-fi
-
-if [[ "${JSON_OUTPUT}" == "true" ]]; then
-    # Fetch models from the API for JSON output. The API key is read from the
-    # container's own environment, so it is not passed in from the host.
-    models_json=$(${COMPOSE} exec -T "${SERVICE}" sh -c '
+    LLAMA_SERVER_PORT=$(${DOTENV} LLAMA_SERVER_PORT 2>/dev/null || true)
+    : "${LLAMA_SERVER_PORT:=8080}"
+    # The API key is read from the container's own environment, so it is not
+    # passed in from the host.
+    models_json=$(llama_exec_no_stdin sh -c '
         if [ -n "${LLAMA_API_KEY:-}" ]; then
-            curl -s -H "Authorization: Bearer ${LLAMA_API_KEY}" http://localhost:8080/v1/models
+            curl -s -H "Authorization: Bearer ${LLAMA_API_KEY}" "http://localhost:${1}/v1/models"
         else
-            curl -s http://localhost:8080/v1/models
+            curl -s "http://localhost:${1}/v1/models"
         fi
-    ' 2>/dev/null || true)
+    ' sh "${LLAMA_SERVER_PORT}" 2>/dev/null || true)
     if [[ -z "${models_json}" ]]; then
         fault "Could not query the API. Is the server running?"
     fi
@@ -82,42 +83,11 @@ if [[ "${JSON_OUTPUT}" == "true" ]]; then
     exit 0
 fi
 
-human_size() {
-    local bytes="${1:-0}"
-    if (( bytes >= 1073741824 )); then
-        awk -v b="${bytes}" 'BEGIN { printf "%.2f GB", b / 1073741824 }'
-    elif (( bytes >= 1048576 )); then
-        awk -v b="${bytes}" 'BEGIN { printf "%.2f MB", b / 1048576 }'
-    else
-        awk -v b="${bytes}" 'BEGIN { printf "%.2f KB", b / 1024 }'
-    fi
-}
-
-is_companion_file() {
-    ## Projectors, LoRA adapters and draft files are not models.
-    ## Only names that END in -lora/-adapter count, so a real model called
-    ## "...-LoRA-merged.gguf" is still listed.
-    local name="${1%.gguf}"
-    local restore=0
-    [[ "${name,,}" == mmproj* ]] && return 0
-    shopt -q nocasematch || restore=1
-    shopt -s nocasematch
-    local rc=1
-    if [[ "${name}" =~ ^(mtp|dspark|dflash)[-_.] ]]; then
-        rc=0
-    elif [[ "${name}" =~ [-_.](lora|adapters?)([-_.](bf16|f16|f32))?$ ]]; then
-        rc=0
-    elif [[ "${name}" =~ ^imatrix([-_.]|$) ]]; then
-        rc=0
-    fi
-    (( restore )) && shopt -u nocasematch
-    return ${rc}
-}
-
 # List every .gguf in /models/ (flat files and subdirectories), then collapse
-# the shards of a split model into a single entry.
-mapfile -t entries < <(${COMPOSE} exec -T "${SERVICE}" \
-    find /models -maxdepth 4 -type f -name '*.gguf' -printf '%P\t%s\n' 2>/dev/null | sort)
+# the shards of a split model into a single entry. -L follows symlinks, which
+# llama.cpp also does.
+mapfile -t entries < <(llama_exec_no_stdin \
+    find -L /models -maxdepth 4 -type f -iname '*.gguf' -printf '%P\t%s\n' 2>/dev/null | sort)
 
 declare -A model_size=()
 declare -A model_first=()
@@ -129,12 +99,13 @@ for entry in "${entries[@]}"; do
     rel="${entry%%$'\t'*}"
     size="${entry##*$'\t'}"
     [[ -z "${rel}" ]] && continue
+    [[ "${size}" =~ ^[0-9]+$ ]] || size=0
 
     file="${rel##*/}"
     # Vision projectors and companion files (LoRA, draft, imatrix) are not
     # models on their own.
     [[ "${rel}" == */adapters/* ]] && continue
-    is_companion_file "${file}" && continue
+    is_companion_name "${file}" && continue
 
     if [[ "${rel}" == */* ]]; then
         dir="${rel%/*}"
@@ -142,7 +113,7 @@ for entry in "${entries[@]}"; do
         dir="."
     fi
 
-    base="${file%.gguf}"
+    base=$(strip_gguf "${file}")
     if [[ "${base}" =~ ^(.*)-[0-9]{5}-of-[0-9]{5}$ ]]; then
         base="${BASH_REMATCH[1]}"
     fi
@@ -159,22 +130,53 @@ for entry in "${entries[@]}"; do
 done
 
 if [[ ${#order[@]} -eq 0 ]]; then
-    echo "(no .gguf files found)"
+    if [[ "${JSON_OUTPUT}" == "true" ]]; then
+        echo '[]'
+    else
+        echo "(no .gguf files found)"
+    fi
     exit 0
 fi
+
+model_ids=()
+json_objects=()
 
 for key in "${order[@]}"; do
     dir="${key%%|*}"
     base="${key#*|}"
     if [[ "${dir}" == "." ]]; then
         model_id="${base}"
-        shown="${model_first[${key}]}"
     elif [[ "${dir_models[${dir}]}" -eq 1 ]]; then
         model_id="${dir}"
-        shown="${model_first[${key}]}"
     else
         model_id="${dir}/${base}"
-        shown="${model_first[${key}]}"
     fi
-    echo "${shown} (${model_id}) - $(human_size "${model_size[${key}]}")"
+    model_ids+=("${model_id}")
+
+    if [[ "${JSON_OUTPUT}" == "true" ]]; then
+        mapfile -t paths <<< "${model_paths[${key}]}"
+        files_json=$(printf '%s\n' "${paths[@]}" | sed '/^$/d' | jq -R . | jq -s .)
+        json_objects+=("$(jq -n \
+            --arg model "${model_id}" \
+            --arg path "${model_first[${key}]}" \
+            --argjson size "${model_size[${key}]}" \
+            --argjson files "${files_json}" \
+            '{model: $model, path: $path, size_bytes: $size, files: $files}')")
+    fi
+done
+
+if [[ "${JSON_OUTPUT}" == "true" ]]; then
+    printf '%s\n' "${json_objects[@]}" | jq -s '.'
+    exit 0
+fi
+
+for i in "${!order[@]}"; do
+    key="${order[${i}]}"
+    shown="${model_first[${key}]}"
+    note=""
+    ## llama.cpp's model scan is case-sensitive about the extension, so flag
+    ## files that are visible to the tools but may not be picked up.
+    [[ "${shown}" =~ \.[Gg][Gg][Uu][Ff]$ && "${shown}" != *.gguf ]] && \
+        note=" (uppercase .GGUF: llama.cpp ignores this file)"
+    echo "${shown} (${model_ids[${i}]}) - $(human_size "${model_size[${key}]}")${note}"
 done
