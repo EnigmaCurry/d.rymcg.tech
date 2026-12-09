@@ -1,0 +1,25 @@
+{
+  "name": "@enigmacurry/mcp-bridge-client",
+  "version": "0.1.0",
+  "description": "Page-side client for the mcp-bridge public browser MCP relay",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc --noEmit && esbuild src/index.ts --bundle --format=esm --minify --outfile=../demo/mcp-bridge-client.js && tsc",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.2.0"
+  },
+  "license": "MIT"
+}

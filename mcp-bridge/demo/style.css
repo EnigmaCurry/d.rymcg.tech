@@ -1,0 +1,60 @@
+:root {
+  color-scheme: light dark;
+  font-family: "Iowan Old Style", Palatino, Georgia, serif;
+  background: #f4f1ea;
+  color: #1c1915;
+}
+body { margin: 0; }
+main { max-width: 42rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+h1 { font-size: 1.8rem; margin-bottom: 0.25rem; }
+h2 { font-size: 1.1rem; }
+.lede, .bridge-line { color: #4a453c; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; }
+.row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0.75rem 0; }
+button {
+  font: inherit;
+  background: #1c1915;
+  color: #f4f1ea;
+  border: 0;
+  border-radius: 999px;
+  padding: 0.45rem 0.9rem;
+  cursor: pointer;
+}
+button.danger { background: #8c2f2f; }
+button:disabled { opacity: 0.45; cursor: default; }
+.badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8rem;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  padding: 0.15rem 0.55rem;
+}
+.badge.approved { background: #d8ead3; }
+.badge.pending_agent { background: #f3e2b3; }
+.badge.revoked, .badge.expired { background: #f0d0d0; }
+.panel, #session, #stage {
+  border: 1px solid #d9d3c7;
+  border-radius: 0.75rem;
+  padding: 0.9rem 1rem;
+  margin: 1rem 0;
+  background: #fffdf8;
+}
+label { display: block; margin: 0.6rem 0 0.2rem; font-size: 0.85rem; }
+textarea, input {
+  width: 100%;
+  box-sizing: border-box;
+  font: 0.85rem/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid #d9d3c7;
+  border-radius: 0.4rem;
+  background: #fff;
+  color: inherit;
+}
+#shown { min-height: 2.5rem; white-space: pre-wrap; }
+#log { padding-left: 1.2rem; }
+#log li { margin: 0.2rem 0; }
+.hidden { display: none; }
+@media (max-width: 640px) {
+  main { padding: 1.25rem 0.9rem 3rem; }
+  textarea { font-size: 0.8rem; }
+}
