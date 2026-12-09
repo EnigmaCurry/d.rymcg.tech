@@ -1,0 +1,152 @@
+#! This is a ytt template file for docker-compose.override.yaml
+#! References:
+#!   https://carvel.dev/ytt
+#!   https://docs.docker.com/compose/extends/#adding-and-overriding-configuration
+#!   https://github.com/enigmacurry/d.rymcg.tech#overriding-docker-composeyaml-per-instance
+
+#! ### Standard project vars:
+#@ load("@ytt:data", "data")
+#@ project = data.values.project
+#@ instance = data.values.instance
+#@ context = data.values.context
+#@ traefik_host = data.values.traefik_host
+#@ traefik_entrypoint = data.values.traefik_entrypoint
+#@ ip_sourcerange = data.values.ip_sourcerange
+#@ enable_http_auth = len(data.values.http_auth.strip()) > 0
+#@ http_auth = data.values.http_auth
+#@ enable_oauth2 = data.values.oauth2 == "true"
+#@ authorized_group = data.values.authorized_group
+#@ enable_mtls_auth = data.values.enable_mtls_auth == "true"
+#@ mtls_authorized_certs = data.values.mtls_authorized_certs
+#@ ratelimit_average = data.values.ratelimit_average
+#@ ratelimit_burst = data.values.ratelimit_burst
+#@ inflight_max = data.values.inflight_max
+#@ max_body_bytes = data.values.max_body_bytes
+#@ homepage_labels_enable = data.values.homepage_labels_enable == "true"
+#@ homepage_group_mcp_bridge = data.values.homepage_group_mcp_bridge
+#@ homepage_name_mcp_bridge = data.values.homepage_name_mcp_bridge
+#@ homepage_icon_mcp_bridge = data.values.homepage_icon_mcp_bridge
+#@ homepage_description_mcp_bridge = data.values.homepage_description_mcp_bridge
+#@ homepage_show_stats_mcp_bridge = data.values.homepage_show_stats_mcp_bridge
+#@yaml/text-templated-strings
+services:
+  mcp-bridge:
+    labels:
+      - "backup-volume.stop-during-backup=true"
+      - "traefik.enable=true"
+
+      #@ router = "{}-{}-mcp-bridge".format(project, instance)
+
+      #! One service, two routers. /page must not get the buffering middleware.
+      - "traefik.http.services.(@= router @).loadbalancer.server.port=8080"
+
+      - "traefik.http.middlewares.(@= router @)-ipallowlist.ipallowlist.sourcerange=(@= ip_sourcerange @)"
+      #@ if enable_http_auth:
+      - "traefik.http.middlewares.(@= router @)-basicauth.basicauth.users=(@= http_auth @)"
+      - "traefik.http.middlewares.(@= router @)-basicauth.basicauth.headerField=X-Auth-Request-Email"
+      #@ end
+
+      #@ if enable_oauth2:
+      #@ oauth2_mw = "{}-oauth2".format(router)
+      #@ oauth2_errors_mw = "{}-oauth2-errors".format(router)
+      #@ oauth2_group = authorized_group.strip()
+      #@ if len(oauth2_group) > 0:
+      - "traefik.http.middlewares.(@= oauth2_mw @).plugin.headauth.header.name=X-Auth-Request-Groups"
+      - "traefik.http.middlewares.(@= oauth2_mw @).plugin.headauth.allowed[0]=(@= oauth2_group @)"
+      #@ end
+      - "traefik.http.middlewares.(@= oauth2_errors_mw @).errors.status=401"
+      - "traefik.http.middlewares.(@= oauth2_errors_mw @).errors.service=oauth2-proxy@docker"
+      - "traefik.http.middlewares.(@= oauth2_errors_mw @).errors.query=/oauth2/start?rd={url}"
+      - "traefik.http.middlewares.(@= oauth2_errors_mw @).errors.statusrewrites.401=302"
+      #@ end
+
+      #@ if enable_mtls_auth:
+        #@ if len(mtls_authorized_certs):
+      - "traefik.http.middlewares.mtlsauth-(@= router @).plugin.certauthz.domains=(@= mtls_authorized_certs @)"
+        #@ end
+      #@ end
+
+      #@ mcp_parts = [router + "-ipallowlist"]
+      #@ if enable_http_auth:
+      #@   mcp_parts.append(router + "-basicauth")
+      #@ end
+      #@ mcp_parts.append(router + "-ratelimit")
+      #@ mcp_parts.append(router + "-inflight")
+      #@ mcp_parts.append(router + "-buffering")
+      #@ mcp_parts.append(router + "-secheaders")
+      #@ if enable_oauth2:
+      #@   mcp_parts.append("forward-auth@docker")
+      #@   if len(authorized_group.strip()) > 0:
+      #@     mcp_parts.append(router + "-oauth2@docker")
+      #@   end
+      #@ end
+      #@ if enable_mtls_auth:
+      #@   if len(mtls_authorized_certs):
+      #@     mcp_parts.append("mtlsauth-" + router)
+      #@   end
+      #@   mcp_parts.append("mtls-header@file")
+      #@ end
+      #@ mcp_mw = ",".join(mcp_parts)
+
+      #! Agent MCP endpoint: /mcp and /mcp/<token>
+      - "traefik.http.routers.(@= router @)-mcp.rule=Host(`(@= traefik_host @)`) && PathPrefix(`/mcp`)"
+      - "traefik.http.routers.(@= router @)-mcp.entrypoints=(@= traefik_entrypoint @)"
+      - "traefik.http.routers.(@= router @)-mcp.service=(@= router @)"
+      - "traefik.http.routers.(@= router @)-mcp.priority=100"
+      - "traefik.http.routers.(@= router @)-mcp.middlewares=(@= mcp_mw @)"
+      #@ if enable_mtls_auth:
+      - "traefik.http.routers.(@= router @)-mcp.tls.options=step_ca_mTLS@file"
+      #@ end
+
+      #@ page_parts = [router + "-ipallowlist"]
+      #@ if enable_http_auth:
+      #@   page_parts.append(router + "-basicauth")
+      #@ end
+      #@ page_parts.append(router + "-ratelimit")
+      #@ page_parts.append(router + "-inflight")
+      #@ page_parts.append(router + "-secheaders")
+      #@ if enable_oauth2:
+      #@   page_parts.append("forward-auth@docker")
+      #@   if len(authorized_group.strip()) > 0:
+      #@     page_parts.append(router + "-oauth2@docker")
+      #@   end
+      #@ end
+      #@ if enable_mtls_auth:
+      #@   if len(mtls_authorized_certs):
+      #@     page_parts.append("mtlsauth-" + router)
+      #@   end
+      #@   page_parts.append("mtls-header@file")
+      #@ end
+      #@ page_mw = ",".join(page_parts)
+
+      #! Page WebSocket: /page (no buffering; buffering breaks upgrades)
+      - "traefik.http.routers.(@= router @)-page.rule=Host(`(@= traefik_host @)`) && Path(`/page`)"
+      - "traefik.http.routers.(@= router @)-page.entrypoints=(@= traefik_entrypoint @)"
+      - "traefik.http.routers.(@= router @)-page.service=(@= router @)"
+      - "traefik.http.routers.(@= router @)-page.priority=100"
+      - "traefik.http.routers.(@= router @)-page.middlewares=(@= page_mw @)"
+      #@ if enable_mtls_auth:
+      - "traefik.http.routers.(@= router @)-page.tls.options=step_ca_mTLS@file"
+      #@ end
+
+      #! Middlewares
+      - "traefik.http.middlewares.(@= router @)-ratelimit.ratelimit.average=(@= ratelimit_average @)"
+      - "traefik.http.middlewares.(@= router @)-ratelimit.ratelimit.burst=(@= ratelimit_burst @)"
+      - "traefik.http.middlewares.(@= router @)-ratelimit.ratelimit.period=1s"
+      - "traefik.http.middlewares.(@= router @)-inflight.inflightreq.amount=(@= inflight_max @)"
+      - "traefik.http.middlewares.(@= router @)-buffering.buffering.maxRequestBodyBytes=(@= max_body_bytes @)"
+      - "traefik.http.middlewares.(@= router @)-buffering.buffering.memRequestBodyBytes=(@= max_body_bytes @)"
+      - "traefik.http.middlewares.(@= router @)-secheaders.headers.stsSeconds=31536000"
+      - "traefik.http.middlewares.(@= router @)-secheaders.headers.stsIncludeSubdomains=true"
+      - "traefik.http.middlewares.(@= router @)-secheaders.headers.referrerPolicy=no-referrer"
+      - "traefik.http.middlewares.(@= router @)-secheaders.headers.contentTypeNosniff=true"
+      - "traefik.http.middlewares.(@= router @)-secheaders.headers.customResponseHeaders.Cache-Control=no-store"
+
+      #@ if homepage_labels_enable:
+      - homepage.group=(@= homepage_group_mcp_bridge @)
+      - homepage.name=(@= homepage_name_mcp_bridge @)
+      - homepage.icon=(@= homepage_icon_mcp_bridge @)
+      - homepage.href=https://(@= traefik_host @)
+      - homepage.description=(@= homepage_description_mcp_bridge or traefik_host @)
+      - homepage.showStats=(@= homepage_show_stats_mcp_bridge @)
+      #@ end

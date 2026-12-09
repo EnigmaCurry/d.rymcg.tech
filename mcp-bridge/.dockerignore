@@ -1,0 +1,13 @@
+client/node_modules
+client/dist
+demo
+e2e
+test
+**/*_test.go
+.git
+README.md
+SPEC.md
+Dockerfile
+docker-compose*.yaml
+Makefile
+.env*
