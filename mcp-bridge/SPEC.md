@@ -821,6 +821,6 @@ Further specifics:
 - **Loopback origins.** `BRIDGE_ALLOW_LOOPBACK_ORIGINS` defaults to false. It does not relax the required allowlist; it adds `http` origins whose host is `localhost`, `127.0.0.1`, or `::1`, on any port. The Origin header still only constrains browsers. Prefer a hosts-file name on the exact allowlist when the flag would be broader than you want.
 - **`TZ`**. The image imports Go's `time/tzdata` so `TZ` works on scratch without a zoneinfo mount. Timestamps in the protocol are UTC.
 
-## 21. Hosted agent pool (design only)
+## 21. Hosted agent pool
 
-Not implemented. Bring-your-own-agent mode in sections 1–20 does not change. An optional hosted pool, signed invite URLs, chat relay, and a SQLite store for that pool only are specified in [SPEC-hosted-agents.md](SPEC-hosted-agents.md).
+Optional, off unless `BRIDGE_HOSTED_POOL=true`. Bring-your-own-agent mode in sections 1–20 does not open a database. The pool, signed invites, chat relay, and SQLite ledger are specified in [SPEC-hosted-agents.md](SPEC-hosted-agents.md).

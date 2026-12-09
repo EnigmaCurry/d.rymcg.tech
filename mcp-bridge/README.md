@@ -77,6 +77,19 @@ The tighter alternative is a hosts-file name, for example `bridge-dev.test` poin
 - Approving a second agent displaces the first. The displaced fingerprint is denied until you rotate the key. Rotate also clears the approval.
 - The approval fingerprint includes the agent's IPv4 /24 (IPv6 /48). An agent behind rotating egress addresses or a NAT pool that crosses a /24 looks like a new agent, and the page asks you to Allow again. That was seen in testing. The token is still valid; click Allow, or rotate if you want to drop the old approval.
 
+## Hosted pool
+
+Off by default. See [SPEC-hosted-agents.md](SPEC-hosted-agents.md). On the workstation:
+
+```
+make keygen
+make mint-invite app=synth budget=50k ttl=7d
+make hash-secret secret='a long random string'
+make revoke-invite jti=THE_JTI db=/path/hosted.db
+```
+
+Put the printed public key in `MCP_BRIDGE_INVITE_PUBKEY`, the hash in `MCP_BRIDGE_WORKER_AUTH_HASH`, and set `MCP_BRIDGE_HOSTED_POOL=true` and `MCP_BRIDGE_HOSTED_DB=/data/hosted.db`. The hosted compose override then mounts a volume at `/data`. Back that volume up. The private key stays in `invite.key` and never goes in the container. Workers are the separate [mcp-agent-pool](../mcp-agent-pool#readme) app. They dial out. The page reads `#invite=` and keeps the redemption secret in `localStorage`.
+
 ## Client library
 
 `client/` is `@enigmacurry/mcp-bridge-client` (ESM, no runtime dependencies). The page calls `connectBridge({ url, app, tools })` from a button click. If this tab already has a session in `sessionStorage`, the demo resumes without another click. Tool arguments are checked against `inputSchema` before `execute`. A tool with `consequentialHint: true` asks the user first.

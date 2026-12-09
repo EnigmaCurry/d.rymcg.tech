@@ -1,6 +1,6 @@
 # mcp-bridge hosted agent pool and signed invite URLs
 
-Status: **design only**. Nothing in this document is implemented. Bring-your-own-agent (BYO) mode in [SPEC.md](SPEC.md) stays in memory, with no database and no worker. This addendum is optional and off unless the operator turns the hosted pool on.
+Status: **implemented** behind `BRIDGE_HOSTED_POOL` (default false). Bring-your-own-agent (BYO) mode in [SPEC.md](SPEC.md) stays in memory and does not open the database. This addendum is the behavior of that optional pool.
 
 "MUST", "MUST NOT", "SHOULD", and "MAY" are used as in RFC 2119.
 
@@ -370,4 +370,13 @@ Same redaction rules as SPEC.md section 14. Additional events: `hosted.redeemed`
 4. Does `max` greater than 1 mean "this many browsers" (what this design says) or "this many turns"? The claim name `max` is easy to misread. A later revision might rename it `max_bindings`.
 5. Should the pool app be a second process in the same compose project instead of a separate d.rymcg.tech app? Separate is the assumption here so a model-runtime image does not have to share the bridge's scratch constraints.
 6. Usage accounting when the provider's token count and the worker's count disagree. The bridge trusts `job.usage` from the worker. A malicious worker can under-report. The wall-clock cap is the backstop that does not trust the worker.
-7. Whether hosted calls should still show the page's Allow dialog. This design skips it for the minted hosted token only, because the visitor asked for the run. Confirm before implementation if a page wants a per-call confirm for consequential tools. `consequentialHint` on the page still applies inside the page, independent of the bridge approval prompt.
+7. Whether hosted calls should still show the page's Allow dialog. The implementation skips it for the minted hosted token only, because the visitor asked for the run. `consequentialHint` on the page still applies inside the page, independent of the bridge approval prompt.
+
+## 15. Implementation notes
+
+- Wall-clock budget is stored as `seconds_left` (`minutes * 60`) and decremented once a second while a job is `running`. Status reports remaining minutes, rounded up. Queue time does not count.
+- A wrong `redemption_secret` does not consume another binding. A missing secret does, until `max` bindings exist. After that the code is `redeemed`.
+- A second `hosted.request` while a job is `queued` or `running` on that page session returns `hosted.error` code `busy`.
+- `make keygen` writes the Ed25519 seed to `invite.key` (mode 0600) and prints the public key. `make hash-secret secret=...` prints the worker hash for `MCP_BRIDGE_WORKER_AUTH_HASH`.
+- SQLite is `modernc.org/sqlite` so the bridge image stays `CGO_ENABLED=0` and scratch.
+- The worker image is scratch plus a CA bundle so it can call an HTTPS model API. It dials the bridge and the model API only.

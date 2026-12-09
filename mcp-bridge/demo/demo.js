@@ -164,8 +164,32 @@ async function connect() {
     onError(err) {
       log("bridge", err.code || err.message);
     },
+    onHosted(msg) {
+      const code = msg.code ? String(msg.code) : String(msg.state || msg.type || "");
+      log("hosted", code);
+      if (msg.type === "hosted.accepted" || msg.type === "hosted.status") {
+        noteChat("status", code + (msg.queue_position ? " queue " + msg.queue_position : ""));
+      }
+      if (msg.type === "hosted.error") noteChat("error", String(msg.message || code));
+    },
+    onChatAgent(msg) {
+      noteChat("agent", msg.text);
+    },
   });
   showSession();
+  const invite = inviteFromHash();
+  if (invite) handle.requestHosted(invite);
+}
+
+function inviteFromHash() {
+  const hash = new URLSearchParams(location.hash.replace(/^#/, ""));
+  return hash.get("invite") || "";
+}
+
+function noteChat(who, text) {
+  const li = document.createElement("li");
+  li.textContent = who + ": " + text;
+  $("chat").append(li);
 }
 
 async function copy(text) {
@@ -192,6 +216,14 @@ $("rotate").onclick = async () => {
   await handle.rotate();
   showSession();
   log("rotate", "new key");
+};
+$("chat-send").onclick = () => {
+  if (!handle) return;
+  const text = $("chat-text").value;
+  if (!text) return;
+  noteChat("you", text);
+  handle.sendChat(text);
+  $("chat-text").value = "";
 };
 $("revoke").onclick = async () => {
   if (!handle) return;
