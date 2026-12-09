@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>mcp-bridge demo</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' wss: ws:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1>mcp-bridge demo</h1>
+      <p class="lede">This page registers three tools with your bridge. Connect, then paste the prompt into your agent.</p>
+      <p class="bridge-line">Bridge: <code id="bridge-url"></code></p>
+    </header>
+
+    <section class="row">
+      <button id="connect" type="button">Connect</button>
+      <span id="state" class="badge">idle</span>
+    </section>
+
+    <section id="approval" class="panel hidden" aria-live="polite">
+      <h2>An agent wants to control this page</h2>
+      <p id="approval-summary"></p>
+      <p class="countdown">Time left: <span id="countdown"></span></p>
+      <div class="row">
+        <button id="allow" type="button">Allow</button>
+        <button id="deny" type="button" class="danger">Deny</button>
+      </div>
+    </section>
+
+    <section id="session" class="hidden">
+      <label>Agent URL
+        <textarea id="agent-url" readonly rows="2"></textarea>
+      </label>
+      <button id="copy-url" type="button">Copy URL</button>
+      <label>Token
+        <input id="agent-token" readonly>
+      </label>
+      <button id="copy-token" type="button">Copy token</button>
+      <label>Prompt
+        <textarea id="prompt" readonly rows="16"></textarea>
+      </label>
+      <div class="row">
+        <button id="copy-prompt" type="button">Copy prompt</button>
+        <button id="rotate" type="button">Rotate key</button>
+        <button id="revoke" type="button" class="danger">Disconnect &amp; revoke</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Tools</h2>
+      <ul>
+        <li><code>set_background_color</code> — CSS hex (<code>#rgb</code> / <code>#rrggbb</code>) or a named color</li>
+        <li><code>show_text</code> — text shown below, at most 500 characters</li>
+        <li><code>read_state</code> — read-only snapshot of the page</li>
+      </ul>
+      <div id="stage">
+        <p id="shown">Waiting for show_text.</p>
+      </div>
+    </section>
+
+    <section>
+      <h2>Activity</h2>
+      <ol id="log"></ol>
+    </section>
+  </main>
+  <script type="module" src="./demo.js"></script>
+</body>
+</html>
