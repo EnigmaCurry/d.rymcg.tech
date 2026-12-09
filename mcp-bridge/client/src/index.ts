@@ -62,8 +62,6 @@ export interface ConnectOptions {
   onAgentRequest?: (r: AgentRequest) => void;
   onAgentStatus?: (e: { event: string; agent?: AgentInfo }) => void;
   onError?: (e: { code: string; message: string }) => void;
-  onHosted?: (msg: Record<string, unknown>) => void;
-  onChatAgent?: (msg: { id: string; text: string; done: boolean }) => void;
 }
 
 export interface BridgeHandle {
@@ -76,8 +74,6 @@ export interface BridgeHandle {
   rotate(): Promise<void>;
   revoke(): Promise<void>;
   disconnect(): void;
-  requestHosted(invite: string, redemptionSecret?: string): void;
-  sendChat(text: string): void;
 }
 
 const CLIENT = { name: "@enigmacurry/mcp-bridge-client", version: "0.1.0" };
@@ -173,7 +169,6 @@ class Bridge implements BridgeHandle {
   private rotateWait: { resolve: () => void; reject: (e: Error) => void } | null = null;
   private revokeWait: { resolve: () => void; reject: (e: Error) => void } | null = null;
   private delay = 0;
-  private pendingInvite = "";
 
   constructor(private opts: ConnectOptions) {
     this.tools = opts.tools.slice();
@@ -241,18 +236,6 @@ class Bridge implements BridgeHandle {
     this.stop = true;
     this.socket?.close(1000, "disconnect");
     this.setState("disconnected");
-  }
-
-  requestHosted(invite: string, redemptionSecret?: string): void {
-    this.pendingInvite = invite;
-    const msg: Record<string, string> = { type: "hosted.request", invite };
-    const secret = redemptionSecret || localSecret(invite);
-    if (secret) msg.redemption_secret = secret;
-    this.send(msg);
-  }
-
-  sendChat(text: string): void {
-    this.send({ type: "chat.user", id: "u-" + Date.now(), text });
   }
 
   private open(): void {
@@ -334,23 +317,6 @@ class Bridge implements BridgeHandle {
         break;
       case "error":
         this.onError(msg);
-        break;
-      case "hosted.accepted":
-        if (typeof msg.redemption_secret === "string" && this.pendingInvite) {
-          saveLocalSecret(jtiOf(this.pendingInvite), String(msg.redemption_secret));
-        }
-        this.opts.onHosted?.(msg);
-        break;
-      case "hosted.status":
-      case "hosted.error":
-        this.opts.onHosted?.(msg);
-        break;
-      case "chat.agent":
-        this.opts.onChatAgent?.({
-          id: String(msg.id ?? ""),
-          text: String(msg.text ?? ""),
-          done: msg.done === true,
-        });
         break;
       default:
         break;
@@ -674,34 +640,6 @@ function typeOk(type: string, value: unknown): boolean {
 function normalize(out: ToolResult | string): ToolResult {
   if (typeof out === "string") return { content: [{ type: "text", text: out }], isError: false };
   return { content: out.content ?? [], isError: !!out.isError };
-}
-
-function jtiOf(invite: string): string {
-  try {
-    const part = invite.split(".")[1] || "";
-    const pad = part.replace(/-/g, "+").replace(/_/g, "/");
-    const json = new TextDecoder().decode(Uint8Array.from(atob(pad), (c) => c.charCodeAt(0)));
-    const parsed = JSON.parse(json) as { jti?: string };
-    return parsed.jti || invite;
-  } catch {
-    return invite;
-  }
-}
-
-function localSecret(invite: string): string {
-  try {
-    return globalThis.localStorage?.getItem("mcp-bridge-invite:" + jtiOf(invite)) || "";
-  } catch {
-    return "";
-  }
-}
-
-function saveLocalSecret(jti: string, secret: string): void {
-  try {
-    globalThis.localStorage?.setItem("mcp-bridge-invite:" + jti, secret);
-  } catch {
-    /* ignore */
-  }
 }
 
 function modelContext(): { registerTool: (tool: unknown) => void } | null {
