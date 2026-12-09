@@ -11,8 +11,10 @@
   <main>
     <header>
       <h1>mcp-bridge demo</h1>
-      <p class="lede">This page registers three tools with your bridge. Connect, then paste the prompt into your agent.</p>
-      <p class="bridge-line">Bridge: <code id="bridge-url"></code></p>
+      <p class="lede">This page registers three tools with your bridge. Enter the bridge WebSocket URL, connect, then paste the prompt into your agent.</p>
+      <label class="bridge-line">Bridge WebSocket URL
+        <input id="bridge-url" type="text" inputmode="url" spellcheck="false" autocomplete="off" placeholder="wss://bridge.example.com/page">
+      </label>
     </header>
 
     <section class="row">

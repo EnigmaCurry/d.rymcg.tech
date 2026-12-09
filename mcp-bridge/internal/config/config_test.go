@@ -8,8 +8,8 @@ import (
 
 func baseEnv() []string {
 	return []string{
-		"BRIDGE_PUBLIC_URL=https://mcp-bridge.mcp.emojigrid.com",
-		"BRIDGE_ALLOWED_ORIGINS=https://enigmacurry.github.io",
+		"BRIDGE_PUBLIC_URL=https://bridge.example.com",
+		"BRIDGE_ALLOWED_ORIGINS=https://pages.example.com",
 	}
 }
 
@@ -27,13 +27,16 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.MaxSessions != 500 || cfg.MaxFrameBytes != 262144 {
 		t.Fatalf("limits: %+v", cfg)
 	}
-	if !cfg.OriginAllowed("https://enigmacurry.github.io") {
+	if !cfg.OriginAllowed("https://pages.example.com") {
 		t.Fatal("origin should be allowed")
 	}
 	if cfg.OriginAllowed("https://evil.example") || cfg.OriginAllowed("null") || cfg.OriginAllowed("") {
 		t.Fatal("origin should be rejected")
 	}
-	if cfg.AgentOriginAllowed("https://enigmacurry.github.io") {
+	if cfg.OriginAllowed("http://127.0.0.1:8080") {
+		t.Fatal("loopback is off unless BRIDGE_ALLOW_LOOPBACK_ORIGINS=true")
+	}
+	if cfg.AgentOriginAllowed("https://pages.example.com") {
 		t.Fatal("empty agent allowlist must refuse every origin")
 	}
 }

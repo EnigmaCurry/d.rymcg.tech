@@ -683,10 +683,10 @@ Same comment style as `whoami/.env-dist`; required entries:
 
 ```sh
 MCP_BRIDGE_IMAGE=mcp-bridge:local          # local tag built from ./Dockerfile
-MCP_BRIDGE_TRAEFIK_HOST=mcp.example.com
+MCP_BRIDGE_TRAEFIK_HOST=bridge.example.com
 MCP_BRIDGE_TRAEFIK_ENTRYPOINT=websecure
 MCP_BRIDGE_INSTANCE=
-MCP_BRIDGE_ALLOWED_ORIGINS=https://enigmacurry.github.io   # page origins, REQUIRED
+MCP_BRIDGE_ALLOWED_ORIGINS=https://pages.example.com   # page origins, REQUIRED placeholder
 MCP_BRIDGE_AGENT_ALLOWED_ORIGINS=
 MCP_BRIDGE_AGENT_URL_TOKEN=true
 MCP_BRIDGE_REQUIRE_APPROVAL=true
@@ -783,7 +783,7 @@ Resolved in section 20. The original questions were:
 6. Per-origin app allowlist (like tab-mcp `TAB_MCP_SITES`)?
 7. Optional operator secret so only our pages can create sessions? (Browser `Origin` is spoofable by non-browser clients.)
 8. Repo name and npm scope (`@enigmacurry/…`).
-9. First test deployment: domain `mcp.emojigrid.com` was proposed; which GitHub Pages origin to allowlist?
+9. Which GitHub Pages origin should the first deployment allowlist?
 
 ## 20. Implementation decisions
 
@@ -797,7 +797,7 @@ These choices resolve section 19 and record where the code is more specific than
 6. **No per-origin app allowlist.** `app` is a label (`^[a-z0-9][a-z0-9-]{0,63}$`). The origin allowlist is the gate.
 7. **No operator secret.** Non-browser clients can spoof `Origin`. The allowlist still stops ordinary web pages. An operator secret can be added later without changing the page protocol's happy path.
 8. **Lives in this repo** as `mcp-bridge/`. The TypeScript package name is `@enigmacurry/mcp-bridge-client`. It is not published to npm by this change.
-9. **Host and Pages origin.** `make config` suggests `mcp-bridge.<ROOT_DOMAIN>`, so a droplet with `ROOT_DOMAIN=mcp.emojigrid.com` offers `mcp-bridge.mcp.emojigrid.com`. `.env-dist` allowlists `https://enigmacurry.github.io`. Add other Pages origins (scheme, host, port; no path) as a comma-separated list. The demo's default bridge URL is `wss://mcp-bridge.mcp.emojigrid.com/page`, overridable with `?bridge=`.
+9. **Host and Pages origin.** `make config` suggests `mcp-bridge.<ROOT_DOMAIN>`. `.env-dist` uses the placeholder `https://pages.example.com`, which matches no real site; replace it with the page's origin (scheme, host, and port, no path). The demo does not bake in a bridge URL: pass `?bridge=wss://bridge.example.com/page` or type it. When the bridge itself serves the demo (`BRIDGE_DEV=true`, path `/demo/`), the field starts as the same host's `/page`.
 
 Further specifics:
 

@@ -6,7 +6,7 @@ include ${ROOT_DIR}/_scripts/Makefile.instance
 config-hook:
 #### This interactive configuration wizard creates the .env_{DOCKER_CONTEXT}_{INSTANCE} config file using .env-dist as the template.
 	@${BIN}/reconfigure_ask ${ENV_FILE} MCP_BRIDGE_TRAEFIK_HOST "Enter the mcp-bridge domain name" mcp-bridge${INSTANCE_URL_SUFFIX}.${ROOT_DOMAIN}
-	@${BIN}/reconfigure_ask ${ENV_FILE} MCP_BRIDGE_ALLOWED_ORIGINS "Enter allowed page origins (comma-separated, no wildcard)" https://enigmacurry.github.io
+	@${BIN}/reconfigure_ask ${ENV_FILE} MCP_BRIDGE_ALLOWED_ORIGINS "Enter allowed page origins (comma-separated, no wildcard)" https://pages.example.com
 	@${BIN}/reconfigure ${ENV_FILE} MCP_BRIDGE_INSTANCE=$${instance:-default}
 	@${BIN}/reconfigure_auth ${ENV_FILE} MCP_BRIDGE
 	@echo ""

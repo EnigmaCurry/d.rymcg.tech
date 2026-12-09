@@ -19,7 +19,7 @@ make config
 make install
 ```
 
-`make config` asks for the hostname and the page origins. On a server whose `ROOT_DOMAIN` is `mcp.emojigrid.com` the suggested host is `mcp-bridge.mcp.emojigrid.com`. `make install` builds the image on the server from the Dockerfile in this directory. Nothing is pushed to a registry. The image is `scratch`, runs as uid 65532, and has a read-only root filesystem.
+`make config` asks for the hostname and the page origins. The suggested host is `mcp-bridge.<ROOT_DOMAIN>`. `make install` builds the image on the server from the Dockerfile in this directory. Nothing is pushed to a registry. The image is `scratch`, runs as uid 65532, and has a read-only root filesystem.
 
 Leave HTTP basic auth, OAuth2, and mTLS off. Agents cannot complete a browser login.
 
@@ -27,14 +27,16 @@ Leave HTTP basic auth, OAuth2, and mTLS off. Agents cannot complete a browser lo
 
 ## Point a GitHub Pages origin at the bridge
 
-Pages send an `Origin` of scheme + host + port, with no path. A site at `https://enigmacurry.github.io/synth/` has origin `https://enigmacurry.github.io`. Set that on the bridge:
+Pages send an `Origin` of scheme + host + port, with no path. A site at `https://pages.example.com/synth/` has origin `https://pages.example.com`. Set that on the bridge:
 
 ```
-d.rymcg.tech make mcp-bridge reconfigure var=MCP_BRIDGE_ALLOWED_ORIGINS=https://enigmacurry.github.io
+d.rymcg.tech make mcp-bridge reconfigure var=MCP_BRIDGE_ALLOWED_ORIGINS=https://pages.example.com
 d.rymcg.tech make mcp-bridge install
 ```
 
-Several origins are a comma-separated list, matched exactly (including a non-default port). There is no wildcard. The demo page's default bridge URL is `wss://mcp-bridge.mcp.emojigrid.com/page`. Another host is `?bridge=wss://your-bridge.example/page`.
+Several origins are a comma-separated list, matched exactly (including a non-default port). There is no wildcard. `.env-dist` ships `https://pages.example.com` only because the variable must be non-empty; it does not match a real site. Replace it before you install.
+
+The demo does not point at a real bridge. Open it with `?bridge=wss://bridge.example.com/page`, or type that URL into the field on the page. When you open the copy the bridge serves at `/demo/` (`BRIDGE_DEV=true`), the field starts as that host's `/page`.
 
 The demo is `demo/`. Publish that directory (it includes the built `mcp-bridge-client.js`). Rebuild the bundle from `client/` with `npm install && npm run build` after changing the library.
 
@@ -44,8 +46,8 @@ The demo is `demo/`. Publish that directory (it includes the built `mcp-bridge-c
 
 | Variable | Default | Role |
 |---|---|---|
-| `MCP_BRIDGE_TRAEFIK_HOST` | `mcp-bridge.example.com` | Public hostname. The wizard suggests `mcp-bridge.$ROOT_DOMAIN`. |
-| `MCP_BRIDGE_ALLOWED_ORIGINS` | `https://enigmacurry.github.io` | Page origins allowed to open `/page`. Required. |
+| `MCP_BRIDGE_TRAEFIK_HOST` | `bridge.example.com` | Public hostname. The wizard suggests `mcp-bridge.$ROOT_DOMAIN`. |
+| `MCP_BRIDGE_ALLOWED_ORIGINS` | `https://pages.example.com` | Page origins allowed to open `/page`. Required. The default is a placeholder. |
 | `MCP_BRIDGE_AGENT_ALLOWED_ORIGINS` | empty | Origins allowed to send `Origin` to `/mcp`. Empty refuses every browser `Origin`. Non-browser agents send none. |
 | `MCP_BRIDGE_AGENT_CORS_ORIGINS` | empty | CORS for a browser-based MCP client. Set this to the same list as the agent origins if you enable it. |
 | `MCP_BRIDGE_AGENT_URL_TOKEN` | `true` | `false` puts the token only in `Authorization: Bearer`. Prefer that if Traefik access logs keep paths. |

@@ -1,14 +1,30 @@
 import { connectBridge } from "./mcp-bridge-client.js";
 
-const DEFAULT_BRIDGE = "wss://mcp-bridge.mcp.emojigrid.com/page";
 const APP = "synth-demo";
 const NAMED = ["black", "white", "red", "green", "blue", "yellow", "orange", "purple", "pink", "gray", "grey", "cyan", "magenta", "brown", "lime", "navy", "teal", "silver", "maroon", "olive", "aqua", "fuchsia"];
 
-const params = new URLSearchParams(location.search);
-const bridgeURL = params.get("bridge") || DEFAULT_BRIDGE;
-
 const $ = (id) => document.getElementById(id);
-$("bridge-url").textContent = bridgeURL;
+
+function sameOriginPage() {
+  const path = location.pathname.replace(/\/index\.html$/, "");
+  return path === "/demo" || path === "/demo/";
+}
+
+function initialBridgeURL() {
+  const fromQuery = new URLSearchParams(location.search).get("bridge");
+  if (fromQuery) return fromQuery;
+  if ((location.protocol === "https:" || location.protocol === "http:") && location.host && sameOriginPage()) {
+    const ws = location.protocol === "https:" ? "wss:" : "ws:";
+    return `${ws}//${location.host}/page`;
+  }
+  return "";
+}
+
+$("bridge-url").value = initialBridgeURL();
+
+function bridgeURL() {
+  return $("bridge-url").value.trim();
+}
 
 const stateEl = $("state");
 const sessionEl = $("session");
@@ -110,8 +126,13 @@ function setState(state) {
 }
 
 async function connect() {
+  const url = bridgeURL();
+  if (!url) {
+    log("connect", "enter a bridge URL, for example wss://bridge.example.com/page");
+    return;
+  }
   handle = await connectBridge({
-    url: bridgeURL,
+    url,
     app: APP,
     tools,
     onStateChange: setState,
@@ -180,7 +201,7 @@ $("revoke").onclick = async () => {
   log("revoke", "session ended");
 };
 
-const storageKey = `mcp-bridge:${bridgeURL}:${APP}`;
-if (sessionStorage.getItem(storageKey)) {
+const storageKey = bridgeURL() ? `mcp-bridge:${bridgeURL()}:${APP}` : "";
+if (storageKey && sessionStorage.getItem(storageKey)) {
   connect().catch((err) => log("resume", err.message || "failed"));
 }
