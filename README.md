@@ -241,6 +241,7 @@ torrent search engine
 * [Matterbridge](matterbridge#readme) - a chat room bridge (IRC, Matrix, XMPP, etc)
 * [Maubot](maubot#readme) - a matrix Bot
 * [MCP Bridge](mcp-bridge#readme) - a public browser MCP bridge: a static page registers tools and a remote agent calls them
+* [MCP Agent Pool](mcp-agent-pool#readme) - optional hosted workers that dial out to mcp-bridge
 * [Minio](minio#readme) - an S3 storage server
 * [Mopidy](mopidy#readme) - a streaming music server built with MPD and Snapcast
 * [Mosquitto](mosquitto#readme) - an MQTT server
