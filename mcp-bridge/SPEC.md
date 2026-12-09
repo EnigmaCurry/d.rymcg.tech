@@ -41,7 +41,7 @@ agent contacts a session, the page asks its user to approve it.
 
 - OAuth / Client ID Metadata Documents / dynamic client registration (tab-mcp does this; we deliberately use a capability URL instead).
 - Browser extensions, CDP, Playwright-style browser automation, controlling pages that did not opt in by including the client library.
-- Horizontal scaling, persistence, multi-region. Exactly one replica; in-memory state.
+- Horizontal scaling and multi-region. Exactly one replica. Bring-your-own-agent mode is in-memory only. The optional hosted pool (section 21) is the only mode that persists state.
 - Resources, prompts, sampling, elicitation, roots, tasks, logging notifications.
 - End-to-end encryption between agent and page: the bridge operator can see tool traffic (TLS ends at the bridge). Acceptable because the operator is the page author (Ryan).
 - Serving the static demo page from the bridge in production (the demo is for GitHub Pages; serving it from the bridge is allowed for local testing only).
@@ -820,3 +820,7 @@ Further specifics:
 - **Demo page** is served by the bridge at `/demo/` only when `BRIDGE_DEV=true` and a `demo/` directory is present. The scratch image does not contain it. The page does not hardcode a bridge host.
 - **Loopback origins.** `BRIDGE_ALLOW_LOOPBACK_ORIGINS` defaults to false. It does not relax the required allowlist; it adds `http` origins whose host is `localhost`, `127.0.0.1`, or `::1`, on any port. The Origin header still only constrains browsers. Prefer a hosts-file name on the exact allowlist when the flag would be broader than you want.
 - **`TZ`**. The image imports Go's `time/tzdata` so `TZ` works on scratch without a zoneinfo mount. Timestamps in the protocol are UTC.
+
+## 21. Hosted agent pool (design only)
+
+Not implemented. Bring-your-own-agent mode in sections 1–20 does not change. An optional hosted pool, signed invite URLs, chat relay, and a SQLite store for that pool only are specified in [SPEC-hosted-agents.md](SPEC-hosted-agents.md).
