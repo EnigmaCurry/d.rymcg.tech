@@ -74,6 +74,62 @@ func TestWildcardOriginRejected(t *testing.T) {
 	}
 }
 
+func TestLoopbackOrigins(t *testing.T) {
+	off, err := Load(append(baseEnv(), "BRIDGE_ALLOW_LOOPBACK_ORIGINS=false"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	on, err := Load(append(baseEnv(), "BRIDGE_ALLOW_LOOPBACK_ORIGINS=true"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed := []string{
+		"http://localhost:8080",
+		"http://localhost:1",
+		"http://localhost",
+		"http://127.0.0.1:5500",
+		"http://127.0.0.1",
+		"http://[::1]:9999",
+		"http://[::1]",
+		"http://LOCALHOST:3000",
+	}
+	for _, origin := range allowed {
+		if off.OriginAllowed(origin) {
+			t.Fatalf("flag off accepted %s", origin)
+		}
+		if !on.OriginAllowed(origin) {
+			t.Fatalf("flag on rejected %s", origin)
+		}
+	}
+	rejected := []string{
+		"https://localhost:8080",
+		"https://127.0.0.1:8080",
+		"https://[::1]:8080",
+		"http://localhost.example.com",
+		"http://127.0.0.1.example.com",
+		"http://127.0.0.2:8080",
+		"http://[::2]:8080",
+		"http://0.0.0.0:8080",
+		"http://localhost:8080/demo",
+		"http://user@localhost:8080",
+		"http://localhost:0",
+		"http://localhost:65536",
+		"null",
+		"",
+	}
+	for _, origin := range rejected {
+		if on.OriginAllowed(origin) {
+			t.Fatalf("flag on accepted %s", origin)
+		}
+	}
+	if !on.OriginAllowed("https://pages.example.com") {
+		t.Fatal("exact allowlist entry should still match")
+	}
+	if on.OriginAllowed("https://other.example.com") {
+		t.Fatal("unlisted origin")
+	}
+}
+
 func TestOriginExactPort(t *testing.T) {
 	cfg, err := Load([]string{
 		"BRIDGE_PUBLIC_URL=https://mcp.example.com",

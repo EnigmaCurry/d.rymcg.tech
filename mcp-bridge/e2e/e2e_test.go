@@ -415,3 +415,38 @@ func TestHealthz(t *testing.T) {
 	var once sync.Once
 	once.Do(func() {})
 }
+
+func TestLoopbackPageOrigin(t *testing.T) {
+	pageURL := func(ts *httptest.Server) string {
+		return "ws" + strings.TrimPrefix(ts.URL, "http") + "/page"
+	}
+	dialOrigin := func(ts *httptest.Server, origin string) (*websocket.Conn, *http.Response, error) {
+		return websocket.Dial(t.Context(), pageURL(ts), &websocket.DialOptions{
+			Subprotocols: []string{"bridge.v1"},
+			HTTPHeader:   http.Header{"Origin": []string{origin}},
+		})
+	}
+	off, _, _ := start(t)
+	if conn, resp, err := dialOrigin(off, "http://127.0.0.1:43210"); err == nil {
+		conn.Close(websocket.StatusNormalClosure, "")
+		t.Fatal("loopback should be refused when the flag is off")
+	} else if resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("flag off: %v status %v", err, resp)
+	}
+
+	on, _, _ := start(t, "BRIDGE_ALLOW_LOOPBACK_ORIGINS=true")
+	conn, _, err := dialOrigin(on, "http://localhost:5500")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close(websocket.StatusNormalClosure, "") })
+	writeMsg(t, conn, map[string]any{"type": "hello", "proto": 1, "app": "local-demo"})
+	if welcome := readMsg(t, conn); welcome["type"] != "welcome" {
+		t.Fatalf("welcome: %#v", welcome)
+	}
+	if _, resp, err := dialOrigin(on, "https://127.0.0.1:5500"); err == nil {
+		t.Fatal("https loopback must stay on the exact allowlist")
+	} else if resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("https loopback: %v status %v", err, resp)
+	}
+}

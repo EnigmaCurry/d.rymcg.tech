@@ -93,7 +93,7 @@ Comparisons use SHA-256 and `crypto/subtle`. The process also keeps the plaintex
 ### 6.1 Connection
 
 - URL: `wss://<bridge>/page`. Subprotocol: client offers `bridge.v1` (`Sec-WebSocket-Protocol: bridge.v1`). If not offered → HTTP 426 `{"error":"unsupported_protocol","supported":["bridge.v1"]}`.
-- **Origin check:** `Origin` MUST be present and exactly equal (scheme, host, port) to one entry of `BRIDGE_ALLOWED_ORIGINS`. Otherwise HTTP 403 `{"error":"origin_not_allowed"}` before upgrade. `Origin: null` is rejected. There is no wildcard.
+- **Origin check:** `Origin` MUST be present and exactly equal (scheme, host, port) to one entry of `BRIDGE_ALLOWED_ORIGINS`. Otherwise HTTP 403 `{"error":"origin_not_allowed"}` before upgrade. `Origin: null` is rejected. There is no wildcard. If `BRIDGE_ALLOW_LOOPBACK_ORIGINS=true` (default false), `http://localhost`, `http://127.0.0.1`, and `http://[::1]` are also accepted on any port. `https` loopback origins stay exact-match only.
 - Limits: if total sessions ≥ `BRIDGE_MAX_SESSIONS` or sessions from this IP ≥ `BRIDGE_MAX_SESSIONS_PER_IP` → HTTP 429 `{"error":"too_many_sessions"}` (resume of an existing session is exempt from the per-IP new-session count).
 - Frames: UTF-8 **text** only, one JSON object per frame, top-level `"type"` string. Binary frame → close 1003. Frame larger than `BRIDGE_MAX_FRAME_BYTES` → close 1009.
 - JSON parsing MUST reject duplicate object keys at the top level and invalid UTF-8. Unknown `type` values are ignored (forward compatibility) unless they carry an `id` expecting a reply, in which case reply `error` `unknown_type`.
@@ -329,6 +329,11 @@ Fingerprints are a **speed bump plus a user-visible signal**, not authentication
 hosted by the same cloud provider may share egress IPs. The capability token remains the
 credential.
 
+The IPv4 prefix is a /24 (IPv6 is a /48). An agent whose egress address moves into a
+different /24 — rotating cloud egress, or a NAT pool that spans more than one /24 — no
+longer matches the approved fingerprint, and the page asks for approval again. This showed
+up in testing. It is not a bug in the token; rotate is not required, only another Allow.
+
 ### 10.2 Flow
 
 1. Session has no approved FP. First agent request arrives → session `pending_agent`; bridge sends `agent.request` to the page with a human-readable summary (IP prefix, User-Agent, client name).
@@ -418,6 +423,7 @@ prevent that. The operator allowlists page origins (S3).
 | `BRIDGE_LISTEN` | `:8080` | Listen address. |
 | `BRIDGE_PUBLIC_URL` | — (required) | `https://` origin used to build `agent_url`. |
 | `BRIDGE_ALLOWED_ORIGINS` | — (required, non-empty) | Page origins allowed on `/page`. |
+| `BRIDGE_ALLOW_LOOPBACK_ORIGINS` | `false` | Also allow `http://localhost`, `http://127.0.0.1`, and `http://[::1]` on any port. |
 | `BRIDGE_AGENT_ALLOWED_ORIGINS` | empty | Origins allowed to send an `Origin` header to `/mcp`. |
 | `BRIDGE_AGENT_CORS_ORIGINS` | empty | CORS for browser MCP clients. |
 | `BRIDGE_AGENT_URL_TOKEN` | `true` | Allow token in URL path. |
@@ -437,7 +443,7 @@ Traefik-side limits (section 17.5) are independent and coarser.
 
 - **S1 Capability tokens.** `agent_token`, `page_secret`: ≥ 256-bit CSPRNG; `sid` ≥ 128-bit. Tokens are compared in constant time on hashes.
 - **S2 Secret split.** Page secret (resume) and agent token (call) are distinct; neither is derivable from the other or from `sid`.
-- **S3 Origin allowlist for pages.** `/page` upgrades require `Origin` ∈ `BRIDGE_ALLOWED_ORIGINS`; empty list = refuse all (fail closed). No `*`.
+- **S3 Origin allowlist for pages.** `/page` upgrades require `Origin` ∈ `BRIDGE_ALLOWED_ORIGINS`; empty list = refuse all (fail closed). No `*`. `BRIDGE_ALLOW_LOOPBACK_ORIGINS` (default false) additionally accepts `http` origins on `localhost`, `127.0.0.1`, and `::1` at any port. That check still only stops other websites in a browser; the token and the page approval are the credential. A non-browser client can spoof `Origin`.
 - **S4 Agent Origin check.** Requests with an `Origin` header to `/mcp` are refused unless allowlisted (9.2).
 - **S5 TTL.** Idle and absolute TTLs (12); unpaired sessions expire sooner.
 - **S6 Single controller.** At most one approved agent fingerprint; new fingerprints need page approval; approval can displace.
@@ -687,6 +693,7 @@ MCP_BRIDGE_TRAEFIK_HOST=bridge.example.com
 MCP_BRIDGE_TRAEFIK_ENTRYPOINT=websecure
 MCP_BRIDGE_INSTANCE=
 MCP_BRIDGE_ALLOWED_ORIGINS=https://pages.example.com   # page origins, REQUIRED placeholder
+MCP_BRIDGE_ALLOW_LOOPBACK_ORIGINS=false                 # http://localhost|127.0.0.1|[::1] any port
 MCP_BRIDGE_AGENT_ALLOWED_ORIGINS=
 MCP_BRIDGE_AGENT_URL_TOKEN=true
 MCP_BRIDGE_REQUIRE_APPROVAL=true
@@ -810,5 +817,6 @@ Further specifics:
 - **In-page schema subset** (S14): `type`, `properties`, `required`, `enum`, `additionalProperties` (`false` or a nested schema), `minimum`, `maximum`, `minLength`, `maxLength`, `minItems`, `maxItems`, `items`. `pattern` is ignored (no client-supplied regular expressions).
 - **WebSocket library** is `github.com/coder/websocket` v1.8.13. Newer releases require a Go toolchain newer than the `golang:1.24` image in the Dockerfile.
 - **Traefik access logs** are global to the Traefik process; this app cannot redact `RequestPath` by itself. The bridge's own logs redact `/mcp/<token>`. If Traefik access logs stay on, set `MCP_BRIDGE_AGENT_URL_TOKEN=false` so the path is only `/mcp`.
-- **Demo page** is served by the bridge at `/demo/` only when `BRIDGE_DEV=true` and a `demo/` directory is present. The scratch image does not contain it.
+- **Demo page** is served by the bridge at `/demo/` only when `BRIDGE_DEV=true` and a `demo/` directory is present. The scratch image does not contain it. The page does not hardcode a bridge host.
+- **Loopback origins.** `BRIDGE_ALLOW_LOOPBACK_ORIGINS` defaults to false. It does not relax the required allowlist; it adds `http` origins whose host is `localhost`, `127.0.0.1`, or `::1`, on any port. The Origin header still only constrains browsers. Prefer a hosts-file name on the exact allowlist when the flag would be broader than you want.
 - **`TZ`**. The image imports Go's `time/tzdata` so `TZ` works on scratch without a zoneinfo mount. Timestamps in the protocol are UTC.

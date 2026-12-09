@@ -48,6 +48,7 @@ The demo is `demo/`. Publish that directory (it includes the built `mcp-bridge-c
 |---|---|---|
 | `MCP_BRIDGE_TRAEFIK_HOST` | `bridge.example.com` | Public hostname. The wizard suggests `mcp-bridge.$ROOT_DOMAIN`. |
 | `MCP_BRIDGE_ALLOWED_ORIGINS` | `https://pages.example.com` | Page origins allowed to open `/page`. Required. The default is a placeholder. |
+| `MCP_BRIDGE_ALLOW_LOOPBACK_ORIGINS` | `false` | Also allow `http://localhost`, `http://127.0.0.1`, and `http://[::1]` on any port. |
 | `MCP_BRIDGE_AGENT_ALLOWED_ORIGINS` | empty | Origins allowed to send `Origin` to `/mcp`. Empty refuses every browser `Origin`. Non-browser agents send none. |
 | `MCP_BRIDGE_AGENT_CORS_ORIGINS` | empty | CORS for a browser-based MCP client. Set this to the same list as the agent origins if you enable it. |
 | `MCP_BRIDGE_AGENT_URL_TOKEN` | `true` | `false` puts the token only in `Authorization: Bearer`. Prefer that if Traefik access logs keep paths. |
@@ -58,6 +59,14 @@ The demo is `demo/`. Publish that directory (it includes the built `mcp-bridge-c
 
 Every limit from [SPEC.md](SPEC.md) section 12 is in `.env-dist` with the same `MCP_BRIDGE_` prefix. Startup checks the required variables and that `UNPAIRED_IDLE ≤ IDLE ≤ SESSION_TTL`, and exits 2 with a message when they are wrong.
 
+## Local pages
+
+`MCP_BRIDGE_ALLOW_LOOPBACK_ORIGINS` defaults to false. Set it to `true` to also accept page origins `http://localhost:<any port>`, `http://127.0.0.1:<any port>`, and `http://[::1]:<any port>` (the port may be omitted when it is the scheme default). Every other origin is still an exact match. `https://localhost` is not covered by the flag.
+
+The Origin check only stops other websites in a browser. The capability token and the page's Allow button are the real boundary, and a non-browser client can send any Origin it wants. With the flag on, any page the user's browser loads from their own machine — a local dev server, or another project on localhost — can open `/page`. Leave it off on a bridge other people can reach.
+
+The tighter alternative is a hosts-file name, for example `bridge-dev.test` pointing at `127.0.0.1`. Serve the page there and add that exact origin (`http://bridge-dev.test:8080`) to `MCP_BRIDGE_ALLOWED_ORIGINS`. Keep the loopback flag false.
+
 ## Security
 
 - The page secret (resume) and the agent token (calls) are different 256-bit values. The page stores the secret in `sessionStorage` only.
@@ -66,6 +75,7 @@ Every limit from [SPEC.md](SPEC.md) section 12 is in `.env-dist` with the same `
 - Traefik access logs are global to Traefik. This app cannot strip `RequestPath` from them. If those logs are on, set `MCP_BRIDGE_AGENT_URL_TOKEN=false` so the path is only `/mcp`, and send `Authorization: Bearer`.
 - The bridge caps frames, bodies, arguments, results, tools, and request rates. Traefik adds its own rate limit, in-flight limit, and body buffer on `/mcp`.
 - Approving a second agent displaces the first. The displaced fingerprint is denied until you rotate the key. Rotate also clears the approval.
+- The approval fingerprint includes the agent's IPv4 /24 (IPv6 /48). An agent behind rotating egress addresses or a NAT pool that crosses a /24 looks like a new agent, and the page asks you to Allow again. That was seen in testing. The token is still valid; click Allow, or rotate if you want to drop the old approval.
 
 ## Client library
 

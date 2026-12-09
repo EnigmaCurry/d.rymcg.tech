@@ -12,45 +12,46 @@ import (
 
 // Config is the process configuration. Durations are derived from the *_S env vars.
 type Config struct {
-	Listen              string
-	PublicURL           string
-	AllowedOrigins      []string
-	AgentAllowedOrigins []string
-	AgentCORSOrigins    []string
-	AgentURLToken       bool
-	RequireApproval     bool
-	HelloTimeout        time.Duration
-	PingInterval        time.Duration
-	PingTimeout         time.Duration
-	SessionTTL          time.Duration
-	IdleTimeout         time.Duration
-	UnpairedIdle        time.Duration
-	PageGrace           time.Duration
-	PageWait            time.Duration
-	CallTimeout         time.Duration
-	ApprovalHold        time.Duration
-	ApprovalTimeout     time.Duration
-	Tombstone           time.Duration
-	MaxSessions         int
-	MaxSessionsPerIP    int
-	MaxInflightCalls    int
-	MaxFrameBytes       int
-	MaxHTTPBodyBytes    int
-	MaxArgsBytes        int
-	MaxResultBytes      int
-	MaxTools            int
-	MaxSchemaBytes      int
-	ControlBurst        float64
-	ControlPerSecond    float64
-	AgentReqPerMin      int
-	IPReqPerMin         int
-	AuthFailPerMin      int
-	TrustProxyHeader    string
-	TrustedProxies      []*net.IPNet
-	LegacyLenient       bool
-	StrictModernHeaders bool
-	LogLevel            string
-	Dev                 bool
+	Listen               string
+	PublicURL            string
+	AllowedOrigins       []string
+	AllowLoopbackOrigins bool
+	AgentAllowedOrigins  []string
+	AgentCORSOrigins     []string
+	AgentURLToken        bool
+	RequireApproval      bool
+	HelloTimeout         time.Duration
+	PingInterval         time.Duration
+	PingTimeout          time.Duration
+	SessionTTL           time.Duration
+	IdleTimeout          time.Duration
+	UnpairedIdle         time.Duration
+	PageGrace            time.Duration
+	PageWait             time.Duration
+	CallTimeout          time.Duration
+	ApprovalHold         time.Duration
+	ApprovalTimeout      time.Duration
+	Tombstone            time.Duration
+	MaxSessions          int
+	MaxSessionsPerIP     int
+	MaxInflightCalls     int
+	MaxFrameBytes        int
+	MaxHTTPBodyBytes     int
+	MaxArgsBytes         int
+	MaxResultBytes       int
+	MaxTools             int
+	MaxSchemaBytes       int
+	ControlBurst         float64
+	ControlPerSecond     float64
+	AgentReqPerMin       int
+	IPReqPerMin          int
+	AuthFailPerMin       int
+	TrustProxyHeader     string
+	TrustedProxies       []*net.IPNet
+	LegacyLenient        bool
+	StrictModernHeaders  bool
+	LogLevel             string
+	Dev                  bool
 }
 
 // Load parses environ entries ("KEY=value") into a Config.
@@ -79,6 +80,9 @@ func Load(environ []string) (*Config, error) {
 	}
 	if len(c.AllowedOrigins) == 0 {
 		return nil, fmt.Errorf("BRIDGE_ALLOWED_ORIGINS is required and must not be empty")
+	}
+	if c.AllowLoopbackOrigins, err = envBool(env, "BRIDGE_ALLOW_LOOPBACK_ORIGINS", false); err != nil {
+		return nil, err
 	}
 	if c.AgentAllowedOrigins, err = parseOrigins(env["BRIDGE_AGENT_ALLOWED_ORIGINS"], false); err != nil {
 		return nil, fmt.Errorf("BRIDGE_AGENT_ALLOWED_ORIGINS: %w", err)
@@ -201,9 +205,39 @@ func Load(environ []string) (*Config, error) {
 	return c, nil
 }
 
-// OriginAllowed reports whether origin is on the page allowlist.
+// OriginAllowed reports whether origin may open the page socket.
+// Allowlisted origins match exactly. When AllowLoopbackOrigins is set,
+// http://localhost, http://127.0.0.1, and http://[::1] are also accepted
+// on any port.
 func (c *Config) OriginAllowed(origin string) bool {
-	return originIn(c.AllowedOrigins, origin)
+	if originIn(c.AllowedOrigins, origin) {
+		return true
+	}
+	return c.AllowLoopbackOrigins && loopbackOrigin(origin)
+}
+
+// loopbackOrigin is an http origin whose host is localhost, 127.0.0.1, or ::1.
+// The port may be omitted or any TCP port. https and other hosts are rejected.
+func loopbackOrigin(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !strings.EqualFold(u.Scheme, "http") || u.Host == "" {
+		return false
+	}
+	if u.RawQuery != "" || u.User != nil || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return false
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "localhost", "127.0.0.1", "::1":
+	default:
+		return false
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return false
+		}
+	}
+	return true
 }
 
 // AgentOriginAllowed reports whether an agent request's Origin is allowed.
