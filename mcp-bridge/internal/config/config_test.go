@@ -1,0 +1,88 @@
+package config
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func baseEnv() []string {
+	return []string{
+		"BRIDGE_PUBLIC_URL=https://mcp-bridge.mcp.emojigrid.com",
+		"BRIDGE_ALLOWED_ORIGINS=https://enigmacurry.github.io",
+	}
+}
+
+func TestLoadDefaults(t *testing.T) {
+	cfg, err := Load(baseEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Listen != ":8080" || !cfg.RequireApproval || !cfg.AgentURLToken || !cfg.LegacyLenient {
+		t.Fatalf("defaults: %+v", cfg)
+	}
+	if cfg.SessionTTL != 8*time.Hour || cfg.IdleTimeout != time.Hour || cfg.UnpairedIdle != 600*time.Second {
+		t.Fatalf("timeouts: ttl=%s idle=%s unpaired=%s", cfg.SessionTTL, cfg.IdleTimeout, cfg.UnpairedIdle)
+	}
+	if cfg.MaxSessions != 500 || cfg.MaxFrameBytes != 262144 {
+		t.Fatalf("limits: %+v", cfg)
+	}
+	if !cfg.OriginAllowed("https://enigmacurry.github.io") {
+		t.Fatal("origin should be allowed")
+	}
+	if cfg.OriginAllowed("https://evil.example") || cfg.OriginAllowed("null") || cfg.OriginAllowed("") {
+		t.Fatal("origin should be rejected")
+	}
+	if cfg.AgentOriginAllowed("https://enigmacurry.github.io") {
+		t.Fatal("empty agent allowlist must refuse every origin")
+	}
+}
+
+func TestLoadRequires(t *testing.T) {
+	if _, err := Load(nil); err == nil {
+		t.Fatal("expected error")
+	}
+	env := baseEnv()
+	env[0] = "BRIDGE_PUBLIC_URL=http://mcp-bridge.example"
+	if _, err := Load(env); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("http url: %v", err)
+	}
+	env = append(baseEnv(), "BRIDGE_DEV=true")
+	env[0] = "BRIDGE_PUBLIC_URL=http://127.0.0.1:8080"
+	if _, err := Load(env); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTTLOrder(t *testing.T) {
+	env := append(baseEnv(), "BRIDGE_UNPAIRED_IDLE_TIMEOUT_S=5000", "BRIDGE_IDLE_TIMEOUT_S=1000", "BRIDGE_SESSION_TTL_S=100")
+	if _, err := Load(env); err == nil {
+		t.Fatal("expected ttl order error")
+	}
+}
+
+func TestWildcardOriginRejected(t *testing.T) {
+	env := []string{
+		"BRIDGE_PUBLIC_URL=https://mcp.example.com",
+		"BRIDGE_ALLOWED_ORIGINS=*",
+	}
+	if _, err := Load(env); err == nil {
+		t.Fatal("expected wildcard rejection")
+	}
+}
+
+func TestOriginExactPort(t *testing.T) {
+	cfg, err := Load([]string{
+		"BRIDGE_PUBLIC_URL=https://mcp.example.com",
+		"BRIDGE_ALLOWED_ORIGINS=https://pages.example:8443",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.OriginAllowed("https://pages.example:8443") {
+		t.Fatal("port should match")
+	}
+	if cfg.OriginAllowed("https://pages.example") {
+		t.Fatal("implicit port is a different origin")
+	}
+}
