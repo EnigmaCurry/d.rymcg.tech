@@ -48,7 +48,10 @@ func start(t *testing.T, extra ...string) (*httptest.Server, *bridge.Server, *by
 	}
 	var buf bytes.Buffer
 	logger := log.New(&buf, "debug")
-	srv := bridge.New(cfg, logger)
+	srv, err := bridge.New(cfg, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
 	srv.StartSweeper(t.Context(), 50*time.Millisecond)
 	ts := httptest.NewServer(srv)
 	t.Cleanup(func() {
