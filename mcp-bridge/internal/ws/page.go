@@ -16,7 +16,6 @@ import (
 
 	"github.com/EnigmaCurry/d.rymcg.tech/mcp-bridge/internal/clientip"
 	"github.com/EnigmaCurry/d.rymcg.tech/mcp-bridge/internal/config"
-	"github.com/EnigmaCurry/d.rymcg.tech/mcp-bridge/internal/hosted"
 	"github.com/EnigmaCurry/d.rymcg.tech/mcp-bridge/internal/httpx"
 	"github.com/EnigmaCurry/d.rymcg.tech/mcp-bridge/internal/jsonx"
 	"github.com/EnigmaCurry/d.rymcg.tech/mcp-bridge/internal/limits"
@@ -33,7 +32,6 @@ type Handler struct {
 	Cfg   *config.Config
 	Log   *log.Logger
 	Store *sessions.Store
-	Pool  *hosted.Pool
 }
 
 type outFrame struct {
@@ -220,17 +218,13 @@ func (h *Handler) serve(conn *websocket.Conn, origin, ip string) {
 	}
 	sess.Bind(p)
 	defer sess.Unbind(p)
-	if h.Pool != nil {
-		h.Pool.AttachPage(sess.ID(), p)
-		defer h.Pool.DetachPage(sess.ID(), p)
-	}
 	if err := p.Send(welcome(h.Cfg, sess, secrets, resumed)); err != nil {
 		return
 	}
-	h.readLoop(conn, p, sess, clientip.Prefix(net.ParseIP(ip)))
+	h.readLoop(conn, p, sess)
 }
 
-func (h *Handler) readLoop(conn *websocket.Conn, p *pipe, sess *sessions.Session, ipPrefix string) {
+func (h *Handler) readLoop(conn *websocket.Conn, p *pipe, sess *sessions.Session) {
 	stop := make(chan struct{})
 	defer close(stop)
 	go h.ping(conn, stop)
@@ -270,14 +264,6 @@ func (h *Handler) readLoop(conn *websocket.Conn, p *pipe, sess *sessions.Session
 			return
 		case "rotate":
 			h.onRotate(p, sess)
-		case "hosted.request":
-			h.onHosted(p, sess, data, ipPrefix)
-		case "hosted.cancel":
-			if h.Pool != nil {
-				h.Pool.Cancel(sess.ID())
-			}
-		case "chat.user":
-			h.onChatUser(sess, data)
 		default:
 			if _, ok := obj["id"]; ok {
 				_ = p.Send(map[string]any{"type": "error", "code": "unknown_type", "message": "unknown message type", "fatal": false})
@@ -362,36 +348,6 @@ func (h *Handler) onDecision(p *pipe, sess *sessions.Session, data []byte, appro
 		return
 	}
 	_ = p.Send(map[string]any{"type": "agent.status", "event": "denied"})
-}
-
-func (h *Handler) onHosted(p *pipe, sess *sessions.Session, data []byte, ipPrefix string) {
-	if h.Pool == nil {
-		_ = p.Send(map[string]any{"type": "hosted.error", "code": "hosted_disabled", "message": "hosted pool is off"})
-		return
-	}
-	var msg struct {
-		Invite string `json:"invite"`
-		Secret string `json:"redemption_secret"`
-	}
-	if err := json.Unmarshal(data, &msg); err != nil || msg.Invite == "" {
-		_ = p.Send(map[string]any{"type": "hosted.error", "code": "bad_invite", "message": "missing invite"})
-		return
-	}
-	h.Pool.Request(sess, msg.Invite, msg.Secret, ipPrefix)
-}
-
-func (h *Handler) onChatUser(sess *sessions.Session, data []byte) {
-	if h.Pool == nil {
-		return
-	}
-	var msg struct {
-		ID   string `json:"id"`
-		Text string `json:"text"`
-	}
-	if json.Unmarshal(data, &msg) != nil {
-		return
-	}
-	h.Pool.ChatUser(sess.ID(), msg.ID, msg.Text)
 }
 
 func (h *Handler) onRotate(p *pipe, sess *sessions.Session) {

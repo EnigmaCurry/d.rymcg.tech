@@ -187,9 +187,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	agent := sessions.NewAgent(prefix, r.UserAgent(), det.name, det.version)
-	if h.Store.HostedToken(token) {
-		r = r.WithContext(sessions.WithSkipApproval(r.Context()))
-	}
 	h.dispatch(w, r, sess, idRaw, method, pv, det.modern, det.modernInit, agent)
 }
 
@@ -279,9 +276,6 @@ func (h *Handler) dispatch(w http.ResponseWriter, r *http.Request, sess *session
 }
 
 func (h *Handler) allow(ctx context.Context, sess *sessions.Session, agent sessions.Agent) (string, bool) {
-	if sessions.SkipApproval(ctx) {
-		return "", true
-	}
 	g := sess.Gate(ctx, agent)
 	if g == sessions.GateOK {
 		return "", true

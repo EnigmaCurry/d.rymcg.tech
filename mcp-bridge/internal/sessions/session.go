@@ -490,19 +490,6 @@ func (s *Session) WaitPage(ctx context.Context) bool {
 	}
 }
 
-type skipApprovalKey struct{}
-
-// WithSkipApproval marks a context as a hosted-pool agent. Those calls skip the Allow prompt.
-func WithSkipApproval(ctx context.Context) context.Context {
-	return context.WithValue(ctx, skipApprovalKey{}, true)
-}
-
-// SkipApproval reports whether the context belongs to a hosted-pool agent.
-func SkipApproval(ctx context.Context) bool {
-	v, _ := ctx.Value(skipApprovalKey{}).(bool)
-	return v
-}
-
 // CallTool validates, gates, and forwards one tools/call.
 func (s *Session) CallTool(ctx context.Context, name string, args json.RawMessage, agent Agent) (TextResult, error) {
 	if len(bytes.TrimSpace(args)) == 0 {
@@ -529,9 +516,6 @@ func (s *Session) CallTool(ctx context.Context, name string, args json.RawMessag
 	s.mu.Unlock()
 	if name == "" || !found {
 		return TextResult{}, &ProtocolError{Code: -32602, Message: "Unknown tool"}
-	}
-	if SkipApproval(ctx) {
-		return s.forward(ctx, name, args)
 	}
 	switch g := s.Gate(ctx, agent); g {
 	case GateOK:

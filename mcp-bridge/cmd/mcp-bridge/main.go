@@ -17,26 +17,21 @@ import (
 	"github.com/EnigmaCurry/d.rymcg.tech/mcp-bridge/internal/log"
 )
 
-func runHealthcheck() int {
-	listen := ":8080"
-	if cfg, err := config.Load(os.Environ()); err == nil && cfg.Listen != "" {
-		listen = cfg.Listen
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		listen := ":8080"
+		if cfg, err := config.Load(os.Environ()); err == nil && cfg.Listen != "" {
+			listen = cfg.Listen
+		}
+		os.Exit(bridge.Healthcheck(listen))
 	}
-	return bridge.Healthcheck(listen)
-}
-
-func runServer() {
 	cfg, err := config.Load(os.Environ())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "mcp-bridge: %s\n", err)
 		os.Exit(2)
 	}
 	logger := log.New(os.Stdout, cfg.LogLevel)
-	srv, err := bridge.New(cfg, logger)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "mcp-bridge: %s\n", err)
-		os.Exit(2)
-	}
+	srv := bridge.New(cfg, logger)
 	logger.Info("bridge.started", map[string]any{"listen": cfg.Listen})
 	httpSrv := &http.Server{
 		Addr:              cfg.Listen,

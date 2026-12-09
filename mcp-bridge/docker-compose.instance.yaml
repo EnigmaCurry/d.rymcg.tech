@@ -28,7 +28,6 @@
 #@ homepage_icon_mcp_bridge = data.values.homepage_icon_mcp_bridge
 #@ homepage_description_mcp_bridge = data.values.homepage_description_mcp_bridge
 #@ homepage_show_stats_mcp_bridge = data.values.homepage_show_stats_mcp_bridge
-#@ hosted = data.values.hosted == "true"
 #@yaml/text-templated-strings
 services:
   mcp-bridge:
@@ -130,16 +129,6 @@ services:
       - "traefik.http.routers.(@= router @)-page.tls.options=step_ca_mTLS@file"
       #@ end
 
-      #! Worker dial-in: /worker (no buffering; workers are not browsers)
-      - "traefik.http.routers.(@= router @)-worker.rule=Host(`(@= traefik_host @)`) && Path(`/worker`)"
-      - "traefik.http.routers.(@= router @)-worker.entrypoints=(@= traefik_entrypoint @)"
-      - "traefik.http.routers.(@= router @)-worker.service=(@= router @)"
-      - "traefik.http.routers.(@= router @)-worker.priority=100"
-      - "traefik.http.routers.(@= router @)-worker.middlewares=(@= page_mw @)"
-      #@ if enable_mtls_auth:
-      - "traefik.http.routers.(@= router @)-worker.tls.options=step_ca_mTLS@file"
-      #@ end
-
       #! Middlewares
       - "traefik.http.middlewares.(@= router @)-ratelimit.ratelimit.average=(@= ratelimit_average @)"
       - "traefik.http.middlewares.(@= router @)-ratelimit.ratelimit.burst=(@= ratelimit_burst @)"
@@ -161,11 +150,3 @@ services:
       - homepage.description=(@= homepage_description_mcp_bridge or traefik_host @)
       - homepage.showStats=(@= homepage_show_stats_mcp_bridge @)
       #@ end
-    #@ if hosted:
-    volumes:
-      - mcp-bridge-hosted:/data
-    #@ end
-#@ if hosted:
-volumes:
-  mcp-bridge-hosted:
-#@ end

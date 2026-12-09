@@ -44,7 +44,6 @@ type Store struct {
 	mu      sync.Mutex
 	bySID   map[string]*Session
 	byToken map[[32]byte]string
-	hosted  map[[32]byte]string
 	dummy   [32]byte
 	clock   atomic.Value
 }
@@ -58,7 +57,6 @@ func NewStore(cfg *config.Config, logger *log.Logger) *Store {
 		log:     logger,
 		bySID:   map[string]*Session{},
 		byToken: map[[32]byte]string{},
-		hosted:  map[[32]byte]string{},
 		dummy:   dummy,
 	}
 }
@@ -182,66 +180,11 @@ func (s *Store) Lookup(token string) *Session {
 		cmp = s.dummy
 	}
 	good := subtle.ConstantTimeCompare(sum[:], cmp[:]) == 1
-	if !good {
-		if sid, okh := s.hosted[sum]; okh {
-			sess = s.bySID[sid]
-			if sess != nil {
-				sess.mu.Lock()
-				dead := sess.terminal()
-				sess.mu.Unlock()
-				if !dead && subtle.ConstantTimeCompare(sum[:], sum[:]) == 1 {
-					s.mu.Unlock()
-					return sess
-				}
-			}
-		}
-	}
 	s.mu.Unlock()
 	if !ok || !good || sess == nil {
 		return nil
 	}
 	return sess
-}
-
-// IssueHostedToken mints an agent token that skips page approval.
-func (s *Store) IssueHostedToken(sid string) (string, error) {
-	token, hash, err := mintHash(32)
-	if err != nil {
-		return "", err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	sess := s.bySID[sid]
-	if sess == nil {
-		return "", ErrInvalidState
-	}
-	for h, id := range s.hosted {
-		if id == sid {
-			delete(s.hosted, h)
-		}
-	}
-	s.hosted[hash] = sid
-	return token, nil
-}
-
-// RevokeHostedToken drops the hosted capability for a session.
-func (s *Store) RevokeHostedToken(sid string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for h, id := range s.hosted {
-		if id == sid {
-			delete(s.hosted, h)
-		}
-	}
-}
-
-// HostedToken reports whether token is a hosted-pool capability.
-func (s *Store) HostedToken(token string) bool {
-	sum := sha256.Sum256([]byte(token))
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, ok := s.hosted[sum]
-	return ok
 }
 
 // Counts reports live sessions and whether ip has one waiting to resume.

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/EnigmaCurry/d.rymcg.tech/mcp-bridge/internal/config"
-	"github.com/EnigmaCurry/d.rymcg.tech/mcp-bridge/internal/hosted"
 	"github.com/EnigmaCurry/d.rymcg.tech/mcp-bridge/internal/httpx"
 	"github.com/EnigmaCurry/d.rymcg.tech/mcp-bridge/internal/log"
 	"github.com/EnigmaCurry/d.rymcg.tech/mcp-bridge/internal/mcp"
@@ -20,42 +19,30 @@ import (
 
 // Server is the mcp-bridge HTTP server.
 type Server struct {
-	cfg    *config.Config
-	log    *log.Logger
-	store  *sessions.Store
-	page   *ws.Handler
-	worker *ws.WorkerHandler
-	agent  *mcp.Handler
-	pool   *hosted.Pool
-	demo   http.Handler
+	cfg   *config.Config
+	log   *log.Logger
+	store *sessions.Store
+	page  *ws.Handler
+	agent *mcp.Handler
+	demo  http.Handler
 }
 
 // New builds a server. The sweeper is not started.
-func New(cfg *config.Config, logger *log.Logger) (*Server, error) {
+func New(cfg *config.Config, logger *log.Logger) *Server {
 	store := sessions.NewStore(cfg, logger)
-	var pool *hosted.Pool
-	if cfg.HostedPool {
-		db, err := hosted.Open(cfg.HostedDB)
-		if err != nil {
-			return nil, err
-		}
-		pool = hosted.NewPool(cfg, logger, store, db)
-	}
 	s := &Server{
-		cfg:    cfg,
-		log:    logger,
-		store:  store,
-		pool:   pool,
-		page:   &ws.Handler{Cfg: cfg, Log: logger, Store: store, Pool: pool},
-		worker: &ws.WorkerHandler{Cfg: cfg, Log: logger, Pool: pool},
-		agent:  mcp.NewHandler(cfg, logger, store),
+		cfg:   cfg,
+		log:   logger,
+		store: store,
+		page:  &ws.Handler{Cfg: cfg, Log: logger, Store: store},
+		agent: mcp.NewHandler(cfg, logger, store),
 	}
 	if cfg.Dev {
 		if st, err := os.Stat("demo"); err == nil && st.IsDir() {
 			s.demo = http.StripPrefix("/demo/", http.FileServer(http.Dir("demo")))
 		}
 	}
-	return s, nil
+	return s
 }
 
 // Store is the in-memory session table.
@@ -75,9 +62,6 @@ func (s *Server) StartSweeper(ctx context.Context, every time.Duration) {
 				return
 			case <-t.C:
 				s.store.Sweep()
-				if s.pool != nil {
-					s.pool.Tick()
-				}
 			}
 		}
 	}()
@@ -98,8 +82,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httpx.Write(w, http.StatusOK, map[string]string{"status": "ok"})
 	case r.URL.Path == "/page":
 		s.page.ServeHTTP(w, r)
-	case r.URL.Path == "/worker":
-		s.worker.ServeHTTP(w, r)
 	case r.URL.Path == "/mcp" || strings.HasPrefix(r.URL.Path, "/mcp/"):
 		s.agent.ServeHTTP(w, r)
 	case s.demo != nil && (r.URL.Path == "/demo" || strings.HasPrefix(r.URL.Path, "/demo/")):

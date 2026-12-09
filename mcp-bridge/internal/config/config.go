@@ -2,8 +2,6 @@
 package config
 
 import (
-	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 	"net"
 	"net/url"
@@ -54,12 +52,6 @@ type Config struct {
 	StrictModernHeaders  bool
 	LogLevel             string
 	Dev                  bool
-	HostedPool           bool
-	InvitePubKey         []byte
-	WorkerAuthHash       []byte
-	HostedDB             string
-	HostedMaxConcurrent  int
-	HostedMaxQueue       int
 }
 
 // Load parses environ entries ("KEY=value") into a Config.
@@ -210,59 +202,7 @@ func Load(environ []string) (*Config, error) {
 	if c.ApprovalTimeout < c.ApprovalHold {
 		return nil, fmt.Errorf("BRIDGE_APPROVAL_TIMEOUT_S must be >= BRIDGE_APPROVAL_HOLD_S")
 	}
-	if c.HostedPool, err = envBool(env, "BRIDGE_HOSTED_POOL", false); err != nil {
-		return nil, err
-	}
-	if c.HostedMaxConcurrent, err = envInt(env, "BRIDGE_HOSTED_MAX_CONCURRENT", 2); err != nil || c.HostedMaxConcurrent <= 0 {
-		return nil, fmt.Errorf("BRIDGE_HOSTED_MAX_CONCURRENT must be > 0")
-	}
-	if c.HostedMaxQueue, err = envInt(env, "BRIDGE_HOSTED_MAX_QUEUE", 20); err != nil || c.HostedMaxQueue <= 0 {
-		return nil, fmt.Errorf("BRIDGE_HOSTED_MAX_QUEUE must be > 0")
-	}
-	c.HostedDB = strings.TrimSpace(env["BRIDGE_HOSTED_DB"])
-	if raw := strings.TrimSpace(env["BRIDGE_INVITE_PUBKEY"]); raw != "" {
-		key, err := decodeKey(raw, 32)
-		if err != nil {
-			return nil, fmt.Errorf("BRIDGE_INVITE_PUBKEY: %w", err)
-		}
-		c.InvitePubKey = key
-	}
-	if raw := strings.TrimSpace(env["BRIDGE_WORKER_AUTH_HASH"]); raw != "" {
-		sum, err := decodeKey(raw, 32)
-		if err != nil {
-			return nil, fmt.Errorf("BRIDGE_WORKER_AUTH_HASH: %w", err)
-		}
-		c.WorkerAuthHash = sum
-	}
-	if c.HostedPool {
-		if len(c.InvitePubKey) != 32 {
-			return nil, fmt.Errorf("BRIDGE_INVITE_PUBKEY is required when BRIDGE_HOSTED_POOL=true")
-		}
-		if len(c.WorkerAuthHash) != 32 {
-			return nil, fmt.Errorf("BRIDGE_WORKER_AUTH_HASH is required when BRIDGE_HOSTED_POOL=true")
-		}
-		if c.HostedDB == "" {
-			return nil, fmt.Errorf("BRIDGE_HOSTED_DB is required when BRIDGE_HOSTED_POOL=true")
-		}
-	}
 	return c, nil
-}
-
-func decodeKey(raw string, n int) ([]byte, error) {
-	raw = strings.TrimSpace(raw)
-	if b, err := base64.RawURLEncoding.DecodeString(raw); err == nil && len(b) == n {
-		return b, nil
-	}
-	if b, err := base64.StdEncoding.DecodeString(raw); err == nil && len(b) == n {
-		return b, nil
-	}
-	if len(raw) == n*2 {
-		b, err := hex.DecodeString(raw)
-		if err == nil && len(b) == n {
-			return b, nil
-		}
-	}
-	return nil, fmt.Errorf("want %d bytes as base64url or hex", n)
 }
 
 // OriginAllowed reports whether origin may open the page socket.
