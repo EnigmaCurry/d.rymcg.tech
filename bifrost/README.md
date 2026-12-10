@@ -120,24 +120,49 @@ first run and registers whichever backends have a URL.
 
 ## Keys
 
-These targets call the admin API inside the container. The virtual
-key is printed once, by `key-create`.
+```
+make keys
+```
+
+`make key` is the same menu. It offers create, list, info, extend,
+topup, and revoke. `make help` lists these targets.
+
+You can also run a target directly. With a terminal and no arguments,
+it asks for what it needs. `NAME=`, `TTL=`, `TOKENS=`, and `MODELS=`
+still work without prompts, which is what you want in a script. Without
+a terminal, a missing argument fails and prints a full example.
 
 ```
 make key-create NAME=bob TTL=7d TOKENS=1000000
-make key-create NAME=bob TTL=12h TOKENS=50000 MODELS=llama/model.gguf
+make key-create NAME=bob TTL=12h TOKENS=500k MODELS=llama/model.gguf
 make key-list
 make key-info NAME=bob
 make key-extend NAME=bob TTL=7d
 make key-topup NAME=bob TOKENS=100000
-make key-revoke NAME=bob
+YES=true make key-revoke NAME=bob
 ```
 
-`TTL` is one of `30m`, `12h`, `7d`, or `4w`, added to the current
-time. The maximum is 365 days. `TOKENS` is the key's token budget for
-its life, counting prompt and completion tokens. `MODELS` is an
-optional comma-separated allowlist; the default allows every model.
-`key-revoke` deletes the key.
+`make key-create` asks for the name, then a lifetime (`1h`, `12h`,
+`1d`, `7d`, `30d`, or a custom value such as `30m` or `4w`; the
+default is `7d`), then the token budget (default `1000000`; `500k` and
+`1M` are accepted), then the models. The model list is the names the
+providers expose, plus `all`, which is the default. It prints a
+summary, creates the key, prints the key once, and prints a curl
+command for `BIFROST_TRAEFIK_HOST`.
+
+`TTL` is added to the current time. The maximum is 365 days. `TOKENS`
+is the key's token budget for its life, counting prompt and completion
+tokens. `MODELS` is an optional comma-separated allowlist.
+
+`make key-list` prints a table: name, id, expiry (relative and
+absolute), tokens used and budget, models, and status (`active`,
+`expired`, or `exhausted`).
+
+`make key-info`, `make key-extend`, `make key-topup`, and
+`make key-revoke` ask you to choose a key when `NAME` is missing. The
+choice shows the name, expiry, and tokens used. Extend and topup then
+ask for the new lifetime or the tokens to add. Revoke asks you to
+confirm, and the default is no, unless you set `YES=true`.
 
 ## Calling the API
 

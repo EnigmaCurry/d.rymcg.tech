@@ -65,6 +65,12 @@ provision:
 	@export ENV_FILE="${ENV_FILE}" PROJECT_NAME="${PROJECT_NAME}" DOCKER_COMPOSE_FILE_ARGS="${DOCKER_COMPOSE_FILE_ARGS}"; \
 	python3 scripts/bifrost_admin.py provision
 
+.PHONY: keys # Menu to create, list, or change virtual keys
+.PHONY: key # Same as make keys
+keys key:
+	@export ENV_FILE="${ENV_FILE}" PROJECT_NAME="${PROJECT_NAME}" DOCKER_COMPOSE_FILE_ARGS="${DOCKER_COMPOSE_FILE_ARGS}"; \
+	python3 scripts/bifrost_admin.py keys
+
 .PHONY: key-create # Create a virtual key: NAME=bob TTL=7d TOKENS=1000000 [MODELS=a,b]
 key-create:
 	@export ENV_FILE="${ENV_FILE}" PROJECT_NAME="${PROJECT_NAME}" DOCKER_COMPOSE_FILE_ARGS="${DOCKER_COMPOSE_FILE_ARGS}" NAME="$(NAME)" TTL="$(TTL)" TOKENS="$(TOKENS)" MODELS="$(MODELS)"; \

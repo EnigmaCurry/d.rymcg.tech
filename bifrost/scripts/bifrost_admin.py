@@ -79,6 +79,23 @@ def generate_token() -> str:
     return secrets.token_hex(32)
 
 
+def parse_tokens(value: str) -> int:
+    """A positive token count. 500k is 500000 and 1M is 1000000."""
+    text = (value or "").strip().replace(",", "").replace("_", "")
+    match = re.fullmatch(r"(\d+)([kKmM])?", text)
+    if not match:
+        raise AdminError("TOKENS must be a positive integer, or use a suffix like 500k or 1M")
+    count = int(match.group(1))
+    suffix = (match.group(2) or "").lower()
+    if suffix == "k":
+        count *= 1_000
+    elif suffix == "m":
+        count *= 1_000_000
+    if count <= 0:
+        raise AdminError("TOKENS must be a positive integer, or use a suffix like 500k or 1M")
+    return count
+
+
 def parse_ttl(value: str) -> timedelta:
     """A single duration, not a calendar period. At most 365 days."""
     match = re.fullmatch(r"(\d+)([smhdw])", (value or "").strip())
@@ -460,13 +477,15 @@ class Client:
         if not name or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name):
             raise AdminError("NAME must start with a letter or digit and use only letters, digits, ._ -")
         duration = parse_ttl(ttl)
-        try:
-            limit = int(tokens)
-        except (TypeError, ValueError) as exc:
-            raise AdminError("TOKENS must be a positive integer") from exc
-        if limit <= 0:
-            raise AdminError("TOKENS must be a positive integer")
+        limit = parse_tokens(str(tokens))
         allowed = [part.strip() for part in (models or "").split(",") if part.strip()] or ["*"]
+        if any(part == "*" or part.lower() == "all" for part in allowed):
+            allowed = ["*"]
+        print("Create virtual key")
+        print(f"  name: {name}")
+        print(f"  ttl: {ttl}")
+        print(f"  tokens: {limit}")
+        print(f"  models: {'all' if allowed == ['*'] else ', '.join(allowed)}")
         providers = self.provider_names()
         if not providers:
             raise AdminError("no providers are configured; run make provision")
@@ -508,6 +527,17 @@ class Client:
         print(f"token_max_limit: {limit}")
         print(f"token_reset_duration: {TOKEN_WINDOW}")
         print(f"key: {value}")
+        host = (self.settings.get("traefik_host") or "").strip() or "BIFROST_TRAEFIK_HOST"
+        model = "your-model" if allowed == ["*"] else allowed[0]
+        body = json.dumps(
+            {"model": model, "messages": [{"role": "user", "content": "Hello"}]},
+            separators=(",", ":"),
+        )
+        print()
+        print(f"curl -sS {shlex.quote('https://' + host + '/v1/chat/completions')} \\")
+        print(f"  -H {shlex.quote('Authorization: Bearer ' + value)} \\")
+        print(f"  -H {shlex.quote('Content-Type: application/json')} \\")
+        print(f"  -d {shlex.quote(body)}")
 
     def _load_keys(self) -> list[dict]:
         _, payload = self.call(
@@ -536,11 +566,30 @@ class Client:
         if not rows:
             print("(no virtual keys)")
             return
-        for row in rows:
-            _print_key(row)
+        print(format_key_table(rows))
+
+    def listed_models(self) -> list[str]:
+        """Model ids this gateway can name. Failure leaves the list empty."""
+        found: list[str] = []
+        configured = (self.settings.get("vllm_model") or "").strip()
+        if configured:
+            found.append(configured)
+        try:
+            _, payload = self.call("GET", "/v1/models", None, "none")
+        except AdminError:
+            payload = None
+        data = payload.get("data") if isinstance(payload, dict) else None
+        for row in data or []:
+            if isinstance(row, dict) and row.get("id"):
+                found.append(str(row["id"]))
+        unique: list[str] = []
+        for name in found:
+            if name not in unique:
+                unique.append(name)
+        return unique
 
     def info_key(self, name_or_id: str) -> None:
-        _print_key(self.find_key(name_or_id))
+        print(format_key_table([self.find_key(name_or_id)]))
 
     def extend_key(self, name_or_id: str, ttl: str) -> None:
         duration = parse_ttl(ttl)
@@ -566,12 +615,7 @@ class Client:
         print(f"expires_at: {fmt_time(new_expiry)}")
 
     def topup_key(self, name_or_id: str, tokens: str) -> None:
-        try:
-            extra = int(tokens)
-        except (TypeError, ValueError) as exc:
-            raise AdminError("TOKENS must be a positive integer") from exc
-        if extra <= 0:
-            raise AdminError("TOKENS must be a positive integer")
+        extra = parse_tokens(str(tokens))
         row = self.find_key(name_or_id)
         limit = _token_limit(row)
         if limit is None:
@@ -615,26 +659,85 @@ def _token_limit(row: dict) -> int | None:
     return int(value)
 
 
-def _print_key(row: dict) -> None:
+def key_status(row: dict, now: datetime | None = None) -> str:
+    moment = now or datetime.now(timezone.utc)
+    expires = parse_time(row.get("expires_at"))
+    if expires is not None and expires <= moment:
+        return "expired"
     rate = row.get("rate_limit") if isinstance(row.get("rate_limit"), dict) else {}
-    providers = []
-    for cfg in row.get("provider_configs") or []:
-        if isinstance(cfg, dict) and cfg.get("provider"):
-            providers.append(str(cfg["provider"]))
     used = rate.get("token_current_usage")
     limit = rate.get("token_max_limit")
-    print(
-        "\t".join(
-            [
-                str(row.get("name") or ""),
-                str(row.get("id") or ""),
-                "active" if row.get("is_active") else "inactive",
-                str(row.get("expires_at") or "-"),
-                f"{used if used is not None else '?'}/{limit if limit is not None else '?'}",
-                ",".join(providers),
-            ]
-        )
-    )
+    if used is not None and limit is not None and int(used) >= int(limit):
+        return "exhausted"
+    if row.get("is_active") is False:
+        return "inactive"
+    return "active"
+
+
+def _relative_expiry(expires: datetime | None, now: datetime) -> str:
+    if expires is None:
+        return "-"
+    seconds = int((expires - now).total_seconds())
+    past = seconds < 0
+    seconds = abs(seconds)
+    if seconds < 3600:
+        text = f"{max(seconds // 60, 0)}m"
+    elif seconds < 86400:
+        text = f"{seconds // 3600}h"
+    else:
+        text = f"{seconds // 86400}d"
+    return f"{text} ago" if past else f"in {text}"
+
+
+def key_models(row: dict) -> str:
+    names: list[str] = []
+    for cfg in row.get("provider_configs") or []:
+        if not isinstance(cfg, dict):
+            continue
+        allowed = cfg.get("allowed_models")
+        if not isinstance(allowed, list):
+            continue
+        for name in allowed:
+            text = str(name)
+            if text == "*":
+                text = "all"
+            if text not in names:
+                names.append(text)
+    return ",".join(names) if names else "-"
+
+
+def key_columns(row: dict, now: datetime | None = None) -> list[str]:
+    moment = now or datetime.now(timezone.utc)
+    rate = row.get("rate_limit") if isinstance(row.get("rate_limit"), dict) else {}
+    used = rate.get("token_current_usage")
+    limit = rate.get("token_max_limit")
+    expires = parse_time(row.get("expires_at"))
+    absolute = fmt_time(expires) if expires else "-"
+    return [
+        str(row.get("name") or ""),
+        str(row.get("id") or ""),
+        f"{_relative_expiry(expires, moment)} ({absolute})",
+        f"{used if used is not None else '?'}/{limit if limit is not None else '?'}",
+        key_models(row),
+        key_status(row, moment),
+    ]
+
+
+def format_key_table(rows: list[dict], now: datetime | None = None) -> str:
+    header = ["name", "id", "expiry", "tokens", "models", "status"]
+    body = [key_columns(row, now) for row in rows]
+    widths = [len(cell) for cell in header]
+    for line in body:
+        for index, cell in enumerate(line):
+            widths[index] = max(widths[index], len(cell))
+    def render(cells: list[str]) -> str:
+        return "  ".join(cell.ljust(widths[index]) for index, cell in enumerate(cells)).rstrip()
+    return "\n".join([render(header), *[render(line) for line in body]])
+
+
+def key_choice_label(row: dict, now: datetime | None = None) -> str:
+    cells = key_columns(row, now)
+    return f"{cells[0]}  {cells[5]}  {cells[3]}  {cells[2]}"
 
 
 def load_settings(env_file: str) -> dict:
@@ -647,14 +750,214 @@ def load_settings(env_file: str) -> dict:
         "vllm_model": dotenv_get(env_file, "BIFROST_VLLM_MODEL").strip(),
         "vllm_has_token": bool(dotenv_get(env_file, "BIFROST_VLLM_API_TOKEN")),
         "log_retention_days": parse_log_retention_days(dotenv_get(env_file, "BIFROST_LOG_RETENTION_DAYS")),
+        "traefik_host": dotenv_get(env_file, "BIFROST_TRAEFIK_HOST").strip(),
     }
 
 
-def _need(name: str) -> str:
-    value = os.environ.get(name, "").strip()
-    if not value:
-        raise AdminError(f"{name} is required")
-    return value
+CREATE_EXAMPLE = "make key-create NAME=bob TTL=7d TOKENS=1000000"
+EXTEND_EXAMPLE = "make key-extend NAME=bob TTL=7d"
+TOPUP_EXAMPLE = "make key-topup NAME=bob TOKENS=100000"
+REVOKE_EXAMPLE = "YES=true make key-revoke NAME=bob"
+INFO_EXAMPLE = "make key-info NAME=bob"
+TTL_CHOICES = ["1h", "12h", "1d", "7d", "30d", "custom"]
+WIZARD = ROOT / "_scripts" / "script-wizard"
+
+
+def is_tty() -> bool:
+    return sys.stdin.isatty()
+
+
+def _wizard() -> str:
+    if WIZARD.is_file() and os.access(WIZARD, os.X_OK):
+        return str(WIZARD)
+    return "script-wizard"
+
+
+def wizard_ask(prompt: str, default: str = "") -> str:
+    command = [_wizard(), "ask", prompt]
+    if default:
+        command.append(default)
+    proc = subprocess.run(command, stdout=subprocess.PIPE, text=True)
+    if proc.returncode != 0:
+        raise AdminError("cancelled")
+    return proc.stdout.strip()
+
+
+def wizard_choose(prompt: str, options: list[str], default: str = "") -> str:
+    command = [_wizard(), "choose", prompt, *options]
+    if default:
+        command += ["--default", default]
+    proc = subprocess.run(command, stdout=subprocess.PIPE, text=True)
+    if proc.returncode != 0:
+        raise AdminError("cancelled")
+    return proc.stdout.strip()
+
+
+def wizard_select(prompt: str, options: list[str]) -> list[str]:
+    command = [_wizard(), "select", "--json", prompt, *options, "--default", '["all"]']
+    proc = subprocess.run(command, stdout=subprocess.PIPE, text=True)
+    if proc.returncode != 0:
+        raise AdminError("cancelled")
+    text = proc.stdout.strip()
+    if not text:
+        return []
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return [line.strip() for line in text.splitlines() if line.strip()]
+    if isinstance(parsed, list):
+        return [str(item) for item in parsed]
+    return [str(parsed)]
+
+
+def wizard_confirm(prompt: str, default: str = "no") -> bool:
+    proc = subprocess.run([_wizard(), "confirm", prompt, default])
+    return proc.returncode == 0
+
+
+def _yes_env() -> bool:
+    return os.environ.get("YES", "").strip().lower() in {"true", "yes", "1"}
+
+
+def _missing(fields: list[tuple[str, str]], example: str) -> list[str]:
+    absent = [name for name, value in fields if not str(value).strip()]
+    if absent and not is_tty():
+        if len(absent) == 1:
+            names = absent[0]
+            verb = "is"
+        else:
+            names = ", ".join(absent[:-1]) + ", and " + absent[-1]
+            verb = "are"
+        raise AdminError(f"{names} {verb} required.\nExample: {example}")
+    return absent
+
+
+def _prompt_ttl(current: str = "") -> str:
+    if current.strip():
+        return current.strip()
+    choice = wizard_choose("How long should this key last?", TTL_CHOICES, "7d")
+    if choice != "custom":
+        return choice
+    return wizard_ask("Enter a TTL (for example 30m, 12h, 7d, or 4w)", "7d")
+
+
+def _prompt_tokens(current: str = "", default: str = "1000000") -> str:
+    if current.strip():
+        return current.strip()
+    return wizard_ask("Enter the token budget (for example 1000000, 500k, or 1M)", default)
+
+
+def _prompt_models(client: Client, current: str = "") -> str:
+    if current.strip():
+        return current.strip()
+    known = client.listed_models()
+    options = ["all", *known]
+    if not known:
+        print("No model names were listed by the providers. The default allows every model.")
+    selected = wizard_select("Which models can this key use?", options)
+    chosen = [item for item in selected if item and item != "all"]
+    if not selected or "all" in selected or not chosen:
+        return ""
+    return ",".join(chosen)
+
+
+def _prompt_key(client: Client, name: str) -> str:
+    if name.strip():
+        return name.strip()
+    rows = client._load_keys()
+    if not rows:
+        raise AdminError("no virtual keys")
+    labels = [key_choice_label(row) for row in rows]
+    answer = wizard_choose("Choose a virtual key", labels)
+    try:
+        row = rows[labels.index(answer)]
+    except ValueError as exc:
+        raise AdminError("cancelled") from exc
+    return str(row.get("id") or row.get("name") or "")
+
+
+def _run_keys(command: str, client: Client) -> None:
+    if command == "keys":
+        if not is_tty():
+            print(
+                "\n".join([
+                    "Virtual keys:",
+                    f"  {CREATE_EXAMPLE}",
+                    "  make key-list",
+                    f"  {INFO_EXAMPLE}",
+                    f"  {EXTEND_EXAMPLE}",
+                    f"  {TOPUP_EXAMPLE}",
+                    f"  {REVOKE_EXAMPLE}",
+                    "  make keys",
+                ])
+            )
+            return
+        choice = wizard_choose(
+            "Virtual keys",
+            ["create", "list", "info", "extend", "topup", "revoke"],
+            "list",
+        )
+        command = {
+            "create": "key-create",
+            "list": "key-list",
+            "info": "key-info",
+            "extend": "key-extend",
+            "topup": "key-topup",
+            "revoke": "key-revoke",
+        }[choice]
+    if command == "key-list":
+        client.list_keys()
+        return
+    name = os.environ.get("NAME", "")
+    ttl = os.environ.get("TTL", "")
+    tokens = os.environ.get("TOKENS", "")
+    models = os.environ.get("MODELS", "")
+    if command == "key-create":
+        absent = _missing([("NAME", name), ("TTL", ttl), ("TOKENS", tokens)], CREATE_EXAMPLE)
+        if "NAME" in absent:
+            name = wizard_ask("Enter a name for the virtual key")
+        if "TTL" in absent:
+            ttl = _prompt_ttl()
+        if "TOKENS" in absent:
+            tokens = _prompt_tokens()
+        if not models.strip() and absent:
+            models = _prompt_models(client)
+        client.create_key(name, ttl, tokens, models)
+        return
+    if command == "key-info":
+        if _missing([("NAME", name)], INFO_EXAMPLE):
+            name = _prompt_key(client, "")
+        client.info_key(name)
+        return
+    if command == "key-extend":
+        absent = _missing([("NAME", name), ("TTL", ttl)], EXTEND_EXAMPLE)
+        if "NAME" in absent:
+            name = _prompt_key(client, "")
+        if "TTL" in absent:
+            ttl = _prompt_ttl()
+        client.extend_key(name, ttl)
+        return
+    if command == "key-topup":
+        absent = _missing([("NAME", name), ("TOKENS", tokens)], TOPUP_EXAMPLE)
+        if "NAME" in absent:
+            name = _prompt_key(client, "")
+        if "TOKENS" in absent:
+            tokens = _prompt_tokens(default="100000")
+        client.topup_key(name, tokens)
+        return
+    if command == "key-revoke":
+        if _missing([("NAME", name)], REVOKE_EXAMPLE):
+            name = _prompt_key(client, "")
+        if not _yes_env():
+            if not is_tty():
+                raise AdminError(f"refusing to revoke without confirmation.\nExample: {REVOKE_EXAMPLE}")
+            row = client.find_key(name)
+            if not wizard_confirm(f"Revoke virtual key {row.get('name')} ({row.get('id')})?", "no"):
+                print("not revoked")
+                return
+        client.revoke_key(name)
+        return
+    raise AdminError(f"unknown command {command}")
 
 
 def main(argv: list[str]) -> int:
@@ -672,18 +975,8 @@ def main(argv: list[str]) -> int:
     client = Client(DockerTransport(), load_settings(env_file))
     if command == "provision":
         client.provision()
-    elif command == "key-create":
-        client.create_key(_need("NAME"), _need("TTL"), _need("TOKENS"), os.environ.get("MODELS", ""))
-    elif command == "key-list":
-        client.list_keys()
-    elif command == "key-info":
-        client.info_key(_need("NAME"))
-    elif command == "key-extend":
-        client.extend_key(_need("NAME"), _need("TTL"))
-    elif command == "key-topup":
-        client.topup_key(_need("NAME"), _need("TOKENS"))
-    elif command == "key-revoke":
-        client.revoke_key(_need("NAME"))
+    elif command in {"keys", "key-create", "key-list", "key-info", "key-extend", "key-topup", "key-revoke"}:
+        _run_keys(command, client)
     else:
         raise AdminError(f"unknown command {command}")
     return 0

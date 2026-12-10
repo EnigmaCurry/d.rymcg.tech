@@ -49,6 +49,7 @@ def settings(**kwargs):
         "vllm_model": "Qwen/Qwen3-0.6B",
         "vllm_has_token": False,
         "log_retention_days": 7,
+        "traefik_host": "bifrost.example.com",
     }
     base.update(kwargs)
     return base
@@ -71,6 +72,11 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(admin.parse_ttl("7d"), timedelta(days=7))
         self.assertEqual(admin.parse_ttl("365d"), timedelta(days=365))
         self.assertEqual(admin.parse_ttl("12h"), timedelta(hours=12))
+        self.assertEqual(admin.parse_tokens("1000000"), 1000000)
+        self.assertEqual(admin.parse_tokens("500k"), 500000)
+        self.assertEqual(admin.parse_tokens("1M"), 1000000)
+        with self.assertRaises(admin.AdminError):
+            admin.parse_tokens("lots")
         self.assertEqual(admin.parse_log_retention_days(""), 7)
         self.assertEqual(admin.parse_log_retention_days("30"), 30)
         with self.assertRaises(admin.AdminError):
@@ -235,8 +241,10 @@ class KeyTests(unittest.TestCase):
         with redirect_stdout(buf):
             client.create_key("bob", "7d", "1000000", "")
         text = buf.getvalue()
-        self.assertEqual(text.count("sk-bf-secret"), 1)
-        self.assertIn("key: sk-bf-secret", text)
+        self.assertEqual(sum(1 for line in text.splitlines() if line == "key: sk-bf-secret"), 1)
+        self.assertIn("Create virtual key", text)
+        self.assertIn("https://bifrost.example.com/v1/chat/completions", text)
+        self.assertIn("Authorization: Bearer sk-bf-secret", text)
         body = transport.calls[1][2]
         self.assertIs(body["calendar_aligned"], False)
         self.assertEqual(body["rate_limit"], {"token_max_limit": 1000000, "token_reset_duration": "1Y"})
@@ -263,9 +271,136 @@ class KeyTests(unittest.TestCase):
         buf = io.StringIO()
         with redirect_stdout(buf):
             client.list_keys()
-        self.assertNotIn("sk-bf-secret", buf.getvalue())
-        self.assertIn("bob", buf.getvalue())
-        self.assertIn("2/10", buf.getvalue())
+        text = buf.getvalue()
+        self.assertNotIn("sk-bf-secret", text)
+        self.assertIn("bob", text)
+        self.assertIn("2/10", text)
+        self.assertIn("name", text)
+        self.assertIn("active", text)
+
+    def test_key_table_marks_expired_and_exhausted(self):
+        now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+        rows = [
+            {
+                "name": "old",
+                "id": "vk-old",
+                "is_active": True,
+                "expires_at": "2026-12-01T00:00:00Z",
+                "rate_limit": {"token_max_limit": 10, "token_current_usage": 1},
+                "provider_configs": [{"allowed_models": ["*"]}],
+            },
+            {
+                "name": "spent",
+                "id": "vk-spent",
+                "is_active": True,
+                "expires_at": "2026-12-20T00:00:00Z",
+                "rate_limit": {"token_max_limit": 10, "token_current_usage": 10},
+                "provider_configs": [{"allowed_models": ["qwen3"]}],
+            },
+        ]
+        text = admin.format_key_table(rows, now)
+        self.assertIn("name", text.splitlines()[0])
+        self.assertIn("expiry", text.splitlines()[0])
+        self.assertIn("expired", text)
+        self.assertIn("exhausted", text)
+        self.assertIn("ago", text)
+        self.assertIn("in ", text)
+        self.assertIn("all", text)
+        self.assertIn("qwen3", text)
+
+    def test_key_create_without_a_tty_shows_one_example(self):
+        env = {
+            "ENV_FILE": "/tmp/bifrost-missing.env",
+            "PROJECT_NAME": "bifrost",
+            "DOCKER_COMPOSE_FILE_ARGS": "-f docker-compose.yaml",
+            "NAME": "",
+            "TTL": "",
+            "TOKENS": "",
+            "MODELS": "",
+            "YES": "",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            with self.assertRaises(admin.AdminError) as caught:
+                admin.main(["key-create"])
+        message = str(caught.exception)
+        self.assertIn("NAME, TTL, and TOKENS are required.", message)
+        self.assertEqual(message.count("required."), 1)
+        self.assertIn(admin.CREATE_EXAMPLE, message)
+
+    def test_key_create_prompts_on_a_tty(self):
+        transport = FakeTransport({
+            ("GET", "/v1/models"): lambda *_: (200, {"data": [{"id": "qwen3"}]}),
+            ("GET", "/api/providers"): lambda *_: (200, {"providers": [{"name": "vllm"}]}),
+            ("POST", "/api/governance/virtual-keys"): lambda *_: (200, {
+                "virtual_key": {"id": "vk1", "name": "bob", "value": "sk-bf-secret", "expires_at": "2026-12-17T00:00:00Z"},
+            }),
+        })
+        client = admin.Client(transport, settings(vllm_model="qwen3"))
+        prompts = []
+
+        def choose(prompt, options, default=""):
+            prompts.append(options)
+            return "7d"
+
+        def select(prompt, options):
+            prompts.append(options)
+            return ["all"]
+
+        env = {"NAME": "", "TTL": "", "TOKENS": "", "MODELS": ""}
+        with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch.object(admin, "is_tty", return_value=True), \
+                mock.patch.object(admin, "wizard_ask", side_effect=["bob", "1M"]), \
+                mock.patch.object(admin, "wizard_choose", side_effect=choose), \
+                mock.patch.object(admin, "wizard_select", side_effect=select), \
+                redirect_stdout(io.StringIO()):
+            admin._run_keys("key-create", client)
+        self.assertEqual(prompts[0], ["1h", "12h", "1d", "7d", "30d", "custom"])
+        self.assertIn("all", prompts[1])
+        self.assertIn("qwen3", prompts[1])
+        body = next(item[2] for item in transport.calls if item[0] == "POST")
+        self.assertEqual(body["rate_limit"]["token_max_limit"], 1000000)
+        self.assertEqual(body["provider_configs"][0]["allowed_models"], ["*"])
+
+    def test_revoke_confirms_on_a_tty_and_refuses_without_one(self):
+        transport = FakeTransport({
+            ("GET", "/api/governance/virtual-keys"): lambda *_: (200, {"virtual_keys": [{
+                "id": "vk1",
+                "name": "bob",
+                "is_active": True,
+                "expires_at": "2026-12-20T00:00:00Z",
+                "rate_limit": {"token_max_limit": 10, "token_current_usage": 1},
+            }]}),
+        })
+        client = admin.Client(transport, settings())
+        with mock.patch.dict(os.environ, {"NAME": "bob", "YES": ""}, clear=False):
+            with self.assertRaises(admin.AdminError) as caught:
+                admin._run_keys("key-revoke", client)
+        self.assertIn("YES=true make key-revoke NAME=bob", str(caught.exception))
+        confirmed = []
+
+        def confirm(prompt, default="no"):
+            confirmed.append(default)
+            return False
+
+        with mock.patch.dict(os.environ, {"NAME": "bob", "YES": ""}, clear=False), \
+                mock.patch.object(admin, "is_tty", return_value=True), \
+                mock.patch.object(admin, "wizard_confirm", side_effect=confirm), \
+                redirect_stdout(io.StringIO()):
+            admin._run_keys("key-revoke", client)
+        self.assertEqual(confirmed, ["no"])
+        self.assertNotIn("DELETE", [item[0] for item in transport.calls])
+
+    def test_project_help_ignores_the_note_comment(self):
+        proc = subprocess.run(
+            [str(ROOT / "_scripts" / "project_help"), str(ROOT / "bifrost"), str(ROOT / "_scripts" / "Makefile.projects"), str(ROOT / "bifrost" / "Makefile")],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("Note:", proc.stderr)
+        self.assertNotIn("No such file", proc.stderr)
+        self.assertIn("make keys", proc.stdout)
+        self.assertIn("make key-create", proc.stdout)
 
     def test_extend_refuses_to_pass_the_year_window(self):
         anchor = datetime.now(timezone.utc) - timedelta(days=300)
