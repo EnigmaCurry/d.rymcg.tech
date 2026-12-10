@@ -1,11 +1,23 @@
 #!/bin/bash
 
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-
 url_decode() {
-    ## Percent- and plus-decode a URL component.
-    local s="${1//+/ }"
-    printf '%b' "${s//%/\\x}"
+    ## Percent-decode a URL component. Only valid %XX escapes are decoded;
+    ## any other character (including '+', '%' and '\') is left untouched, so
+    ## the input is never interpreted as a printf escape.
+    local s="$1" out="" hex char
+    while [[ "$s" == *%* ]]; do
+        out+="${s%%\%*}"
+        s="${s#*%}"
+        hex="${s:0:2}"
+        if [[ "$hex" =~ ^[0-9A-Fa-f]{2}$ ]]; then
+            printf -v char "\\x${hex}"
+            out+="${char}"
+            s="${s:2}"
+        else
+            out+="%"
+        fi
+    done
+    printf '%s' "${out}${s}"
 }
 
 url_param() {
@@ -22,6 +34,36 @@ url_authority() {
     local urls="$1"
     [[ "$urls" =~ ^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]*) ]] || return 0
     printf '%s' "${BASH_REMATCH[1]##*@}"
+}
+
+url_userinfo() {
+    ## Print the raw userinfo (user:password) of the first URL in $1, if any.
+    ## It is kept percent-encoded so credentials survive a round trip.
+    local urls="$1" authority
+    [[ "$urls" =~ ^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]*) ]] || return 0
+    authority="${BASH_REMATCH[1]}"
+    [[ "$authority" == *@* ]] || return 0
+    printf '%s' "${authority%@*}"
+}
+
+url_other_params() {
+    ## Print the query parameters of the first URL in $1 except the ones this
+    ## script writes (fromAddress, toAddresses, useStartTLS), verbatim, so
+    ## settings such as `subject` or `fromname` are not lost on re-run.
+    local urls="$1" query pair key out=""
+    local -a pairs
+    [[ "$urls" =~ ^[^?#]*\?([^#]*) ]] || return 0
+    query="${BASH_REMATCH[1]}"
+    IFS='&' read -ra pairs <<< "$query"
+    for pair in "${pairs[@]}"; do
+        [[ -n "$pair" ]] || continue
+        key="${pair%%=*}"
+        case "${key,,}" in
+            fromaddress|toaddresses|usestarttls) continue ;;
+        esac
+        out+="${out:+&}${pair}"
+    done
+    printf '%s' "$out"
 }
 
 url_host() {
@@ -299,12 +341,22 @@ configure_notifications() {
             NOTIFICATION_URLS=$(${BIN}/dotenv -f ${ENV_FILE} get BACKUP_NOTIFICATION_URLS)
             SENDER_DEFAULT=$(url_param fromAddress "${NOTIFICATION_URLS}")
             RECIPIENT_DEFAULT=$(url_param toAddresses "${NOTIFICATION_URLS}")
-            ## If the current config has no email URL, fall back to the example
-            ## commented out in .env-dist for the recipient, and to this
-            ## instance's address on ROOT_DOMAIN for the sender:
-            EXAMPLE_URLS=$(grep -m 1 -oP '^#[[:space:]]*BACKUP_NOTIFICATION_URLS=\K.*' "${SCRIPT_DIR}/.env-dist" || true)
+            ## If the current config has no email URL, fall back to this
+            ## instance's address on ROOT_DOMAIN for the sender, and to a plain
+            ## example for the recipient:
             SENDER_DEFAULT=${SENDER_DEFAULT:-${PROJECT_INSTANCE//_/\-}@${ROOT_DOMAIN}}
-            RECIPIENT_DEFAULT=${RECIPIENT_DEFAULT:-$(url_param toAddresses "${EXAMPLE_URLS}")}
+            RECIPIENT_DEFAULT=${RECIPIENT_DEFAULT:-recipient@example.com}
+
+            ## Carry over the credentials and any other query parameters from
+            ## an existing SMTP URL. The backup runner maps the URL userinfo to
+            ## the SMTP username and password, and settings such as `subject`
+            ## or `fromname` must not be lost on re-run:
+            SMTP_USERINFO=""
+            SMTP_EXTRA_PARAMS=""
+            if [[ "${NOTIFICATION_URLS}" == smtp://* ]]; then
+                SMTP_USERINFO=$(url_userinfo "${NOTIFICATION_URLS}")
+                SMTP_EXTRA_PARAMS=$(url_other_params "${NOTIFICATION_URLS}")
+            fi
 
             USE_POSTFIX_RELAY=$(${BIN}/dotenv -f ${ENV_FILE} get BACKUP_NOTIFICATION_USE_POSTFIX_RELAY)
             if [[ "${USE_POSTFIX_RELAY,,}" == "true" ]]; then
@@ -312,9 +364,10 @@ configure_notifications() {
                 ## network, so the relay is always reached by container name.
                 ## STARTTLS is disabled because the relay only has a
                 ## self-signed certificate, which certificate verification
-                ## would reject.
+                ## would reject. The relay needs no credentials.
                 SMTP_HOST=postfix-relay-postfix-relay-1
                 SMTP_PORT=587
+                SMTP_USERINFO=""
                 USE_STARTTLS=false
                 echo "Sending notifications through the postfix-relay service on ${SMTP_HOST}:${SMTP_PORT}"
             else
@@ -353,9 +406,17 @@ configure_notifications() {
             if [[ "${SMTP_HOST_URL}" == *:* && "${SMTP_HOST_URL}" != \[* ]]; then
                 SMTP_HOST_URL="[${SMTP_HOST_URL}]"
             fi
+            SMTP_AUTHORITY=""
+            if [[ -n "${SMTP_USERINFO}" ]]; then
+                SMTP_AUTHORITY="${SMTP_USERINFO}@"
+            fi
             ask_no_blank "Enter the sender email address" SENDER_ADDRESS "${SENDER_DEFAULT}"
             ask_no_blank "Enter the recipient email address (comma-separated for multiple)" RECIPIENT_ADDRESS "${RECIPIENT_DEFAULT}"
-            ${BIN}/reconfigure ${ENV_FILE} "BACKUP_NOTIFICATION_URLS=smtp://${SMTP_HOST_URL}:${SMTP_PORT}/?fromAddress=$(url_encode_reserved "${SENDER_ADDRESS}")&toAddresses=$(url_encode_reserved "${RECIPIENT_ADDRESS}")&useStartTLS=${USE_STARTTLS}"
+            SMTP_URL="smtp://${SMTP_AUTHORITY}${SMTP_HOST_URL}:${SMTP_PORT}/?fromAddress=$(url_encode_reserved "${SENDER_ADDRESS}")&toAddresses=$(url_encode_reserved "${RECIPIENT_ADDRESS}")&useStartTLS=${USE_STARTTLS}"
+            if [[ -n "${SMTP_EXTRA_PARAMS}" ]]; then
+                SMTP_URL+="&${SMTP_EXTRA_PARAMS}"
+            fi
+            ${BIN}/reconfigure ${ENV_FILE} "BACKUP_NOTIFICATION_URLS=${SMTP_URL}"
             ;;
         "Yes, via webhook.")
             ask_no_blank "Enter the webhook URL" WEBHOOK_URL

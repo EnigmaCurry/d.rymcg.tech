@@ -157,6 +157,32 @@ local volume:
 > Do you want to keep a local backup in addition to the remote one? No
 ```
 
+## Notifications
+
+`make config` can send notifications when a backup run finishes, by
+email or webhook. For email:
+
+ * The sender defaults to this instance's address on `ROOT_DOMAIN`
+   (`instance@example.com`) and the recipient to `recipient@example.com`,
+   unless `BACKUP_NOTIFICATION_URLS` already contains addresses, in which
+   case those are offered instead.
+ * Separate multiple recipients with commas.
+ * If `BACKUP_NOTIFICATION_USE_POSTFIX_RELAY=true`, the bundled
+   [postfix-relay](../postfix-relay) is used: the SMTP host is forced to
+   the relay container and STARTTLS is disabled, because the relay uses a
+   self-signed certificate.
+ * Otherwise `make config` asks for the SMTP host, port and whether to use
+   STARTTLS. The values already in `BACKUP_NOTIFICATION_URLS` are offered
+   as defaults. A username and password in the URL, and other query
+   parameters such as `subject`, are preserved when the URL is rewritten.
+
+Notifications are sent only when a backup fails, by default. To also
+receive one after every successful run, set `BACKUP_NOTIFICATION_LEVEL`:
+
+```
+make reconfigure var=BACKUP_NOTIFICATION_LEVEL=info
+```
+
 ## Install
 
 ```
