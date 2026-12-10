@@ -20,6 +20,25 @@ IFS= read -r auth
 IFS= read -r _blank
 body=$(cat)
 
+# Extra backend tokens: SLUG:base64,SLUG:base64. Placeholders are __BIFROST_BT_SLUG__.
+i=0
+if [ -n "${BIFROST_BACKEND_TOKENS:-}" ]; then
+  rest=$BIFROST_BACKEND_TOKENS
+  while [ -n "$rest" ]; do
+    item=${rest%%,*}
+    case "$rest" in
+      *,*) rest=${rest#*,} ;;
+      *) rest="" ;;
+    esac
+    key=${item%%:*}
+    val=${item#*:}
+    i=$((i + 1))
+    export "BIFROST_BT_KEY_$i=$key"
+    export "BIFROST_BT_VAL_$i=$(printf '%s' "$val" | base64 -d)"
+  done
+fi
+export BIFROST_BT_COUNT=$i
+
 body=$(printf '%s' "$body" | awk '
 function jesc(s,    i, c, o) {
   o = ""
@@ -46,6 +65,11 @@ BEGIN {
   setup = jesc(ENVIRON["BIFROST_SETUP_TOKEN"])
   llama = jesc(ENVIRON["BIFROST_LLAMA_API_TOKEN"])
   vllm = jesc(ENVIRON["BIFROST_VLLM_API_TOKEN"])
+  n = ENVIRON["BIFROST_BT_COUNT"] + 0
+  for (i = 1; i <= n; i++) {
+    bt_key[i] = ENVIRON["BIFROST_BT_KEY_" i]
+    bt_val[i] = jesc(ENVIRON["BIFROST_BT_VAL_" i])
+  }
 }
 {
   line = $0
@@ -53,6 +77,9 @@ BEGIN {
   line = swap(line, "__BIFROST_SETUP_TOKEN__", setup)
   line = swap(line, "__BIFROST_LLAMA_API_TOKEN__", llama)
   line = swap(line, "__BIFROST_VLLM_API_TOKEN__", vllm)
+  for (i = 1; i <= n; i++) {
+    line = swap(line, "__BIFROST_BT_" bt_key[i] "__", bt_val[i])
+  }
   print line
 }
 ')

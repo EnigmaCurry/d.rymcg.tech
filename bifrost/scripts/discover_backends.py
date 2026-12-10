@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Find llama.cpp and vLLM instances configured for this Docker context.
 
-`make config` uses this to offer those instances as Bifrost providers.
-Token values are copied into the Bifrost env file and are not printed.
-One instance of each backend type can be selected. Bifrost has a single
-URL for llama.cpp and a single URL for vLLM.
+`make config` registers every running instance as its own Bifrost
+provider, named `<host>-llama` or `<host>-vllm` (plus the instance when
+it is not default). Token values are copied and are not printed.
 """
 
 from __future__ import annotations
@@ -14,6 +13,8 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+import backend_config as backends_cfg
 
 ROOT = Path(__file__).resolve().parents[2]
 DOTENV = ROOT / "_scripts" / "dotenv"
@@ -376,18 +377,12 @@ def _select(kind: str, backends: list[Backend]) -> Backend | None:
     return None
 
 
-def _apply(env_file: Path, backend: Backend, https_port: str) -> bool:
+def _apply(env_file: Path, backend: Backend, https_port: str, host: str = "local") -> bool:
     if "\n" in backend.token:
         print("error: the backend API token contains a newline and was not copied", file=sys.stderr)
         return False
     url = provider_url(backend, https_port) or ""
-    if backend.kind == "llama":
-        dotenv_set(env_file, "BIFROST_LLAMA_URL", url)
-        dotenv_set(env_file, "BIFROST_LLAMA_API_TOKEN", backend.token)
-    else:
-        dotenv_set(env_file, "BIFROST_VLLM_URL", url)
-        dotenv_set(env_file, "BIFROST_VLLM_MODEL", backend.model)
-        dotenv_set(env_file, "BIFROST_VLLM_API_TOKEN", backend.token)
+    name = backends_cfg.provider_name(host, backend.kind, backend.instance)
     if not backend.has_token:
         prefix = "LLAMA" if backend.kind == "llama" else "VLLM"
         print(
@@ -396,9 +391,25 @@ def _apply(env_file: Path, backend: Backend, https_port: str) -> bool:
             f"Run make config in {backend.project}, then register it again so the token is copied.",
             file=sys.stderr,
         )
+        print(
+            f"skipped {name} ({url or 'no url'}; token unset).",
+            file=sys.stderr,
+        )
+        return False
+    # Import lazily so a missing admin helper cannot break discovery tests
+    # that only need the name. The writer lives with the other env commands.
+    from bifrost_admin import write_backend_record
+    write_backend_record(str(env_file), {
+        "name": name,
+        "app": "llama" if backend.kind == "llama" else "vllm",
+        "url": url,
+        "model": backend.model,
+        "private": "auto",
+        "source": "local",
+        "token": backend.token,
+    })
     print(
-        f"Registered {backend.kind} instance {backend.instance} "
-        f"({url or 'no url'}; token {'copied' if backend.has_token else 'unset'}).",
+        f"Registered {name} ({url or 'no url'}; token copied).",
         file=sys.stderr,
     )
     return True
@@ -448,16 +459,38 @@ def configure() -> int:
         backends = discover(repo, context, Path(env_dir) if env_dir else None)
         mark_running(backends, running_containers(), context)
         bifrost_network = dotenv_get(Path(env_file), "BIFROST_BACKEND_NETWORK")
+        host = dotenv_get(Path(env_file), "BIFROST_PROVIDER_HOST").strip()
+        if not host:
+            root_env_domain = dotenv_get(root_env, "ROOT_DOMAIN") if root_env.is_file() else ""
+            host = backends_cfg.default_provider_host(
+                root_env_domain or os.environ.get("ROOT_DOMAIN", ""),
+                context,
+            )
+        if backends and all(item.running != "unknown" for item in backends):
+            from bifrost_admin import read_backend_store, remove_backend_record
+            for spec in read_backend_store(env_file) or []:
+                if spec.get("source") == "local":
+                    remove_backend_record(env_file, spec["name"])
         for kind in ("llama", "vllm"):
-            backend = _select(kind, backends)
-            if backend is None:
+            label = "llama.cpp" if kind == "llama" else "vLLM"
+            running = [item for item in backends if item.kind == kind and item.running == "yes"]
+            skipped = len([item for item in backends if item.kind == kind]) - len(running)
+            if not running:
+                if skipped:
+                    print(
+                        f"No running {label} instances found. {skipped} configured but not running, skipped.",
+                        file=sys.stderr,
+                    )
                 continue
-            if not _ensure_reachable(backend, bifrost_network, https_port):
-                continue
-            if not _apply(Path(env_file), backend, https_port):
-                continue
-            selected.append(backend)
-            status[kind] = "configured"
+            if skipped:
+                print(f"{skipped} configured but not running, skipped.", file=sys.stderr)
+            for backend in running:
+                if not _ensure_reachable(backend, bifrost_network, https_port):
+                    continue
+                if not _apply(Path(env_file), backend, https_port, host):
+                    continue
+                selected.append(backend)
+                status[kind] = "configured"
         if selected:
             _align_network(Path(env_file), selected)
     finally:

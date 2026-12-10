@@ -20,17 +20,17 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import backend_config as backends
+
 YEAR = timedelta(days=365)
 TOKEN_WINDOW = "1Y"
-LLAMA_PROVIDER = "llama"
-VLLM_PROVIDER = "vllm"
-KEY_NAME = {"llama": "llama-backend", "vllm": "vllm-backend"}
 PLACEHOLDER = {
     "admin": "__BIFROST_ADMIN_PASSWORD__",
     "setup": "__BIFROST_SETUP_TOKEN__",
     "llama": "__BIFROST_LLAMA_API_TOKEN__",
     "vllm": "__BIFROST_VLLM_API_TOKEN__",
 }
+LEGACY_PROVIDERS = ("llama", "vllm")
 ROOT = Path(__file__).resolve().parents[2]
 DOTENV = ROOT / "_scripts" / "dotenv"
 HTTP_SH = Path(__file__).resolve().parent / "container_http.sh"
@@ -331,17 +331,32 @@ class DockerTransport(Transport):
 
     def fetch_backend(self, provider: str, url: str) -> tuple[int, str]:
         """GET provider/v1/models from inside the container. The token stays in the container."""
-        if provider not in {"llama", "vllm"}:
-            raise AdminError(f"unknown provider {provider}")
         script = r"""
 set -eu
 IFS= read -r provider
 IFS= read -r url
-case "$provider" in
-  llama) token=${BIFROST_LLAMA_API_TOKEN:-} ;;
-  vllm) token=${BIFROST_VLLM_API_TOKEN:-} ;;
-  *) echo "STATUS 0"; exit 0 ;;
+slug=$(printf '%s' "$provider" | tr '[:lower:]-' '[:upper:]_')
+token=""
+case "$slug" in
+  LOCAL_LLAMA|LLAMA) token=${BIFROST_LLAMA_API_TOKEN:-} ;;
+  LOCAL_VLLM|VLLM) token=${BIFROST_VLLM_API_TOKEN:-} ;;
 esac
+if [ -z "$token" ] && [ -n "${BIFROST_BACKEND_TOKENS:-}" ]; then
+  rest=$BIFROST_BACKEND_TOKENS
+  while [ -n "$rest" ]; do
+    item=${rest%%,*}
+    case "$rest" in
+      *,*) rest=${rest#*,} ;;
+      *) rest="" ;;
+    esac
+    key=${item%%:*}
+    val=${item#*:}
+    if [ "$key" = "$slug" ]; then
+      token=$(printf '%s' "$val" | base64 -d)
+      break
+    fi
+  done
+fi
 url=${url%/}
 case "$url" in
   */v1) url=${url%/v1} ;;
@@ -455,16 +470,16 @@ class Client:
     def provision(self) -> None:
         self.wait_healthy()
         self.ensure_admin()
-        if self.settings["llama_url"]:
-            self._upsert_llama()
-        else:
-            print("llama.cpp provider skipped (BIFROST_LLAMA_URL is blank)")
-        if self.settings["vllm_url"]:
-            if not self.settings["vllm_model"]:
-                raise AdminError("BIFROST_VLLM_MODEL is required when BIFROST_VLLM_URL is set")
-            self._upsert_vllm()
-        else:
-            print("vLLM provider skipped (BIFROST_VLLM_URL is blank)")
+        specs = backends.configured_backends(self.settings)
+        if not specs:
+            print("no backends configured")
+        registered: set[str] = set()
+        for spec in specs:
+            self._upsert_backend(spec)
+            if spec.get("has_token"):
+                registered.add(spec["name"])
+        if registered:
+            self._drop_legacy_providers(registered)
         print("provision finished")
 
     def _provider_exists(self, name: str) -> bool:
@@ -501,7 +516,7 @@ class Client:
         return [key for key in keys or [] if isinstance(key, dict)]
 
     def _sync_key(self, provider: str, key_body: dict | None) -> None:
-        wanted = KEY_NAME[provider]
+        wanted = provider + "-key"
         existing = [key for key in self._keys(provider) if key.get("name") == wanted]
         if key_body is None:
             for key in existing:
@@ -513,50 +528,43 @@ class Client:
         else:
             self.call("POST", f"/api/providers/{provider}/keys", key_body, "basic")
 
-    def _upsert_llama(self) -> None:
-        if not self.settings["llama_has_token"]:
+    def _upsert_backend(self, spec: dict) -> None:
+        """Register one custom OpenAI provider.
+
+        base_url and allow_private_network are sent with admin Basic auth.
+        Bifrost v2.9.0 returns 403 for those fields when dashboard auth is
+        bypassed, so this runs only after the admin account exists.
+        allow_private_network is set only for private URLs unless the
+        backend record says otherwise.
+        """
+        name = spec["name"]
+        if not spec.get("has_token"):
             print(
-                "warning: BIFROST_LLAMA_API_TOKEN is empty. "
-                "llama.cpp always requires LLAMA_API_TOKEN, including on a public route. "
-                "Copy it here and run make provision again."
+                f"warning: {name} has no API token. "
+                "The backend always requires one. It was not registered."
             )
             return
+        url = normalize_origin(spec["url"])
+        private = backends.allow_private_network(url, spec.get("private") or "auto")
         custom = {"base_provider_type": "openai", "is_key_less": False}
         network = {
-            "base_url": normalize_origin(self.settings["llama_url"]),
-            "allow_private_network": True,
+            "base_url": url,
+            "allow_private_network": private,
             "default_request_timeout_in_seconds": 600,
             "max_retries": 0,
         }
-        self._save_provider(LLAMA_PROVIDER, network, custom)
-        self._sync_key(LLAMA_PROVIDER, {"value": PLACEHOLDER["llama"]})
-        print(f"llama.cpp -> {network['base_url']}")
+        self._save_provider(name, network, custom)
+        placeholder = spec.get("placeholder") or backends.token_placeholder(name)
+        self._sync_key(name, {"value": placeholder})
+        scope = "private" if private else "public"
+        print(f"{name} -> {url} ({scope})")
 
-    def _upsert_vllm(self) -> None:
-        network = {
-            "allow_private_network": True,
-            "default_request_timeout_in_seconds": 600,
-            "max_retries": 0,
-        }
-        if not self.settings["vllm_has_token"]:
-            print(
-                "warning: BIFROST_VLLM_API_TOKEN is empty. "
-                "vLLM always requires VLLM_API_TOKEN, including on a public route. "
-                "Copy it here and run make provision again."
-            )
-            return
-        self._save_provider(VLLM_PROVIDER, network, None)
-        self._sync_key(
-            VLLM_PROVIDER,
-            {
-                "value": PLACEHOLDER["vllm"],
-                "vllm_key_config": {
-                    "url": normalize_origin(self.settings["vllm_url"]),
-                    "model_name": self.settings["vllm_model"],
-                },
-            },
-        )
-        print(f"vLLM -> {normalize_origin(self.settings['vllm_url'])} ({self.settings['vllm_model']})")
+    def _drop_legacy_providers(self, keep: set[str]) -> None:
+        for name in LEGACY_PROVIDERS:
+            if name in keep or not self._provider_exists(name):
+                continue
+            self.call("DELETE", f"/api/providers/{name}", None, "basic")
+            print(f"removed legacy provider {name}")
 
     def provider_names(self) -> list[str]:
         _, payload = self.call("GET", "/api/providers", None, "basic")
@@ -703,33 +711,27 @@ class Client:
         """
         names: list[str] = []
         errors: list[str] = []
-        backends = (
-            ("llama", (self.settings.get("llama_url") or "").strip(), ""),
-            ("vllm", (self.settings.get("vllm_url") or "").strip(), (self.settings.get("vllm_model") or "").strip()),
-        )
-        for provider, url, configured in backends:
+        for spec in backends.configured_backends(self.settings):
+            provider = spec["name"]
+            url = (spec.get("url") or "").strip()
+            configured = (spec.get("model") or "").strip()
             if not url and not configured:
                 continue
             if url:
-                has_token = self.settings.get(f"{provider}_has_token", True)
-                if getattr(self, "backend_fetch", None) is None and has_token is False:
-                    env_name = f"BIFROST_{provider.upper()}_API_TOKEN"
-                    src_name = f"{provider.upper()}_API_TOKEN"
-                    errors.append(
-                        f"{provider}: {env_name} is empty. Copy {src_name} into it."
-                    )
-                    continue
-                status, body = self._query_backend(provider, url)
-                if status == 200:
-                    ids = openai_model_ids(body)
-                    if not ids:
-                        errors.append(f"{provider}: no model ids from {models_url(url)}")
-                    for model_id in ids:
-                        routed = routable_model(provider, model_id)
-                        if routed not in names:
-                            names.append(routed)
+                if getattr(self, "backend_fetch", None) is None and not spec.get("has_token", True):
+                    errors.append(f"{provider}: API token is empty. Copy the backend token and run make provision.")
                 else:
-                    errors.append(discovery_failure(provider, url, status))
+                    status, body = self._query_backend(provider, url)
+                    if status == 200:
+                        ids = openai_model_ids(body)
+                        if not ids:
+                            errors.append(f"{provider}: no model ids from {models_url(url)}")
+                        for model_id in ids:
+                            routed = routable_model(provider, model_id)
+                            if routed not in names:
+                                names.append(routed)
+                    else:
+                        errors.append(discovery_failure(provider, url, status))
             if configured:
                 routed = routable_model(provider, configured)
                 if routed not in names:
@@ -737,17 +739,17 @@ class Client:
         return names, errors
 
     def print_models(self) -> None:
+        specs = backends.configured_backends(self.settings)
         names, errors = self.discover_models()
-        grouped: dict[str, list[str]] = {"llama": [], "vllm": []}
+        grouped: dict[str, list[str]] = {}
         for name in names:
             provider = name.split("/", 1)[0]
             grouped.setdefault(provider, []).append(name)
-        for provider in ("llama", "vllm"):
-            url = (self.settings.get(f"{provider}_url") or "").strip()
-            configured = provider == "vllm" and (self.settings.get("vllm_model") or "").strip()
-            if not url and not configured:
-                print(f"{provider}: not configured")
-                continue
+        if not specs:
+            print("no backends configured")
+            return
+        for spec in specs:
+            provider = spec["name"]
             print(f"{provider}:")
             rows = grouped.get(provider) or []
             if rows:
@@ -916,8 +918,13 @@ def key_choice_label(row: dict, now: datetime | None = None) -> str:
 
 def load_settings(env_file: str) -> dict:
     username = dotenv_get(env_file, "BIFROST_ADMIN_USERNAME").strip() or "admin"
-    return {
+    host = dotenv_get(env_file, "BIFROST_PROVIDER_HOST").strip()
+    settings = {
         "username": username,
+        "provider_host": host or backends.default_provider_host(
+            os.environ.get("ROOT_DOMAIN", ""),
+            os.environ.get("DOCKER_CONTEXT", ""),
+        ),
         "llama_url": dotenv_get(env_file, "BIFROST_LLAMA_URL").strip(),
         "llama_has_token": bool(dotenv_get(env_file, "BIFROST_LLAMA_API_TOKEN")),
         "vllm_url": dotenv_get(env_file, "BIFROST_VLLM_URL").strip(),
@@ -926,6 +933,70 @@ def load_settings(env_file: str) -> dict:
         "log_retention_days": parse_log_retention_days(dotenv_get(env_file, "BIFROST_LOG_RETENTION_DAYS")),
         "traefik_host": dotenv_get(env_file, "BIFROST_TRAEFIK_HOST").strip(),
     }
+    listed = read_backend_store(env_file)
+    if listed is not None:
+        settings["backends"] = listed
+    return settings
+
+
+def read_backend_store(env_file: str) -> list[dict] | None:
+    raw = dotenv_get(env_file, "BIFROST_BACKENDS").strip()
+    if not raw:
+        return None
+    specs: list[dict] = []
+    for name in [part.strip() for part in raw.split(",") if part.strip()]:
+        token = dotenv_get(env_file, backends.env_key(name, "TOKEN"))
+        specs.append({
+            "name": name,
+            "app": dotenv_get(env_file, backends.env_key(name, "APP")).strip() or "llama",
+            "url": dotenv_get(env_file, backends.env_key(name, "URL")).strip(),
+            "model": dotenv_get(env_file, backends.env_key(name, "MODEL")).strip(),
+            "private": dotenv_get(env_file, backends.env_key(name, "PRIVATE")).strip() or "auto",
+            "source": dotenv_get(env_file, backends.env_key(name, "SOURCE")).strip() or "remote",
+            "has_token": bool(token),
+            "placeholder": backends.token_placeholder(name),
+        })
+    return specs
+
+
+def _names(env_file: str) -> list[str]:
+    return [part.strip() for part in dotenv_get(env_file, "BIFROST_BACKENDS").split(",") if part.strip()]
+
+
+def write_backend_record(env_file: str, spec: dict) -> None:
+    """Store one backend. The token is written and not printed."""
+    name = spec["name"]
+    names = _names(env_file)
+    if name not in names:
+        names.append(name)
+    dotenv_set(env_file, "BIFROST_BACKENDS", ",".join(names))
+    dotenv_set(env_file, backends.env_key(name, "URL"), spec.get("url") or "")
+    dotenv_set(env_file, backends.env_key(name, "APP"), spec.get("app") or "llama")
+    dotenv_set(env_file, backends.env_key(name, "MODEL"), spec.get("model") or "")
+    dotenv_set(env_file, backends.env_key(name, "PRIVATE"), spec.get("private") or "auto")
+    dotenv_set(env_file, backends.env_key(name, "SOURCE"), spec.get("source") or "remote")
+    if "token" in spec:
+        dotenv_set(env_file, backends.env_key(name, "TOKEN"), spec.get("token") or "")
+    refresh_token_blob(env_file)
+
+
+def remove_backend_record(env_file: str, name: str) -> None:
+    names = [item for item in _names(env_file) if item != name]
+    dotenv_set(env_file, "BIFROST_BACKENDS", ",".join(names))
+    for field in ("URL", "APP", "MODEL", "PRIVATE", "SOURCE", "TOKEN"):
+        dotenv_unset(env_file, backends.env_key(name, field))
+    refresh_token_blob(env_file)
+
+
+def refresh_token_blob(env_file: str) -> None:
+    pairs = []
+    for name in _names(env_file):
+        pairs.append((name, dotenv_get(env_file, backends.env_key(name, "TOKEN"))))
+    dotenv_set(env_file, "BIFROST_BACKEND_TOKENS", backends.encode_token_blob(pairs))
+
+
+def dotenv_unset(env_file: str, key: str) -> None:
+    subprocess.run([str(DOTENV), "-f", env_file, "set", key], capture_output=True, text=True)
 
 
 CREATE_EXAMPLE = "make key-create NAME=bob TTL=7d TOKENS=1000000"
@@ -1137,6 +1208,109 @@ def _run_keys(command: str, client: Client) -> None:
     raise AdminError(f"unknown command {command}")
 
 
+ADD_EXAMPLE = (
+    "make backend-add NAME=otherserver-vllm "
+    "URL=https://vllm.otherserver.example.com TOKEN=... APP=vllm"
+)
+
+
+def _guess_app(url: str) -> str:
+    host = ""
+    try:
+        from urllib.parse import urlparse
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        host = ""
+    if host.startswith("vllm"):
+        return "vllm"
+    if host.startswith("llama"):
+        return "llama"
+    return ""
+
+
+def backend_add(env_file: str) -> None:
+    url = os.environ.get("URL", "").strip()
+    app = os.environ.get("APP", "").strip().lower()
+    name = os.environ.get("NAME", "").strip()
+    token = os.environ.get("TOKEN", "")
+    private = os.environ.get("PRIVATE", "auto").strip() or "auto"
+    if not url:
+        if not is_tty():
+            raise AdminError(f"URL and TOKEN are required.\nExample: {ADD_EXAMPLE}")
+        url = wizard_ask("OpenAI-compatible base URL (no path)", "")
+    if not app:
+        app = _guess_app(url)
+        if not app:
+            if not is_tty():
+                raise AdminError(f"APP=llama or APP=vllm is required.\nExample: {ADD_EXAMPLE}")
+            app = wizard_choose("Is this llama.cpp or vLLM?", ["llama", "vllm"], "vllm")
+    if app.startswith("llama"):
+        app = "llama"
+    elif app.startswith("vllm"):
+        app = "vllm"
+    else:
+        raise AdminError("APP must be llama or vllm")
+    if not name:
+        name = backends.name_from_url(url, app)
+        if is_tty():
+            name = wizard_ask("Provider name", name)
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)+", name):
+        raise AdminError("NAME must be lowercase words separated by hyphens, for example mrfusion-llama")
+    if name in {"llama", "vllm"}:
+        raise AdminError("NAME cannot be the bare provider llama or vllm")
+    if not token:
+        if not is_tty():
+            raise AdminError(f"TOKEN is required.\nExample: {ADD_EXAMPLE}")
+        token = wizard_ask("API token for this backend", "")
+    if not token:
+        raise AdminError("TOKEN is empty. The backend always requires one.")
+    write_backend_record(env_file, {
+        "name": name,
+        "app": app,
+        "url": url,
+        "model": os.environ.get("MODEL", "").strip(),
+        "private": private,
+        "source": "remote",
+        "token": token,
+    })
+    scope = "private" if backends.allow_private_network(url, private) else "public"
+    print(f"added {name}")
+    print(f"  url: {url}")
+    print(f"  app: {app}")
+    print(f"  network: {scope}")
+    print("  token: set")
+    print("Run make install so Bifrost registers this provider.")
+
+
+def backend_list(env_file: str) -> None:
+    specs = read_backend_store(env_file) or []
+    if not specs:
+        print("(no backends)")
+        return
+    for spec in specs:
+        scope = "private" if backends.allow_private_network(spec["url"], spec.get("private") or "auto") else "public"
+        token = "set" if spec.get("has_token") else "unset"
+        print(f"{spec['name']}  {spec.get('app')}  {scope}  token={token}  {spec.get('source') or 'remote'}")
+        print(f"  {spec.get('url')}")
+
+
+def backend_remove(env_file: str) -> None:
+    name = os.environ.get("NAME", "").strip()
+    if not name:
+        if not is_tty():
+            raise AdminError("NAME is required.\nExample: make backend-remove NAME=otherserver-vllm")
+        specs = read_backend_store(env_file) or []
+        if not specs:
+            raise AdminError("no backends")
+        name = wizard_choose("Remove which backend?", [spec["name"] for spec in specs])
+    known = _names(env_file)
+    if name not in known:
+        raise AdminError(f"no backend named {name}")
+    remove_backend_record(env_file, name)
+    print(f"removed {name}")
+    print("Run make install so Bifrost drops that provider.")
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         raise AdminError("missing command")
@@ -1154,6 +1328,15 @@ def main(argv: list[str]) -> int:
         client.provision()
     elif command == "models":
         client.print_models()
+    elif command == "backend-add":
+        backend_add(env_file)
+        return 0
+    elif command == "backend-list":
+        backend_list(env_file)
+        return 0
+    elif command == "backend-remove":
+        backend_remove(env_file)
+        return 0
     elif command in {"keys", "key-create", "key-list", "key-info", "key-extend", "key-topup", "key-revoke"}:
         _run_keys(command, client)
     else:

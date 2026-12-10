@@ -76,6 +76,16 @@ it and sends `Authorization: Bearer` on later requests. `GET /health`
 does not require the token. This service has no container health
 check, so `make wait` only checks that the container stays running.
 
+The model id is the alias, not the GGUF path. Leave
+`LLAMA_MODEL_ALIAS` blank and the server uses the filename in
+lowercase without `.gguf`
+(`Qwen4-35B-A3B-Abliterated-Q8_0.gguf` becomes
+`qwen4-35b-a3b-abliterated-q8_0`) when only one GGUF is on disk, or
+when `LLAMA_INITIAL_MODEL` points at one file. Set
+`LLAMA_MODEL_ALIAS` to choose the name yourself. Bifrost then lists
+it as `<host>-llama/<alias>`. After you change the alias, run
+`make install` so llama-server starts with it.
+
 ### API Documentation
 
 - [llama.cpp server API](https://github.com/ggml-org/llama.cpp/blob/master/docs/server/README.md)

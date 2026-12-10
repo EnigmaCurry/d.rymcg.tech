@@ -126,11 +126,13 @@ class ProvisionTests(unittest.TestCase):
             ("PUT", "/api/config"): lambda *_: (200, {}),
             ("GET", "/api/providers/llama"): missing,
             ("GET", "/api/providers/vllm"): missing,
+            ("GET", "/api/providers/local-llama"): missing,
+            ("GET", "/api/providers/local-vllm"): missing,
             ("POST", "/api/providers"): lambda *_: (200, {}),
-            ("GET", "/api/providers/llama/keys"): ok,
-            ("GET", "/api/providers/vllm/keys"): ok,
-            ("POST", "/api/providers/llama/keys"): lambda *_: (200, {}),
-            ("POST", "/api/providers/vllm/keys"): lambda *_: (200, {}),
+            ("GET", "/api/providers/local-llama/keys"): ok,
+            ("GET", "/api/providers/local-vllm/keys"): ok,
+            ("POST", "/api/providers/local-llama/keys"): lambda *_: (200, {}),
+            ("POST", "/api/providers/local-vllm/keys"): lambda *_: (200, {}),
         })
         client = admin.Client(transport, settings(vllm_has_token=True))
         buf = io.StringIO()
@@ -155,21 +157,24 @@ class ProvisionTests(unittest.TestCase):
         for body in creates:
             self.assertNotIn("keys", body)
             self.assertIs(body["network_config"]["allow_private_network"], True)
-        llama = next(body for body in creates if body["provider"] == "llama")
+        llama = next(body for body in creates if body["provider"] == "local-llama")
         self.assertEqual(llama["network_config"]["base_url"], "http://llama:8080")
         self.assertEqual(llama["custom_provider_config"]["base_provider_type"], "openai")
         self.assertIs(llama["custom_provider_config"]["is_key_less"], False)
-        vllm = next(body for body in creates if body["provider"] == "vllm")
-        self.assertNotIn("custom_provider_config", vllm)
-        llama_key = next(body for method, path, body, _auth in transport.calls if path == "/api/providers/llama/keys" and method == "POST")
+        self.assertIs(llama["network_config"]["allow_private_network"], True)
+        provider_posts = [auth for method, path, _body, auth in transport.calls if method == "POST" and path == "/api/providers"]
+        self.assertEqual(provider_posts, ["basic", "basic"])
+        vllm = next(body for body in creates if body["provider"] == "local-vllm")
+        self.assertEqual(vllm["custom_provider_config"]["base_provider_type"], "openai")
+        self.assertEqual(vllm["network_config"]["base_url"], "http://vllm:8000")
+        llama_key = next(body for method, path, body, _auth in transport.calls if path == "/api/providers/local-llama/keys" and method == "POST")
         self.assertEqual(llama_key["models"], ["*"])
         self.assertEqual(llama_key["value"], admin.PLACEHOLDER["llama"])
         self.assertNotIn("keys", llama_key)
-        vllm_key = next(body for method, path, body, _auth in transport.calls if path == "/api/providers/vllm/keys" and method == "POST")
+        vllm_key = next(body for method, path, body, _auth in transport.calls if path == "/api/providers/local-vllm/keys" and method == "POST")
         self.assertEqual(vllm_key["models"], ["*"])
         self.assertEqual(vllm_key["value"], admin.PLACEHOLDER["vllm"])
-        self.assertEqual(vllm_key["vllm_key_config"]["model_name"], "Qwen/Qwen3-0.6B")
-        self.assertEqual(vllm_key["vllm_key_config"]["url"], "http://vllm:8000")
+        self.assertNotIn("vllm_key_config", vllm_key)
 
     def test_keyless_llama_does_not_post_a_key(self):
         transport = FakeTransport({
@@ -192,8 +197,8 @@ class ProvisionTests(unittest.TestCase):
         buf = io.StringIO()
         with mock.patch.object(admin.time, "sleep"), redirect_stdout(buf):
             client.provision()
-        self.assertIn("BIFROST_LLAMA_API_TOKEN is empty", buf.getvalue())
-        self.assertIn("always requires LLAMA_API_TOKEN", buf.getvalue())
+        self.assertIn("local-llama has no API token", buf.getvalue())
+        self.assertIn("not registered", buf.getvalue())
         posted = [path for method, path, _body, _auth in transport.calls if method == "POST"]
         self.assertNotIn("/api/providers/llama/keys", posted)
         self.assertNotIn("/api/providers", posted)
@@ -217,9 +222,10 @@ class ProvisionTests(unittest.TestCase):
             }}),
             ("PUT", "/api/config"): lambda *_: (200, {}),
             ("GET", "/api/providers/llama"): lambda *_: (404, {}),
+            ("GET", "/api/providers/local-llama"): lambda *_: (404, {}),
             ("POST", "/api/providers"): lambda *_: (200, {}),
-            ("GET", "/api/providers/llama/keys"): lambda *_: (200, {"keys": []}),
-            ("POST", "/api/providers/llama/keys"): lambda *_: (200, {}),
+            ("GET", "/api/providers/local-llama/keys"): lambda *_: (200, {"keys": []}),
+            ("POST", "/api/providers/local-llama/keys"): lambda *_: (200, {}),
         })
         client = admin.Client(transport, settings(vllm_url="", log_retention_days=30))
         with mock.patch.object(admin.time, "sleep"), redirect_stdout(io.StringIO()):
@@ -254,7 +260,7 @@ class KeyTests(unittest.TestCase):
         self.assertIn("Create virtual key", text)
         self.assertIn("https://bifrost.example.com/v1/chat/completions", text)
         self.assertIn("Authorization: Bearer sk-bf-secret", text)
-        self.assertIn("llama/qwen4.gguf", text)
+        self.assertIn("local-llama/qwen4.gguf", text)
         self.assertNotIn("your-model", text)
         body = transport.calls[1][2]
         self.assertIs(body["calendar_aligned"], False)
@@ -300,11 +306,11 @@ class KeyTests(unittest.TestCase):
         client.backend_fetch = lambda provider, url: (200, '{"data":[{"id":"first.gguf"},{"id":"second.gguf"}]}')
         buf = io.StringIO()
         with redirect_stdout(buf):
-            client.create_key("bob", "7d", "1000000", "llama/second.gguf")
+            client.create_key("bob", "7d", "1000000", "local-llama/second.gguf")
         text = buf.getvalue()
-        self.assertIn('"model":"llama/second.gguf"', text)
+        self.assertIn('"model":"local-llama/second.gguf"', text)
         self.assertIn("models this key can use:", text)
-        self.assertIn("  llama/second.gguf", text)
+        self.assertIn("  local-llama/second.gguf", text)
         self.assertNotIn("first.gguf", text.split("models this key can use:", 1)[1])
 
     def test_models_target_lists_prefixed_names_or_the_failure(self):
@@ -318,8 +324,8 @@ class KeyTests(unittest.TestCase):
         with redirect_stdout(buf):
             client.print_models()
         text = buf.getvalue()
-        self.assertIn("llama: could not reach http://llama:8080/v1/models", text)
-        self.assertIn("vllm: not configured", text)
+        self.assertIn("local-llama: could not reach http://llama:8080/v1/models", text)
+        self.assertNotIn("vllm:", text)
 
     def test_backend_401_is_reported_and_vllm_names_are_prefixed(self):
         client = admin.Client(FakeTransport({}), settings(
@@ -329,7 +335,7 @@ class KeyTests(unittest.TestCase):
         ))
 
         def fetch(provider, url):
-            if provider == "llama":
+            if provider == "local-llama":
                 return 401, ""
             return 200, '{"data":[{"id":"Qwen/Qwen3"}]}'
 
@@ -339,8 +345,8 @@ class KeyTests(unittest.TestCase):
             names = client.listed_models()
             for line in client._discover_errors:
                 print(line, file=err)
-        self.assertEqual(names, ["vllm/Qwen/Qwen3", "vllm/served-name"])
-        self.assertIn("llama: 401 from http://llama:8080/v1/models", err.getvalue())
+        self.assertEqual(names, ["local-vllm/Qwen/Qwen3", "local-vllm/served-name"])
+        self.assertIn("local-llama: 401 from http://llama:8080/v1/models", err.getvalue())
         self.assertNotIn("token", err.getvalue().lower())
 
     def test_key_table_marks_expired_and_exhausted(self):
@@ -401,7 +407,7 @@ class KeyTests(unittest.TestCase):
             }),
         })
         client = admin.Client(transport, settings(llama_url="http://llama:8080", vllm_url="", vllm_model=""))
-        client.backend_fetch = lambda provider, url: (200, '{"data":[{"id":"qwen4.gguf"},{"id":"llama/already"}]}')
+        client.backend_fetch = lambda provider, url: (200, '{"data":[{"id":"qwen4.gguf"},{"id":"local-llama/already"}]}')
         prompts = []
 
         def choose(prompt, options, default=""):
@@ -422,8 +428,8 @@ class KeyTests(unittest.TestCase):
             admin._run_keys("key-create", client)
         self.assertEqual(prompts[0], ["1h", "12h", "1d", "7d", "30d", "custom"])
         self.assertIn("all", prompts[1])
-        self.assertIn("llama/qwen4.gguf", prompts[1])
-        self.assertIn("llama/already", prompts[1])
+        self.assertIn("local-llama/qwen4.gguf", prompts[1])
+        self.assertIn("local-llama/already", prompts[1])
         self.assertNotIn("qwen4.gguf", prompts[1])
         body = next(item[2] for item in transport.calls if item[0] == "POST")
         self.assertEqual(body["rate_limit"]["token_max_limit"], 1000000)
@@ -470,6 +476,9 @@ class KeyTests(unittest.TestCase):
         self.assertIn("make keys", proc.stdout)
         self.assertIn("make key-create", proc.stdout)
         self.assertIn("make models", proc.stdout)
+        self.assertIn("make backend-add", proc.stdout)
+        self.assertIn("make backend-list", proc.stdout)
+        self.assertIn("make backend-remove", proc.stdout)
 
     def test_extend_refuses_to_pass_the_year_window(self):
         anchor = datetime.now(timezone.utc) - timedelta(days=300)
@@ -517,6 +526,37 @@ class KeyTests(unittest.TestCase):
 
 
 class SecretFileTests(unittest.TestCase):
+    def test_backend_add_stores_a_remote_without_printing_the_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = Path(tmp) / ".env"
+            env.write_text("BIFROST_BACKENDS=\n")
+            secret = "remote-token-value"
+            buf = io.StringIO()
+            with mock.patch.dict(os.environ, {
+                "URL": "https://vllm.otherserver.example.com",
+                "APP": "vllm",
+                "NAME": "",
+                "TOKEN": secret,
+                "PRIVATE": "auto",
+            }, clear=False), mock.patch.object(admin, "is_tty", return_value=False), redirect_stdout(buf):
+                admin.backend_add(str(env))
+            text = buf.getvalue()
+            self.assertNotIn(secret, text)
+            self.assertIn("added otherserver-vllm", text)
+            self.assertIn("token: set", text)
+            self.assertEqual(admin.dotenv_get(str(env), "BIFROST_BACKENDS"), "otherserver-vllm")
+            self.assertEqual(
+                admin.dotenv_get(str(env), "BIFROST_BACKEND_OTHERSERVER_VLLM_URL"),
+                "https://vllm.otherserver.example.com",
+            )
+            self.assertEqual(
+                admin.dotenv_get(str(env), "BIFROST_BACKEND_OTHERSERVER_VLLM_TOKEN"),
+                secret,
+            )
+            blob = admin.dotenv_get(str(env), "BIFROST_BACKEND_TOKENS")
+            self.assertNotIn(secret, blob)
+            self.assertIn("OTHERSERVER_VLLM:", blob)
+
     def test_ensure_secrets_hides_values(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = Path(tmp) / ".env"
@@ -678,6 +718,61 @@ BIFROST_VALUES = {
 
 
 class RenderTests(unittest.TestCase):
+    def test_remote_provider_is_public_and_namespaced(self):
+        spec = {
+            "name": "otherserver-vllm",
+            "app": "vllm",
+            "url": "https://vllm.otherserver.example.com/v1",
+            "model": "Qwen/Qwen3",
+            "private": "auto",
+            "has_token": True,
+            "placeholder": "__BIFROST_BT_OTHERSERVER_VLLM__",
+        }
+        transport = FakeTransport({
+            ("GET", "/health"): lambda *_: (200, {}),
+            ("GET", "/api/session/is-auth-enabled"): lambda *_: (200, {
+                "is_auth_enabled": True,
+                "inference_auth_enforced": True,
+            }),
+            ("GET", "/api/config"): lambda *_: (200, {"client_config": {
+                "allow_direct_keys": False,
+                "log_retention_days": 7,
+            }}),
+            ("GET", "/api/providers/llama"): lambda *_: (200, {"name": "llama"}),
+            ("DELETE", "/api/providers/llama"): lambda *_: (200, {}),
+            ("GET", "/api/providers/vllm"): lambda *_: (404, {}),
+            ("GET", "/api/providers/otherserver-vllm"): lambda *_: (404, {}),
+            ("POST", "/api/providers"): lambda *_: (200, {}),
+            ("GET", "/api/providers/otherserver-vllm/keys"): lambda *_: (200, {"keys": []}),
+            ("POST", "/api/providers/otherserver-vllm/keys"): lambda *_: (200, {}),
+        })
+        client = admin.Client(transport, settings(
+            llama_url="",
+            vllm_url="",
+            backends=[spec],
+        ))
+        with mock.patch.object(admin.time, "sleep"), redirect_stdout(io.StringIO()):
+            client.provision()
+        created = next(body for method, path, body, auth in transport.calls if method == "POST" and path == "/api/providers")
+        posted_auth = next(auth for method, path, _body, auth in transport.calls if method == "POST" and path == "/api/providers")
+        self.assertEqual(posted_auth, "basic")
+        self.assertEqual(created["provider"], "otherserver-vllm")
+        self.assertEqual(created["network_config"]["base_url"], "https://vllm.otherserver.example.com")
+        self.assertIs(created["network_config"]["allow_private_network"], False)
+        self.assertEqual(created["custom_provider_config"]["base_provider_type"], "openai")
+        deleted = [path for method, path, _b, _a in transport.calls if method == "DELETE"]
+        self.assertIn("/api/providers/llama", deleted)
+        self.assertEqual(admin.backends.provider_name("mrfusion", "llama", "qwen4"), "mrfusion-llama-qwen4")
+        self.assertEqual(admin.backends.provider_name("mrfusion", "vllm"), "mrfusion-vllm")
+        self.assertEqual(admin.backends.name_from_url("https://vllm.otherserver.example.com", "vllm"), "otherserver-vllm")
+        self.assertTrue(admin.backends.is_private_url("http://llama:8080"))
+        self.assertTrue(admin.backends.is_private_url("http://192.168.1.9:8000"))
+        self.assertFalse(admin.backends.is_private_url("https://vllm.otherserver.example.com"))
+        self.assertEqual(
+            admin.backends.alias_from_filename("/models/qwen4/Qwen4-35B-A3B-Abliterated-Q8_0.gguf"),
+            "qwen4-35b-a3b-abliterated-q8_0",
+        )
+
     def test_config_always_generates_an_api_token(self):
         for path, var in (
             (ROOT / "vllm" / "Makefile", "VLLM_API_TOKEN"),
@@ -698,6 +793,8 @@ class RenderTests(unittest.TestCase):
         rendered = render(ROOT / "llama-cpp" / "docker-compose.instance.yaml", LLAMA_VALUES)
         self.assertIn("traefik.http.routers.", rendered)
         self.assertIn("LLAMA_API_KEY=${LLAMA_API_TOKEN}", rendered)
+        self.assertIn("LLAMA_MODEL_ALIAS=${LLAMA_MODEL_ALIAS}", rendered)
+        self.assertIn("--alias", rendered)
         blank = dict(LLAMA_VALUES, public_route="")
         self.assertIn("traefik.http.routers.", render(ROOT / "llama-cpp" / "docker-compose.instance.yaml", blank))
         self.assertIn("backup-volume.stop-during-backup=true", rendered)

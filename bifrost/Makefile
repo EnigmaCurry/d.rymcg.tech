@@ -14,6 +14,13 @@ config-hook:
 		${BIN}/reconfigure_auth ${ENV_FILE} BIFROST "Admin host authentication. Choose OAuth2 or mTLS, or leave the admin host limited to the IP allowlist." oauth,mtls \
 	) || ${BIN}/reconfigure ${ENV_FILE} BIFROST_ADMIN_ENABLED=false
 	@echo
+	@host_default="$${ROOT_DOMAIN%%.*}"; \
+	if [[ -z "$$host_default" || "$$host_default" == "example" || "$$host_default" == "localhost" ]]; then \
+		host_default="$${DOCKER_CONTEXT%%-*}"; \
+	fi; \
+	host_default="$${host_default:-local}"; \
+	${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_PROVIDER_HOST "Enter the host label for model names (clients send <label>-llama/<model>)" "$$host_default"
+	@echo
 	@echo "Bifrost v2.9.0 rejects log retention below 1 day. Omitting the field counts as 0."
 	@${BIN}/reconfigure_ask_validate_regex ${ENV_FILE} BIFROST_LOG_RETENTION_DAYS "Enter how many days to keep request logs (at least 1)" 7 '^[1-9][0-9]*$$'
 	@echo
@@ -35,6 +42,12 @@ config-hook:
 		ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_VLLM_URL "Enter the vLLM origin (for example http://vllm:8000), or leave blank"; \
 		ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_VLLM_MODEL "Enter the vLLM served model name (required when the URL is set)"; \
 		ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_VLLM_API_TOKEN "Enter the vLLM API token, or leave blank if vLLM has none"; \
+	fi
+	@echo
+	@if [[ -t 0 ]]; then \
+		while ${BIN}/confirm no "Add a remote backend (a llama.cpp or vLLM server on another host)?" "?"; do \
+			NAME= URL= TOKEN= APP= PRIVATE= MODEL= $(MAKE) --no-print-directory backend-add; \
+		done; \
 	fi
 	@echo
 	@echo "Join the same Docker network as llama.cpp and vLLM so Bifrost can reach their aliases."
@@ -76,10 +89,25 @@ key-create:
 	@export ENV_FILE="${ENV_FILE}" PROJECT_NAME="${PROJECT_NAME}" DOCKER_COMPOSE_FILE_ARGS="${DOCKER_COMPOSE_FILE_ARGS}" NAME="$(NAME)" TTL="$(TTL)" TOKENS="$(TOKENS)" MODELS="$(MODELS)"; \
 	python3 scripts/bifrost_admin.py key-create
 
-.PHONY: models # List routable model names (provider/model) for each backend
+.PHONY: models # List routable model names (<provider>/<model>) for each backend
+.PHONY: backend-add # Add a remote backend: URL=https://vllm.host.example.com TOKEN=... [NAME=host-vllm] [APP=vllm]
+.PHONY: backend-list # List backends without their tokens
+.PHONY: backend-remove # Remove a backend from the env file: NAME=host-vllm
 models:
 	@export ENV_FILE="${ENV_FILE}" PROJECT_NAME="${PROJECT_NAME}" DOCKER_COMPOSE_FILE_ARGS="${DOCKER_COMPOSE_FILE_ARGS}"; \
 	python3 scripts/bifrost_admin.py models
+
+backend-add:
+	@export ENV_FILE="${ENV_FILE}" NAME="$(NAME)" URL="$(URL)" TOKEN="$(TOKEN)" APP="$(APP)" PRIVATE="$(PRIVATE)" MODEL="$(MODEL)"; \
+	python3 scripts/bifrost_admin.py backend-add
+
+backend-list:
+	@export ENV_FILE="${ENV_FILE}"; \
+	python3 scripts/bifrost_admin.py backend-list
+
+backend-remove:
+	@export ENV_FILE="${ENV_FILE}" NAME="$(NAME)"; \
+	python3 scripts/bifrost_admin.py backend-remove
 
 .PHONY: key-list # List virtual keys without their secret values
 key-list:

@@ -281,8 +281,10 @@ class DiscoverTests(unittest.TestCase):
         self.assertNotIn(TOKEN, out.getvalue())
         self.assertNotIn(TOKEN, err.getvalue())
         self.assertIn("token copied", err.getvalue())
-        self.assertEqual(discover.dotenv_get(env_file, "BIFROST_LLAMA_URL"), "http://llama:8080")
-        self.assertEqual(discover.dotenv_get(env_file, "BIFROST_LLAMA_API_TOKEN"), TOKEN)
+        self.assertEqual(discover.dotenv_get(env_file, "BIFROST_BACKENDS"), "local-llama")
+        self.assertEqual(discover.dotenv_get(env_file, "BIFROST_BACKEND_LOCAL_LLAMA_URL"), "http://llama:8080")
+        self.assertEqual(discover.dotenv_get(env_file, "BIFROST_BACKEND_LOCAL_LLAMA_TOKEN"), TOKEN)
+        self.assertNotIn(TOKEN, err.getvalue())
 
     def test_apply_warns_when_a_public_backend_has_no_token(self):
         self._fixtures()
@@ -296,7 +298,7 @@ class DiscoverTests(unittest.TestCase):
         self.assertIn("always requires one, including on a public route", text)
         self.assertIn("LLAMA_API_TOKEN", text)
         self.assertNotIn("public route is still on", text)
-        self.assertEqual(discover.dotenv_get(env_file, "BIFROST_LLAMA_API_TOKEN"), "")
+        self.assertNotIn("local-llama", discover.dotenv_get(env_file, "BIFROST_BACKENDS"))
 
     def test_private_backend_without_network_offers_join_or_commands(self):
         self._fixtures()

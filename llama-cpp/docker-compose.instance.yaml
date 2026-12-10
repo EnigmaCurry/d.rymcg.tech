@@ -52,7 +52,12 @@
 
 #@ def llama_service(profile):
 #@   service = "llama-" + profile
-#@   env = ["LLAMA_API_KEY=${LLAMA_API_TOKEN}"]
+#@   env = [
+#@     "LLAMA_API_KEY=${LLAMA_API_TOKEN}",
+#@     "LLAMA_MODEL_ALIAS=${LLAMA_MODEL_ALIAS}",
+#@     "LLAMA_INITIAL_MODEL=${LLAMA_INITIAL_MODEL}",
+#@     "LLAMA_MODELS_PRESET_ENABLED=${LLAMA_MODELS_PRESET_ENABLED}",
+#@   ]
 #@   cmd = []
 #@   if image_variant != "server":
 #@     cmd.append("--server")
@@ -83,16 +88,14 @@
 #@   if ubatch_size.strip():
 #@     cmd.extend(["--ubatch-size", ubatch_size])
 #@   end
-#@   entrypoint = []
 #@   if models_preset_enabled.strip() == "true":
 #@     cmd.append("--models-preset")
 #@     cmd.append("/models/models.ini")
-#@     #! llama-server exits if the preset file is missing, and a fresh
-#@     #! volume has none until `make manage-model-configs`; create an
-#@     #! empty one, then run the image's own entrypoint:
-#@     image_entrypoint = {"server": "/app/llama-server", "full": "/app/tools.sh", "light": "/app/llama-cli"}[image_variant]
-#@     entrypoint = ["/bin/sh", "-c", '[ -e /models/models.ini ] || touch /models/models.ini; exec "$$0" "$$@"', image_entrypoint]
 #@   end
+#@   #! Compose turns $$ into $. The container then reads LLAMA_MODEL_ALIAS,
+#@   #! or derives one alias from the only GGUF under /models.
+#@   image_entrypoint = {"server": "/app/llama-server", "full": "/app/tools.sh", "light": "/app/llama-cli"}[image_variant]
+#@   entrypoint = ["/bin/sh", "-c", "set -eu; if [ \"$${LLAMA_MODELS_PRESET_ENABLED:-}\" = \"true\" ]; then [ -e /models/models.ini ] || touch /models/models.ini; fi; alias=\"$${LLAMA_MODEL_ALIAS:-}\"; if [ -z \"$$alias\" ] && [ -n \"$${LLAMA_INITIAL_MODEL:-}\" ]; then base=$$(basename \"$$LLAMA_INITIAL_MODEL\"); alias=$$(printf '%s' \"$$base\" | tr '[:upper:]' '[:lower:]'); alias=$${alias%.gguf}; fi; if [ -z \"$$alias\" ]; then files=$$(find /models -type f -iname '*.gguf' 2>/dev/null || true); count=0; one=; for f in $$files; do count=$$((count + 1)); one=$$f; done; if [ \"$$count\" = \"1\" ]; then base=$$(basename \"$$one\"); alias=$$(printf '%s' \"$$base\" | tr '[:upper:]' '[:lower:]'); alias=$${alias%.gguf}; fi; fi; if [ -n \"$$alias\" ]; then exec \"$$0\" \"$$@\" --alias \"$$alias\"; fi; exec \"$$0\" \"$$@\"", image_entrypoint]
 #@   if models_max.strip() and models_max.strip() != "0":
 #@     cmd.extend(["--models-max", models_max])
 #@   end

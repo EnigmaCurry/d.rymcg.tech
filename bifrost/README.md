@@ -60,46 +60,49 @@ does not ask for it.
 
 ### Backends
 
-Discovery looks at llama.cpp and vLLM env files for this Docker
-context and offers only instances whose containers are running. You
-pick one llama.cpp instance and one vLLM instance. Bifrost has a
-single URL for each. Stopped instances are counted, not listed. If
-nothing is running, you enter the origin by hand.
-
-A chosen instance that already has a backend network and alias is
-reached at `http://<alias>:<port>` (`http://llama:8080`,
-`http://vllm:8000`). If its public route is still on and it has no
-shared network, Bifrost uses `https://<its traefik host>`. If the
-public route is off and the instance is not on a shared network,
-`make config` offers to set the network and alias (default network
-`llm-backends`) in that instance's env file and prints the
-`make install` command to apply it. The API token is copied into
-`BIFROST_LLAMA_API_TOKEN` or `BIFROST_VLLM_API_TOKEN` and is not
-printed. Both servers always require that token, including when the
-public route is on. A blank token is not registered.
-
-For a private backend, set the same network on the backend and on
-Bifrost, turn its public route off, and keep its API token:
+Each llama.cpp or vLLM server is its own provider. The provider name
+is `<host>-llama` or `<host>-vllm`. When the instance is not
+`default`, the instance is added: `mrfusion-llama-qwen4`. Clients
+send that name, a slash, and the model id:
 
 ```
-LLAMA_BACKEND_NETWORK=llm-backends
-LLAMA_BACKEND_ALIAS=llama
-LLAMA_PUBLIC_ROUTE=false
-
-VLLM_BACKEND_NETWORK=llm-backends
-VLLM_BACKEND_ALIAS=vllm
-VLLM_PUBLIC_ROUTE=false
-
-BIFROST_BACKEND_NETWORK=llm-backends
-BIFROST_LLAMA_URL=http://llama:8080
-BIFROST_VLLM_URL=http://vllm:8000
-BIFROST_VLLM_MODEL=your-model
+mrfusion-llama/qwen4-35b-a3b-abliterated-q8_0
+mrfusion-vllm/Qwen/Qwen3
+otherserver-vllm/Qwen/Qwen3
 ```
 
-`BIFROST_VLLM_MODEL` is required when the vLLM URL is set. Use the
-name vLLM is serving. Clients send that name to Bifrost as
-`vllm/<id>`, and a llama.cpp model as `llama/<id>`. `make models`
-prints the names.
+`BIFROST_PROVIDER_HOST` is the `<host>` for servers on this machine.
+`make config` asks for it. The default is the first label of
+`ROOT_DOMAIN` (`mrfusion.example.com` becomes `mrfusion`).
+
+`make config` registers every llama.cpp and vLLM instance on this
+Docker context whose containers are running. Stopped instances are
+counted, not registered. A private backend is reached at
+`http://<alias>:<port>` on `BIFROST_BACKEND_NETWORK`. A public one is
+reached at its Traefik URL. The API token is copied and is not
+printed. A backend with no token is skipped.
+
+A server on another machine is a remote backend:
+
+```
+make backend-add URL=https://vllm.otherserver.example.com APP=vllm TOKEN=...
+make backend-list
+make backend-remove NAME=otherserver-vllm
+```
+
+`make backend-add` asks for the URL, llama.cpp or vLLM, the provider
+name (default from the URL host), and the token. The token is not
+printed. `make backend-list` shows the name, URL, and whether a token
+is set. Then run `make install`.
+
+Private URLs (a Docker name such as `llama`, or an RFC1918 address)
+are registered with Bifrost's private-network dialing. A public
+hostname is not. Those fields are sent with the admin login. Bifrost
+rejects them when dashboard auth is not in use.
+
+`make models` asks every backend for its model list and prints the
+names clients send, grouped by provider. An unreachable remote is a
+warning. The rest of the list is still printed.
 
 ## Install
 
@@ -128,8 +131,8 @@ make keys
 ```
 
 `make models` asks each configured backend for `/v1/models` and prints
-the names you send to Bifrost, prefixed with the provider (`llama/...`,
-`vllm/...`).
+the names you send to Bifrost, prefixed with the provider
+(`mrfusion-llama/...`, `otherserver-vllm/...`).
 
 ```
 make keys
@@ -145,7 +148,7 @@ a terminal, a missing argument fails and prints a full example.
 
 ```
 make key-create NAME=bob TTL=7d TOKENS=1000000
-make key-create NAME=bob TTL=12h TOKENS=500k MODELS=llama/model.gguf
+make key-create NAME=bob TTL=12h TOKENS=500k MODELS=mrfusion-llama/qwen4-35b-a3b-abliterated-q8_0
 make key-list
 make key-info NAME=bob
 make key-extend NAME=bob TTL=7d
@@ -157,7 +160,7 @@ YES=true make key-revoke NAME=bob
 `1d`, `7d`, `30d`, or a custom value such as `30m` or `4w`; the
 default is `7d`), then the token budget (default `1000000`; `500k` and
 `1M` are accepted), then the models. The model list is every routable
-name (`llama/<id>`, `vllm/<id>`), plus `all`, which is the default.
+name (`<host>-llama/<id>`, `<host>-vllm/<id>`), plus `all`, which is the default.
 It prints a summary, creates the key, and prints the key once. The
 curl example uses the first model this key may call, or the first
 discovered model when the key allows every model, and the models that
@@ -185,7 +188,7 @@ Send the virtual key as a bearer token:
 curl -sS "https://BIFROST_TRAEFIK_HOST/v1/chat/completions" \
   -H "Authorization: Bearer sk-bf-..." \
   -H "Content-Type: application/json" \
-  -d '{"model":"llama/model.gguf","messages":[{"role":"user","content":"Hello"}]}'
+  -d '{"model":"mrfusion-llama/qwen4-35b-a3b-abliterated-q8_0","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
 `x-bf-vk: sk-bf-...` is also accepted. A key over its budget gets
