@@ -20,10 +20,14 @@ url_param() {
 url_encode_reserved() {
     ## Percent-encode characters that would break the comma-separated URL list
     ## or the query string when a value is interpolated into a notification URL.
+    ## A raw ';' makes Go's net/url drop the whole query parameter (since Go
+    ## 1.17), and shoutrrr only splits recipients on ',', so treat ';' as a
+    ## recipient separator.
     local s="$1"
     s="${s//%/%25}"
     s="${s//&/%26}"
     s="${s//#/%23}"
+    s="${s//;/,}"
     s="${s//,/%2C}"
     s="${s//+/%2B}"
     printf '%s' "$s"
@@ -269,7 +273,7 @@ configure_notifications() {
             SENDER_DEFAULT=${SENDER_DEFAULT:-${PROJECT_INSTANCE//_/\-}@${ROOT_DOMAIN}}
             RECIPIENT_DEFAULT=${RECIPIENT_DEFAULT:-$(url_param toAddresses "${EXAMPLE_URLS}")}
             ask_no_blank "Enter the sender email address" SENDER_ADDRESS "${SENDER_DEFAULT}"
-            ask_no_blank "Enter the recipient email address" RECIPIENT_ADDRESS "${RECIPIENT_DEFAULT}"
+            ask_no_blank "Enter the recipient email address (comma-separated for multiple)" RECIPIENT_ADDRESS "${RECIPIENT_DEFAULT}"
             ${BIN}/reconfigure ${ENV_FILE} "BACKUP_NOTIFICATION_URLS=smtp://postfix-relay-postfix-relay-1:587/?fromAddress=$(url_encode_reserved "${SENDER_ADDRESS}")&toAddresses=$(url_encode_reserved "${RECIPIENT_ADDRESS}")&useStartTLS=false"
             ;;
         "Yes, via webhook.")
