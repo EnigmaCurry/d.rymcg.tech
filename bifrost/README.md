@@ -23,16 +23,19 @@ UI. It then looks for llama.cpp and vLLM env files for the current
 Docker context (`llama-cpp/.env_{DOCKER_CONTEXT}_*` and
 `vllm/.env_{DOCKER_CONTEXT}_*`, or the same paths under `DRT_ENV_DIR`).
 Only instances whose containers are actually running are offered.
-That is a `docker ps` match on the compose project name (`llama-cpp`
-or `llama-cpp_<instance>`, and the same for `vllm`) or on the
-env-file label compose recorded. Stopped configs are not listed; config
-prints how many were skipped. If none are running, it says so and asks
-for the origin by hand. Editor backups (a trailing `~`, `.bak`,
-`.orig`, `.swp`) are ignored. Pick one running llama.cpp instance and
-one running vLLM instance, or enter the origins by hand. The chosen
-API token is copied into the Bifrost env file and is not printed. Only
-one instance of each backend can be registered; Bifrost has a single
-URL for each.
+`docker ps` (not `docker ps -a`) counts a container when its compose
+project name is exactly `llama-cpp` or `llama-cpp_<instance>` (and the
+same for `vllm`), or when the env-file label is the full path
+`.../<project>/.env_<context>_<instance>` and `working_dir` or
+`config_files` also points at that project directory. The env-file
+basename is not enough: Bifrost's default env file has the same name
+as vLLM's. Stopped configs are not listed; config prints how many were
+skipped. If none are running, it says so and asks for the origin by
+hand. Editor backups (a trailing `~`, `.bak`, `.orig`, `.swp`) are
+ignored. Pick one running llama.cpp instance and one running vLLM
+instance, or enter the origins by hand. The chosen API token is copied
+into the Bifrost env file and is not printed. Only one instance of
+each backend can be registered; Bifrost has a single URL for each.
 
 If the chosen instance has `*_BACKEND_NETWORK` and `*_BACKEND_ALIAS`,
 Bifrost uses `http://<alias>:<port>`. Otherwise, if its public route is

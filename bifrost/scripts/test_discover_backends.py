@@ -2,7 +2,6 @@
 """Fixture tests for llama.cpp and vLLM instance discovery."""
 
 import io
-import json
 import os
 import subprocess
 import sys
@@ -131,37 +130,112 @@ class DiscoverTests(unittest.TestCase):
         found = discover.discover(self.root, "lab")
         self.assertEqual([item.instance for item in found], ["inkling"])
 
-    def test_running_marks_match_project_or_env_file(self):
+    def _up(self, project, working_dir, config_files, environment_file):
+        return discover.RunningContainer(project, working_dir, config_files, environment_file)
+
+    def test_running_marks_require_project_or_full_env_path(self):
         self._fixtures()
         found = discover.discover(self.root, "lab")
-        discover.mark_running(found, {("llama-cpp", "")}, "lab")
+        discover.mark_running(found, [self._up("llama-cpp", "", "", "")], "lab")
         by_instance = {item.instance: item.running for item in found if item.kind == "llama"}
         self.assertEqual(by_instance, {"default": "yes", "my_gpu": "no"})
-        discover.mark_running(found, {("other-name", ".env_lab_my_gpu")}, "lab")
+        # A basename, or a project that only shares a prefix, is not a match.
+        discover.mark_running(found, [self._up("llama-cpp_my", "/repo/llama-cpp", "", ".env_lab_my_gpu")], "lab")
+        by_instance = {item.instance: item.running for item in found if item.kind == "llama"}
+        self.assertEqual(by_instance["my_gpu"], "no")
+        discover.mark_running(
+            found,
+            [self._up(
+                "",
+                "/repo/llama-cpp",
+                "/repo/llama-cpp/docker-compose.yaml,/repo/llama-cpp/docker-compose.override.yaml",
+                "/repo/llama-cpp/.env_lab_my_gpu",
+            )],
+            "lab",
+        )
         by_instance = {item.instance: item.running for item in found if item.kind == "llama"}
         self.assertEqual(by_instance, {"default": "no", "my_gpu": "yes"})
         discover.mark_running(found, None, "lab")
         self.assertTrue(all(item.running == "unknown" for item in found))
 
-    def test_ps_json_reads_compose_labels(self):
-        line = json.dumps({
-            "Names": "vllm_inkling-vllm-1",
-            "State": "running",
-            "Labels": ",".join([
-                "com.docker.compose.project=vllm_inkling",
-                "com.docker.compose.project.environment_file=/home/ryan/vllm/.env_mrfusion-docker-nvidia_inkling",
-                "com.docker.compose.service=vllm",
-            ]),
-        })
-        parsed = discover.parse_running_ps([line, "not-json", ""])
-        self.assertEqual(parsed, {("vllm_inkling", ".env_mrfusion-docker-nvidia_inkling")})
+    def test_bifrost_default_env_does_not_mark_vllm_default_running(self):
+        ctx = "mrfusion-docker-nvidia"
+        write_env(self.root / "vllm" / f".env_{ctx}_default", "VLLM_PUBLIC_ROUTE=true\nVLLM_TRAEFIK_HOST=vllm.example.com\n")
+        write_env(self.root / "vllm" / f".env_{ctx}_inkling", "VLLM_PUBLIC_ROUTE=true\nVLLM_TRAEFIK_HOST=inkling.example.com\n")
+        write_env(self.root / "llama-cpp" / f".env_{ctx}_qwen4", "LLAMA_PUBLIC_ROUTE=true\nLLAMA_TRAEFIK_HOST=llama.example.com\n")
+        write_env(self.root / "llama-cpp" / f".env_{ctx}_default", "LLAMA_PUBLIC_ROUTE=true\nLLAMA_TRAEFIK_HOST=llama-default.example.com\n")
+        found = discover.discover(self.root, ctx)
+        home = "/home/ryan/d.rymcg.tech"
+        running = [
+            self._up(
+                "bifrost",
+                f"{home}/bifrost",
+                f"{home}/bifrost/docker-compose.yaml",
+                f"{home}/bifrost/.env_{ctx}_default",
+            ),
+            self._up(
+                "llama-cpp_qwen4",
+                f"{home}/llama-cpp",
+                f"{home}/llama-cpp/docker-compose.yaml",
+                f"{home}/llama-cpp/.env_{ctx}_qwen4",
+            ),
+        ]
+        parsed = discover.parse_running_ps([
+            "\t".join([item.project, item.working_dir, item.config_files, item.environment_file])
+            for item in running
+        ])
+        self.assertEqual(parsed, running)
+        discover.mark_running(found, parsed, ctx)
+        vllm = {item.instance: item.running for item in found if item.kind == "vllm"}
+        llama = {item.instance: item.running for item in found if item.kind == "llama"}
+        self.assertEqual(vllm, {"default": "no", "inkling": "no"})
+        self.assertEqual(llama, {"qwen4": "yes", "default": "no"})
+        seen: list[list[str]] = []
+        discover._choose = lambda prompt, options: seen.append(options) or "qwen4"
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self.assertIsNone(discover._select("vllm", found))
+            picked = discover._select("llama", found)
+        self.assertEqual(picked.instance, "qwen4")
+        self.assertEqual(seen, [["enter by hand", "qwen4"]])
+        text = err.getvalue()
+        self.assertIn("No running vLLM instances found. 2 configured but not running, skipped.", text)
+        self.assertIn("1 configured but not running, skipped.", text)
+        self.assertIn("instance=qwen4", text)
+        self.assertNotIn("instance=default", text)
+        self.assertNotIn("instance=inkling", text)
+        # Same env basename under the vllm directory, but the container's
+        # working directory is bifrost, so it still is not vllm.
+        discover.mark_running(found, [self._up(
+            "bifrost",
+            f"{home}/bifrost",
+            f"{home}/bifrost/docker-compose.yaml",
+            f"{home}/vllm/.env_{ctx}_default",
+        )], ctx)
+        vllm_default = next(item for item in found if item.kind == "vllm" and item.instance == "default")
+        self.assertEqual(vllm_default.running, "no")
+
+    def test_ps_line_reads_compose_labels(self):
+        line = "\t".join([
+            "vllm_inkling",
+            "/home/ryan/d.rymcg.tech/vllm",
+            "/home/ryan/d.rymcg.tech/vllm/docker-compose.yaml,/home/ryan/d.rymcg.tech/vllm/docker-compose.override.yaml",
+            "/home/ryan/d.rymcg.tech/vllm/.env_mrfusion-docker-nvidia_inkling",
+        ])
+        parsed = discover.parse_running_ps([line, "\t\t\t", ""])
+        self.assertEqual(parsed, [discover.RunningContainer(
+            "vllm_inkling",
+            "/home/ryan/d.rymcg.tech/vllm",
+            "/home/ryan/d.rymcg.tech/vllm/docker-compose.yaml,/home/ryan/d.rymcg.tech/vllm/docker-compose.override.yaml",
+            "/home/ryan/d.rymcg.tech/vllm/.env_mrfusion-docker-nvidia_inkling",
+        )])
 
     def test_picker_offers_only_running_instances(self):
         self._fixtures()
         write_env(self.root / "vllm" / ".env_lab_inkling", "VLLM_PUBLIC_ROUTE=true\nVLLM_TRAEFIK_HOST=inkling.example.com\n")
         write_env(self.root / "vllm" / ".env_lab_inkling_comfyui~", "VLLM_TRAEFIK_HOST=nope.example.com\n")
         found = discover.discover(self.root, "lab")
-        discover.mark_running(found, {("vllm_inkling", ".env_lab_inkling")}, "lab")
+        discover.mark_running(found, [self._up("vllm_inkling", "/repo/vllm", "/repo/vllm/docker-compose.yaml", "/repo/vllm/.env_lab_inkling")], "lab")
         chosen: list[list[str]] = []
 
         def fake_choose(prompt, options):
@@ -184,7 +258,7 @@ class DiscoverTests(unittest.TestCase):
     def test_picker_skips_when_nothing_is_running(self):
         self._fixtures()
         found = discover.discover(self.root, "lab")
-        discover.mark_running(found, set(), "lab")
+        discover.mark_running(found, [], "lab")
         called = []
         discover._choose = lambda prompt, options: called.append(options) or "default"
         err = io.StringIO()

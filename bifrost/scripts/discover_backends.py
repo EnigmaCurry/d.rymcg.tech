@@ -9,7 +9,6 @@ URL for llama.cpp and a single URL for vLLM.
 
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import sys
@@ -185,58 +184,84 @@ def join_commands(backend: Backend, network: str, alias: str) -> list[str]:
     ]
 
 
-def _labels(record: dict) -> dict[str, str]:
-    raw = record.get("Labels", record.get("labels"))
-    if isinstance(raw, dict):
-        return {str(key): str(value) for key, value in raw.items()}
-    if not isinstance(raw, str) or not raw.strip():
-        return {}
-    labels: dict[str, str] = {}
-    for part in raw.split(","):
-        if "=" not in part:
-            continue
-        key, value = part.split("=", 1)
-        labels[key] = value
-    return labels
+@dataclass(frozen=True)
+class RunningContainer:
+    """Labels from one running container. `docker ps` without `-a`."""
+
+    project: str
+    working_dir: str
+    config_files: str
+    environment_file: str
 
 
-def parse_running_ps(lines: list[str]) -> set[tuple[str, str]]:
-    """`(compose project, env-file basename)` for each running container.
+# Tab-separated so config_files can keep its commas. These are the labels
+# compose writes: project is d.ry's --project-name, working_dir is the
+# directory compose was run in, config_files is the compose file list,
+# environment_file is the absolute --env-file path.
+_PS_FORMAT = (
+    '{{.Label "com.docker.compose.project"}}'
+    '\t{{.Label "com.docker.compose.project.working_dir"}}'
+    '\t{{.Label "com.docker.compose.project.config_files"}}'
+    '\t{{.Label "com.docker.compose.project.environment_file"}}'
+)
 
-    `docker ps` without `-a` is only containers in the running state.
-    d.ry names the compose project `<directory>` for the default instance
-    and `<directory>_<instance>` otherwise (`vllm`, `vllm_inkling`). The
-    env-file label is the `--env-file` path compose recorded.
-    """
-    found: set[tuple[str, str]] = set()
+
+def parse_running_ps(lines: list[str]) -> list[RunningContainer]:
+    found: list[RunningContainer] = []
     for line in lines:
-        text = line.strip()
-        if not text:
+        if not line.strip():
             continue
-        try:
-            record = json.loads(text)
-        except json.JSONDecodeError:
+        parts = line.split("\t")
+        parts += [""] * (4 - len(parts))
+        project, working_dir, config_files, environment_file = (part.strip() for part in parts[:4])
+        if not project and not environment_file:
             continue
-        if not isinstance(record, dict):
-            continue
-        labels = _labels(record)
-        project = labels.get("com.docker.compose.project", "").strip()
-        env_file = Path(labels.get("com.docker.compose.project.environment_file", "")).name
-        if project or env_file:
-            found.add((project, env_file))
+        found.append(RunningContainer(project, working_dir, config_files, environment_file))
     return found
 
 
-def container_is_running(backend: Backend, running: set[tuple[str, str]], context: str) -> bool:
-    expected_env = f".env_{context}_{backend.instance}"
-    expected_project = backend.compose_project()
-    for project, env_file in running:
-        if project == expected_project or env_file == expected_env:
+def _path_is_project_dir(path: str, project_dir: str) -> bool:
+    text = path.strip().rstrip("/")
+    return bool(text) and Path(text).name == project_dir
+
+
+def _config_files_in_project(config_files: str, project_dir: str) -> bool:
+    for part in config_files.split(","):
+        text = part.strip().rstrip("/")
+        if text and Path(text).parent.name == project_dir:
             return True
     return False
 
 
-def mark_running(backends: list[Backend], running: set[tuple[str, str]] | None, context: str) -> None:
+def _env_file_is_this_project(container: RunningContainer, backend: Backend, context: str) -> bool:
+    """Full env path under this project directory, confirmed by working_dir or config_files.
+
+    Basename alone is not enough: bifrost and vllm both have
+    `.env_<context>_default`.
+    """
+    env_file = container.environment_file.strip()
+    if not env_file:
+        return False
+    env_path = Path(env_file)
+    expected_name = f".env_{context}_{backend.instance}"
+    if env_path.name != expected_name or env_path.parent.name != backend.project:
+        return False
+    return _path_is_project_dir(container.working_dir, backend.project) or _config_files_in_project(
+        container.config_files, backend.project
+    )
+
+
+def container_is_running(backend: Backend, running: list[RunningContainer], context: str) -> bool:
+    expected_project = backend.compose_project()
+    for container in running:
+        if container.project == expected_project:
+            return True
+        if _env_file_is_this_project(container, backend, context):
+            return True
+    return False
+
+
+def mark_running(backends: list[Backend], running: list[RunningContainer] | None, context: str) -> None:
     """running is None when Docker could not be asked."""
     for backend in backends:
         if running is None:
@@ -247,10 +272,10 @@ def mark_running(backends: list[Backend], running: set[tuple[str, str]] | None, 
             backend.running = "no"
 
 
-def running_containers() -> set[tuple[str, str]] | None:
+def running_containers() -> list[RunningContainer] | None:
     try:
         proc = subprocess.run(
-            ["docker", "ps", "--format", "{{json .}}"],
+            ["docker", "ps", "--format", _PS_FORMAT],
             capture_output=True,
             text=True,
             timeout=15,
