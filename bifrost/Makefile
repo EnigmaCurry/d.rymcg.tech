@@ -10,7 +10,8 @@ config-hook:
 	@echo
 	@${BIN}/confirm $$([[ "$$(${BIN}/dotenv -f ${ENV_FILE} get BIFROST_ADMIN_ENABLED)" == "true" ]] && echo yes || echo no) "Expose the Bifrost admin UI on its own hostname" "?" && ( \
 		${BIN}/reconfigure ${ENV_FILE} BIFROST_ADMIN_ENABLED=true; \
-		${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_ADMIN_TRAEFIK_HOST "Enter the Bifrost admin domain name" bifrost-admin${INSTANCE_URL_SUFFIX}.${ROOT_DOMAIN} \
+		${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_ADMIN_TRAEFIK_HOST "Enter the Bifrost admin domain name" bifrost-admin${INSTANCE_URL_SUFFIX}.${ROOT_DOMAIN}; \
+		${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_ADMIN_IP_SOURCERANGE "Enter the CIDR allowlist for the admin host only (0.0.0.0/0 allows any source; narrow this)" 0.0.0.0/0 \
 	) || ${BIN}/reconfigure ${ENV_FILE} BIFROST_ADMIN_ENABLED=false
 	@echo
 	@echo "llama.cpp is optional. Leave the URL blank to skip it."
@@ -32,7 +33,7 @@ config-hook:
 
 .PHONY: override-hook
 override-hook:
-	@${BIN}/docker_compose_override ${ENV_FILE} project=:bifrost instance=@BIFROST_INSTANCE traefik_host=@BIFROST_TRAEFIK_HOST ip_sourcerange=@BIFROST_IP_SOURCERANGE oauth2=BIFROST_OAUTH2 authorized_group=BIFROST_OAUTH2_AUTHORIZED_GROUP enable_mtls_auth=BIFROST_MTLS_AUTH mtls_authorized_certs=BIFROST_MTLS_AUTHORIZED_CERTS traefik_entrypoint=BIFROST_TRAEFIK_ENTRYPOINT admin_enabled=BIFROST_ADMIN_ENABLED admin_host=@BIFROST_ADMIN_TRAEFIK_HOST backend_network=BIFROST_BACKEND_NETWORK backend_alias=BIFROST_BACKEND_ALIAS
+	@${BIN}/docker_compose_override ${ENV_FILE} project=:bifrost instance=@BIFROST_INSTANCE traefik_host=@BIFROST_TRAEFIK_HOST ip_sourcerange=@BIFROST_IP_SOURCERANGE admin_ip_sourcerange=@BIFROST_ADMIN_IP_SOURCERANGE oauth2=BIFROST_OAUTH2 authorized_group=BIFROST_OAUTH2_AUTHORIZED_GROUP enable_mtls_auth=BIFROST_MTLS_AUTH mtls_authorized_certs=BIFROST_MTLS_AUTHORIZED_CERTS traefik_entrypoint=BIFROST_TRAEFIK_ENTRYPOINT admin_enabled=BIFROST_ADMIN_ENABLED admin_host=@BIFROST_ADMIN_TRAEFIK_HOST backend_network=BIFROST_BACKEND_NETWORK backend_alias=BIFROST_BACKEND_ALIAS
 
 .PHONY: ensure-secrets # Generate the admin password and setup token when they are blank
 ensure-secrets:

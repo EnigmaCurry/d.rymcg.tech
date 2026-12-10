@@ -415,7 +415,8 @@ BIFROST_VALUES = {
     "instance": "default",
     "traefik_host": "${BIFROST_TRAEFIK_HOST}",
     "traefik_entrypoint": "websecure",
-    "ip_sourcerange": "0.0.0.0/0",
+    "ip_sourcerange": "10.1.0.0/16",
+    "admin_ip_sourcerange": "192.168.50.0/24",
     "oauth2": "false",
     "authorized_group": "",
     "enable_mtls_auth": "false",
@@ -479,6 +480,8 @@ class RenderTests(unittest.TestCase):
         self.assertIn("PathPrefix(`/v1`)", rendered)
         self.assertNotIn("bifrost-admin", rendered)
         self.assertNotIn("basicauth", rendered)
+        self.assertNotIn("192.168.50.0/24", rendered)
+        self.assertIn("bifrost-default-bifrost-ipallowlist.ipallowlist.sourcerange=10.1.0.0/16", rendered)
         self.assertNotIn("PathPrefix(`/api`)", rendered)
         self.assertNotIn("forward-auth@docker", rendered)
         admin_on = dict(BIFROST_VALUES, admin_enabled="true", oauth2="true", authorized_group="ops", backend_network="llm-backends")
@@ -488,6 +491,18 @@ class RenderTests(unittest.TestCase):
         self.assertIn("${BIFROST_ADMIN_TRAEFIK_HOST}", rendered)
         self.assertIn("forward-auth@docker", rendered)
         self.assertNotIn("basicauth", rendered)
+        public_allow = "bifrost-default-bifrost-ipallowlist.ipallowlist.sourcerange=10.1.0.0/16"
+        admin_allow = "bifrost-default-bifrost-admin-ipallowlist.ipallowlist.sourcerange=192.168.50.0/24"
+        self.assertIn(public_allow, rendered)
+        self.assertIn(admin_allow, rendered)
+        public_mw = next(line for line in rendered.splitlines() if "routers.bifrost-default-bifrost.middlewares=" in line)
+        admin_mw = next(line for line in rendered.splitlines() if "routers.bifrost-default-bifrost-admin.middlewares=" in line)
+        self.assertIn("bifrost-default-bifrost-ipallowlist", public_mw)
+        self.assertNotIn("bifrost-admin", public_mw)
+        self.assertNotIn("192.168.50.0/24", public_mw)
+        self.assertIn("bifrost-default-bifrost-admin-ipallowlist", admin_mw)
+        self.assertNotIn("bifrost-default-bifrost-ipallowlist", admin_mw)
+        self.assertNotIn("10.1.0.0/16", admin_mw)
         api_rule = next(line for line in rendered.splitlines() if "PathPrefix(`/v1`)" in line)
         self.assertNotIn("forward-auth", api_rule)
         self.assertIn("external: true", rendered)

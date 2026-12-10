@@ -11,6 +11,7 @@
 #@ traefik_host = data.values.traefik_host
 #@ traefik_entrypoint = data.values.traefik_entrypoint
 #@ ip_sourcerange = data.values.ip_sourcerange
+#@ admin_ip_sourcerange = data.values.admin_ip_sourcerange
 #@ enable_oauth2 = data.values.oauth2 == "true"
 #@ authorized_group = data.values.authorized_group
 #@ enable_mtls_auth = data.values.enable_mtls_auth == "true"
@@ -47,7 +48,7 @@
 #@   labels.append("traefik.http.routers.{}.entrypoints={}".format(admin_router, traefik_entrypoint))
 #@   labels.append("traefik.http.routers.{}.service={}".format(admin_router, api_router))
 #@   middlewares.append("{}-ipallowlist".format(admin_router))
-#@   labels.append("traefik.http.middlewares.{}-ipallowlist.ipallowlist.sourcerange={}".format(admin_router, ip_sourcerange))
+#@   labels.append("traefik.http.middlewares.{}-ipallowlist.ipallowlist.sourcerange={}".format(admin_router, admin_ip_sourcerange))
 #@   if enable_oauth2:
 #@     oauth2_mw = "{}-oauth2".format(admin_router)
 #@     oauth2_errors_mw = "{}-oauth2-errors".format(admin_router)

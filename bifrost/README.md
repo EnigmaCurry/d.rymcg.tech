@@ -38,8 +38,9 @@ Only `/v1` is routed on `BIFROST_TRAEFIK_HOST`:
 Host(`BIFROST_TRAEFIK_HOST`) && PathPrefix(`/v1`)
 ```
 
-`BIFROST_IP_SOURCERANGE` is the allowlist on that router (default
-`0.0.0.0/0`). The virtual key is the credential. Send it as
+`BIFROST_IP_SOURCERANGE` is the allowlist on that router only (default
+`0.0.0.0/0`). It is not applied to the admin host. The virtual key is
+the credential. Send it as
 `Authorization: Bearer sk-bf-...` or `x-bf-vk`. Admin paths are not on
 this host: `/`, `/api`, `/login`, `/ws`, `/metrics`, and `/health` do
 not match the router, so Traefik does not forward them.
@@ -164,8 +165,13 @@ Tokens are prompt plus completion. Bifrost adds
 `BIFROST_ADMIN_ENABLED` defaults to `false`. Set it to `true` and set
 `BIFROST_ADMIN_TRAEFIK_HOST` to publish a second router for the UI,
 `/api`, `/ws`, and `/metrics`. That router is limited to OAuth2
-forward-auth and an optional group, mTLS, and the IP allowlist. Keys
-are still issued with the make targets.
+forward-auth and an optional group, mTLS, and
+`BIFROST_ADMIN_IP_SOURCERANGE`. That allowlist is its own Traefik
+middleware. It does not apply to `/v1`, and `BIFROST_IP_SOURCERANGE`
+does not apply here. The default is `0.0.0.0/0`, which allows any
+source; narrow it (for example `192.168.1.0/24`) before you publish
+the admin host. `make config` asks for the range when the admin host
+is enabled. Keys are still issued with the make targets.
 
 ## Limits
 
