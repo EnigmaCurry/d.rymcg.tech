@@ -716,8 +716,12 @@ confirm() {
     fi
 
     local default=$1; local prompt=$2; local question=${3:-". Proceed?"}
+    ## The prompt already asks a question. Do not append a second "?".
+    if [[ "$prompt" == *"?"* && ( "$question" == "?" || "$question" == ". Proceed?" ) ]]; then
+        question=""
+    fi
 
-    check_var default prompt question
+    check_var default prompt
 
     if [[ -f ${BIN}/script-wizard ]]; then
         ## Check if script-wizard is installed, and prefer to use that:

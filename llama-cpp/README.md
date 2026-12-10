@@ -28,11 +28,34 @@ Set `LLAMA_IMAGE_TAG` to pin the image to a specific release (e.g.,
 
 ### Authentication and Authorization
 
-You may add an API token to secure your service by setting
-`LLAMA_API_TOKEN` in the `.env_{CONTEXT}_{INSTANCE}` file.
+`LLAMA_API_TOKEN` is required. llama-server reads it as `LLAMA_API_KEY`
+and checks `Authorization: Bearer <token>` on API requests, including
+from the Docker network. Traefik does not check this token. The public
+route still uses the IP allowlist, and HTTP basic auth, OAuth2, or
+mTLS when you turn those on.
+
+`make config` generates a token when `LLAMA_API_TOKEN` is empty and
+keeps one that is already set. `make install` stops until it is set.
+An existing install with a blank token stops on the next `make
+install`. Run `make config`, or `make reconfigure
+var=LLAMA_API_TOKEN=...`, then `make install` again.
 
 See [AUTH.md](../AUTH.md) for information on adding external
 authentication on top of your app.
+
+### Gateway lockdown
+
+`LLAMA_PUBLIC_ROUTE` defaults to `true`. Blank counts as true and keeps
+the Traefik routers, including the web UI. `false`, `0`, or `no`
+removes every Traefik label. The API token is required either way.
+The container stays on its compose network, and on
+`LLAMA_BACKEND_NETWORK` when that is set.
+
+`LLAMA_BACKEND_NETWORK` joins an extra Docker network. `make install`
+creates it when the name is set. `LLAMA_BACKEND_ALIAS` (default
+`llama`) is the DNS name on that network, and only there. Point
+[Bifrost](../bifrost#readme) at `http://llama:8080`. `make config`
+in bifrost copies `LLAMA_API_TOKEN` into that backend's record.
 
 ## Install
 
@@ -45,6 +68,23 @@ make install
 llama.cpp server provides an OpenAI-compatible REST API and includes a
 built-in web UI for model selection and chat. Access the web UI at
 `https://{LLAMA_TRAEFIK_HOST}`.
+
+The page loads without the API token. Chat does not. When the UI
+reports that the API key is missing or invalid, open Settings, then
+General, and paste `LLAMA_API_TOKEN` into API Key. The browser stores
+it and sends `Authorization: Bearer` on later requests. `GET /health`
+does not require the token. This service has no container health
+check, so `make wait` only checks that the container stays running.
+
+The model id is the alias, not the GGUF path. Leave
+`LLAMA_MODEL_ALIAS` blank and the server uses the filename in
+lowercase without `.gguf`
+(`Qwen4-35B-A3B-Abliterated-Q8_0.gguf` becomes
+`qwen4-35b-a3b-abliterated-q8_0`) when only one GGUF is on disk, or
+when `LLAMA_INITIAL_MODEL` points at one file. Set
+`LLAMA_MODEL_ALIAS` to choose the name yourself. Bifrost then lists
+it as `<host>-llama/<alias>`. After you change the alias, run
+`make install` so llama-server starts with it.
 
 ### API Documentation
 

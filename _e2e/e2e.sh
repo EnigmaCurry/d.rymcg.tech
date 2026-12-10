@@ -1526,6 +1526,8 @@ probe_target() {
         ## NATS greets in plaintext (INFO) before upgrading to TLS:
         nats) PROBE_KIND=nats; PROBE_PORT=4222 ;;
         ollama) PROBE_TOKEN_VAR=OLLAMA_API_TOKEN ;;
+        ## Only /v1 is routed. 200 before auth is enforced, 401 after:
+        bifrost) PROBE_PATH="v1/models"; PROBE_EXPECT="200|401" ;;
         ## API only (no UI); the health endpoint, counting a fresh
         ## (uninitialized, sealed) server as up:
         openbao) PROBE_PATH="v1/sys/health?uninitcode=200&sealedcode=200" ;;

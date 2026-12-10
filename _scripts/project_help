@@ -12,14 +12,39 @@ if [[ "$#" -lt 2 ]]; then
 fi
 
 PROJECT_DIR="$1"; shift
-MAKEFILES="$@"
+MAKEFILES=("$@")
 
-D_RYMCG_TECH_MAKEFILES="$(export ROOT_DIR=${ROOT_DIR}; cat ${MAKEFILES} | grep "Makefile" | cut -d " " -f 2 | envsubst 'ROOT_DIR=${ROOT_DIR}')"
+## Only `include <path>` lines name a makefile. A comment that mentions
+## the word Makefile (for example "# Note: ... Makefile.globals") is not
+## a filename, and grep would otherwise report "Note:: No such file".
+include_paths=()
+for path in "${MAKEFILES[@]}"; do
+    [[ -f "${path}" ]] || continue
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        if [[ "${line}" =~ ^include[[:space:]]+([^[:space:]]+) ]]; then
+            include_paths+=("${BASH_REMATCH[1]}")
+        fi
+    done < "${path}"
+done
+D_RYMCG_TECH_MAKEFILES="$(export ROOT_DIR=${ROOT_DIR}; printf '%s\n' "${include_paths[@]}" | envsubst 'ROOT_DIR=${ROOT_DIR}')"
+
+global_files=()
+for path in ${D_RYMCG_TECH_MAKEFILES}; do
+    [[ -f "${path}" ]] && global_files+=("${path}")
+done
+project_files=()
+for path in "${MAKEFILES[@]}"; do
+    [[ -f "${path}" ]] && project_files+=("${path}")
+done
 
 echo "# Global project targets:"
-(grep -h '^.PHONY: .* #' ${D_RYMCG_TECH_MAKEFILES} | sed 's/\.PHONY: \(.*\) # \(.*\)/make \1 \t- \2/' | expand -t25) | sort -u
+if [[ ${#global_files[@]} -gt 0 ]]; then
+    (grep -h '^.PHONY: .* #' "${global_files[@]}" | sed 's/\.PHONY: \(.*\) # \(.*\)/make \1 \t- \2/' | expand -t25) | sort -u
+fi
 
 echo
 echo "# Project targets:"
-(grep -h '^.PHONY: .* #' ${MAKEFILES} | sed 's/\.PHONY: \(.*\) # \(.*\)/make \1 \t- \2/' | expand -t25) | sort -u
+if [[ ${#project_files[@]} -gt 0 ]]; then
+    (grep -h '^.PHONY: .* #' "${project_files[@]}" | sed 's/\.PHONY: \(.*\) # \(.*\)/make \1 \t- \2/' | expand -t25) | sort -u
+fi
 echo
