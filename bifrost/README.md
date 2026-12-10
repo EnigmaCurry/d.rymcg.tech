@@ -139,9 +139,25 @@ admin account on first run, writes `client.allowed_origins` from
 `BIFROST_CORS_ALLOWED_ORIGINS` (or the host default when that is
 blank), and registers whichever backends have a URL. A later install
 sends the same client config again and leaves the other client fields
-in place. The admin checklist treats that origin list as done. It also
-treats dashboard login and inference auth as done. The "add a provider
-key" step stays until a backend with a token is registered.
+in place. When that write sets Bifrost's restart flag, install restarts
+the container and waits until the flag is gone. The admin checklist
+treats that origin list as done. It also treats dashboard login and
+inference auth as done. The "add a provider key" step stays until a
+backend with a token is registered.
+
+## Restart
+
+```
+make restart
+```
+
+Bifrost stores a restart flag in its config database and returns it as
+`restart_required` on `GET /api/config`. Process start clears it.
+Changing allowed origins, allowed headers, the initial pool size,
+request logging, the max body size, or Prometheus labels in the admin
+UI sets the flag and shows "Restart required" until you run
+`make restart`. `make install` does that restart itself when provision
+is what set the flag.
 
 ## Keys
 

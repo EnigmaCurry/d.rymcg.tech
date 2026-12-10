@@ -335,8 +335,24 @@ def ensure_secrets(env_file: str) -> None:
         dotenv_set(env_file, "BIFROST_SETUP_TOKEN", generate_token())
 
 
+def restart_required(payload: object) -> tuple[bool, str]:
+    """Bifrost v2.9.0 puts this on GET /api/config when a saved field needs a process start.
+
+    The row is RestartRequiredConfig {required, reason}. Startup clears it.
+    """
+    if not isinstance(payload, dict):
+        return False, ""
+    flag = payload.get("restart_required")
+    if not isinstance(flag, dict) or not flag.get("required"):
+        return False, ""
+    return True, str(flag.get("reason") or "")
+
+
 class Transport:
     def request(self, method: str, path: str, body: dict | None, auth: str):
+        raise NotImplementedError
+
+    def restart(self) -> None:
         raise NotImplementedError
 
 
@@ -475,6 +491,24 @@ cat "$body"
                 text = text.replace(secret, "***")
         return text
 
+    def restart(self) -> None:
+        """Restart this instance's bifrost service. Process start clears restart_required."""
+        cmd = [
+            "docker",
+            "compose",
+            *self.file_args,
+            "--env-file",
+            self.env_file,
+            "--project-name",
+            self.project,
+            "restart",
+            "bifrost",
+        ]
+        proc = subprocess.run(cmd, capture_output=True)
+        if proc.returncode != 0:
+            err = proc.stderr.decode(errors="replace").strip() or proc.stdout.decode(errors="replace").strip()
+            raise AdminError(self._redact(err or "docker compose restart bifrost failed"))
+
 
 class Client:
     def __init__(self, transport: Transport, settings: dict) -> None:
@@ -548,7 +582,44 @@ class Client:
                 registered.add(spec["name"])
         if registered:
             self._drop_legacy_providers(registered)
+        self.apply_restart_if_needed()
         print("provision finished")
+
+    def apply_restart_if_needed(self) -> None:
+        """Restart when GET /api/config says a saved field needs a process start.
+
+        v2.9.0 sets restart_required for allowed origins, allowed headers,
+        the initial pool size, request logging, the max body size, and
+        Prometheus labels. Log retention and inference auth do not. Startup
+        clears the flag, so a second provision with the same settings does
+        not restart.
+        """
+        _, current = self.call("GET", "/api/config", None, "basic")
+        required, reason = restart_required(current)
+        if not required:
+            return
+        try:
+            self.transport.restart()
+        except AdminError as exc:
+            print(f"warning: could not restart Bifrost ({reason or 'restart required'}): {exc}")
+            print("warning: the admin UI will keep the restart banner. Run: make restart")
+            return
+        self.wait_healthy()
+        _, after = self.call("GET", "/api/config", None, "basic")
+        still, still_reason = restart_required(after)
+        if still:
+            print(f"warning: Bifrost still requires a restart ({still_reason or reason}). Run: make restart")
+            return
+        wanted = self.settings.get("allowed_origins") or []
+        client_config = after.get("client_config") if isinstance(after, dict) else None
+        got = client_config.get("allowed_origins") if isinstance(client_config, dict) else None
+        if wanted and got != wanted:
+            print("warning: allowed origins did not persist after restart. Run: make provision")
+            return
+        if "origin" in reason.lower():
+            print("Restarted Bifrost to apply CORS origins.")
+        else:
+            print("Restarted Bifrost so the saved settings take effect.")
 
     def _provider_exists(self, name: str) -> bool:
         try:

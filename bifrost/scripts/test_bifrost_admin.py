@@ -82,6 +82,10 @@ class FakeTransport(admin.Transport):
     def __init__(self, routes):
         self.routes = routes
         self.calls = []
+        self.restarts = []
+
+    def restart(self):
+        self.restarts.append("bifrost")
 
     def request(self, method, path, body, auth):
         self.calls.append((method, path, body, auth))
@@ -378,10 +382,81 @@ class CorsTests(unittest.TestCase):
             ("GET", "/api/providers/local-llama"): lambda *_: (404, {}),
         })
         client = admin.Client(transport, settings(llama_url="", vllm_url="", allowed_origins=wanted))
-        with mock.patch.object(admin.time, "sleep"), redirect_stdout(io.StringIO()):
+        buf = io.StringIO()
+        with mock.patch.object(admin.time, "sleep"), redirect_stdout(buf):
             client.provision()
         puts = [path for method, path, _body, _auth in transport.calls if method == "PUT"]
         self.assertEqual(puts, [])
+        self.assertEqual(transport.restarts, [])
+        self.assertNotIn("Restarted Bifrost", buf.getvalue())
+
+    def test_restart_when_bifrost_reports_restart_required(self):
+        wanted = ["https://bifrost-admin.example.com", "https://bifrost.example.com"]
+        phase = {"value": "before"}
+
+        def get_config(_body, _auth):
+            if phase["value"] == "restarted":
+                return 200, {"client_config": {
+                    "allow_direct_keys": False,
+                    "enforce_auth_on_inference": True,
+                    "log_retention_days": 7,
+                    "initial_pool_size": 40,
+                    "allowed_origins": wanted,
+                }}
+            if phase["value"] == "saved":
+                return 200, {
+                    "client_config": {
+                        "allow_direct_keys": False,
+                        "enforce_auth_on_inference": True,
+                        "log_retention_days": 7,
+                        "initial_pool_size": 40,
+                        "allowed_origins": wanted,
+                    },
+                    "restart_required": {
+                        "required": True,
+                        "reason": "Allowed origins settings have been updated. A restart is required for changes to take full effect.",
+                    },
+                }
+            return 200, {"client_config": {
+                "allow_direct_keys": False,
+                "enforce_auth_on_inference": True,
+                "log_retention_days": 7,
+                "initial_pool_size": 40,
+                "allowed_origins": ["*"],
+            }}
+
+        def put_config(_body, _auth):
+            phase["value"] = "saved"
+            return 200, {}
+
+        transport = FakeTransport({
+            ("GET", "/health"): lambda *_: (200, {}),
+            ("GET", "/api/session/is-auth-enabled"): lambda *_: (200, {
+                "is_auth_enabled": True,
+                "inference_auth_enforced": True,
+            }),
+            ("GET", "/api/config"): get_config,
+            ("PUT", "/api/config"): put_config,
+            ("GET", "/api/providers/llama"): lambda *_: (404, {}),
+            ("GET", "/api/providers/local-llama"): lambda *_: (404, {}),
+        })
+
+        def restart():
+            transport.restarts.append("bifrost")
+            phase["value"] = "restarted"
+
+        transport.restart = restart
+        client = admin.Client(transport, settings(llama_url="", vllm_url="", allowed_origins=wanted))
+        buf = io.StringIO()
+        with mock.patch.object(admin.time, "sleep"), redirect_stdout(buf):
+            client.provision()
+        self.assertEqual(transport.restarts, ["bifrost"])
+        self.assertIn("Restarted Bifrost to apply CORS origins.", buf.getvalue())
+        self.assertNotIn("warning:", buf.getvalue())
+        puts = [body for method, path, body, _auth in transport.calls if method == "PUT" and path == "/api/config"]
+        self.assertEqual(len(puts), 1)
+        self.assertEqual(puts[0]["client_config"]["allowed_origins"], wanted)
+        self.assertEqual(puts[0]["client_config"]["initial_pool_size"], 40)
 
 
 class KeyTests(unittest.TestCase):
