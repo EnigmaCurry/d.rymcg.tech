@@ -91,6 +91,7 @@ example `llm-backends`:
 LLAMA_BACKEND_NETWORK=llm-backends
 LLAMA_BACKEND_ALIAS=llama
 LLAMA_PUBLIC_ROUTE=false
+LLAMA_API_TOKEN=...
 
 VLLM_BACKEND_NETWORK=llm-backends
 VLLM_BACKEND_ALIAS=vllm
@@ -105,13 +106,19 @@ BIFROST_VLLM_MODEL=...
 BIFROST_VLLM_API_TOKEN=...
 ```
 
+Copy each backend token into the matching `BIFROST_*_API_TOKEN`.
+`make provision` stores that value on the provider key. A private
+backend rejects calls that arrive without it.
+
 `make install` creates the network if it does not exist. Each backend
 stays on its compose network, so Traefik can still reach it while its
 public route is on, and joins the external network under the alias.
-`LLAMA_PUBLIC_ROUTE` and `VLLM_PUBLIC_ROUTE` default to `true`, which
-keeps today's routers. `false` drops that app's Traefik router labels.
-llama.cpp's web UI keeps its existing auth route while the public
-route stays on.
+`LLAMA_PUBLIC_ROUTE` and `VLLM_PUBLIC_ROUTE` default to `true` (blank
+counts as true), which keeps today's routers. `false` drops that
+app's Traefik router labels and requires its API token: `make config`
+generates one, and `make install` or `make override` fails while the
+token is empty. llama.cpp's web UI keeps its existing auth route
+while the public route stays on.
 
 vLLM used to check `VLLM_API_TOKEN` only with a Traefik
 `Header(Authorization)` rule. When the token is set, the server is
@@ -156,14 +163,9 @@ Tokens are prompt plus completion. Bifrost adds
 
 `BIFROST_ADMIN_ENABLED` defaults to `false`. Set it to `true` and set
 `BIFROST_ADMIN_TRAEFIK_HOST` to publish a second router for the UI,
-`/api`, `/ws`, and `/metrics`. That router uses the usual d.rymcg.tech
-auth: OAuth2 forward-auth and an optional group, mTLS, and the IP
-allowlist.
-
-Traefik basic auth and Bifrost's own admin login both use the
-`Authorization` header. Turning on `BIFROST_HTTP_AUTH` for the admin
-host can swallow the login the UI sends. Prefer OAuth2 or mTLS there,
-and keep issuing keys with the make targets either way.
+`/api`, `/ws`, and `/metrics`. That router is limited to OAuth2
+forward-auth and an optional group, mTLS, and the IP allowlist. Keys
+are still issued with the make targets.
 
 ## Limits
 

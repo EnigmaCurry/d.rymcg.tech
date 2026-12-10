@@ -373,6 +373,11 @@ class Client:
             self._sync_key(LLAMA_PROVIDER, {"value": PLACEHOLDER["llama"]})
         else:
             self._sync_key(LLAMA_PROVIDER, None)
+            print(
+                "warning: BIFROST_LLAMA_API_TOKEN is blank. "
+                "If llama.cpp has LLAMA_PUBLIC_ROUTE=false, copy LLAMA_API_TOKEN here "
+                "or that server will reject these calls."
+            )
         print(f"llama.cpp -> {network['base_url']}")
 
     def _upsert_vllm(self) -> None:
@@ -383,6 +388,12 @@ class Client:
         }
         self._save_provider(VLLM_PROVIDER, network, None)
         value = PLACEHOLDER["vllm"] if self.settings["vllm_has_token"] else ""
+        if not self.settings["vllm_has_token"]:
+            print(
+                "warning: BIFROST_VLLM_API_TOKEN is blank. "
+                "If vLLM has VLLM_PUBLIC_ROUTE=false, copy VLLM_API_TOKEN here "
+                "or that server will reject these calls."
+            )
         self._sync_key(
             VLLM_PROVIDER,
             {

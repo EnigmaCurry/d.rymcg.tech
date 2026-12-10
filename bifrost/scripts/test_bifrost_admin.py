@@ -107,8 +107,11 @@ class ProvisionTests(unittest.TestCase):
             ("POST", "/api/providers/vllm/keys"): lambda *_: (200, {}),
         })
         client = admin.Client(transport, settings())
-        with mock.patch.object(admin.time, "sleep"), redirect_stdout(io.StringIO()):
+        buf = io.StringIO()
+        with mock.patch.object(admin.time, "sleep"), redirect_stdout(buf):
             client.provision()
+        self.assertNotIn("BIFROST_LLAMA_API_TOKEN is blank", buf.getvalue())
+        self.assertIn("BIFROST_VLLM_API_TOKEN is blank", buf.getvalue())
         put = next(body for method, path, body, _auth in transport.calls if method == "PUT" and path == "/api/config")
         self.assertEqual(put["client_config"]["log_retention_days"], 30)
         self.assertIs(put["client_config"]["enforce_auth_on_inference"], True)
@@ -152,8 +155,11 @@ class ProvisionTests(unittest.TestCase):
             ("DELETE", "/api/providers/llama/keys/k1"): lambda *_: (200, {}),
         })
         client = admin.Client(transport, settings(llama_has_token=False, vllm_url=""))
-        with mock.patch.object(admin.time, "sleep"), redirect_stdout(io.StringIO()):
+        buf = io.StringIO()
+        with mock.patch.object(admin.time, "sleep"), redirect_stdout(buf):
             client.provision()
+        self.assertIn("BIFROST_LLAMA_API_TOKEN is blank", buf.getvalue())
+        self.assertIn("LLAMA_API_TOKEN", buf.getvalue())
         posted = [path for method, path, _body, _auth in transport.calls if method == "POST"]
         self.assertNotIn("/api/providers/llama/keys", posted)
         self.assertNotIn("/api/config", [path for method, path, _b, _a in transport.calls if method == "PUT"])
@@ -322,14 +328,18 @@ def ytt_bin():
     return None
 
 
-def render(template: Path, values: dict) -> str:
+def ytt(template: Path, values: dict) -> subprocess.CompletedProcess:
     binary = ytt_bin()
     if not binary:
         raise unittest.SkipTest("ytt is not installed")
     cmd = [binary, "-f", str(template)]
     for key, value in values.items():
         cmd.extend(["--data-value", f"{key}={value}"])
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    return subprocess.run(cmd, capture_output=True, text=True)
+
+
+def render(template: Path, values: dict) -> str:
+    proc = ytt(template, values)
     if proc.returncode != 0:
         raise AssertionError(proc.stderr)
     return proc.stdout
@@ -406,7 +416,6 @@ BIFROST_VALUES = {
     "traefik_host": "${BIFROST_TRAEFIK_HOST}",
     "traefik_entrypoint": "websecure",
     "ip_sourcerange": "0.0.0.0/0",
-    "http_auth": "",
     "oauth2": "false",
     "authorized_group": "",
     "enable_mtls_auth": "false",
@@ -426,8 +435,13 @@ class RenderTests(unittest.TestCase):
         self.assertIn("traefik.http.routers.", render(ROOT / "llama-cpp" / "docker-compose.instance.yaml", blank))
         self.assertIn("backup-volume.stop-during-backup=true", rendered)
         hidden = dict(LLAMA_VALUES, public_route="false", backend_network="llm-backends", api_token="")
-        rendered = render(ROOT / "llama-cpp" / "docker-compose.instance.yaml", hidden)
+        failed = ytt(ROOT / "llama-cpp" / "docker-compose.instance.yaml", hidden)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("LLAMA_API_TOKEN is empty", failed.stderr)
+        private = dict(hidden, api_token="present")
+        rendered = render(ROOT / "llama-cpp" / "docker-compose.instance.yaml", private)
         self.assertNotIn("traefik.http.routers.", rendered)
+        self.assertNotIn("present", rendered)
         self.assertIn("backup-volume.stop-during-backup=true", rendered)
         self.assertIn("external: true", rendered)
         self.assertIn("name: llm-backends", rendered)
@@ -455,11 +469,16 @@ class RenderTests(unittest.TestCase):
         rendered = render(ROOT / "vllm" / "docker-compose.instance.yaml", open_route)
         self.assertNotIn("--api-key", rendered)
         self.assertIn("traefik.http.routers.", rendered)
+        locked = dict(VLLM_VALUES, public_route="false", api_token="")
+        failed = ytt(ROOT / "vllm" / "docker-compose.instance.yaml", locked)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("VLLM_API_TOKEN is empty", failed.stderr)
 
     def test_bifrost_routes_only_v1_unless_admin_is_enabled(self):
         rendered = render(ROOT / "bifrost" / "docker-compose.instance.yaml", BIFROST_VALUES)
         self.assertIn("PathPrefix(`/v1`)", rendered)
         self.assertNotIn("bifrost-admin", rendered)
+        self.assertNotIn("basicauth", rendered)
         self.assertNotIn("PathPrefix(`/api`)", rendered)
         self.assertNotIn("forward-auth@docker", rendered)
         admin_on = dict(BIFROST_VALUES, admin_enabled="true", oauth2="true", authorized_group="ops", backend_network="llm-backends")
@@ -468,6 +487,7 @@ class RenderTests(unittest.TestCase):
         self.assertIn("bifrost-admin", rendered)
         self.assertIn("${BIFROST_ADMIN_TRAEFIK_HOST}", rendered)
         self.assertIn("forward-auth@docker", rendered)
+        self.assertNotIn("basicauth", rendered)
         api_rule = next(line for line in rendered.splitlines() if "PathPrefix(`/v1`)" in line)
         self.assertNotIn("forward-auth", api_rule)
         self.assertIn("external: true", rendered)

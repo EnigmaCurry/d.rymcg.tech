@@ -46,6 +46,9 @@
 #@ if net_alias == "":
 #@   net_alias = "vllm"
 #@ end
+#@ if not expose and len(api_token.strip()) == 0:
+#@   fail("VLLM_PUBLIC_ROUTE is off but VLLM_API_TOKEN is empty. Set VLLM_API_TOKEN so vLLM rejects anonymous calls on the Docker network, then run make override.")
+#@ end
 
 #@ def vllm_service(profile):
 #@   service = "vllm-" + profile

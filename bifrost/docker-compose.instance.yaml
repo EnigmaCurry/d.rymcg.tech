@@ -11,8 +11,6 @@
 #@ traefik_host = data.values.traefik_host
 #@ traefik_entrypoint = data.values.traefik_entrypoint
 #@ ip_sourcerange = data.values.ip_sourcerange
-#@ enable_http_auth = len(data.values.http_auth.strip()) > 0
-#@ http_auth = data.values.http_auth
 #@ enable_oauth2 = data.values.oauth2 == "true"
 #@ authorized_group = data.values.authorized_group
 #@ enable_mtls_auth = data.values.enable_mtls_auth == "true"
@@ -50,11 +48,6 @@
 #@   labels.append("traefik.http.routers.{}.service={}".format(admin_router, api_router))
 #@   middlewares.append("{}-ipallowlist".format(admin_router))
 #@   labels.append("traefik.http.middlewares.{}-ipallowlist.ipallowlist.sourcerange={}".format(admin_router, ip_sourcerange))
-#@   if enable_http_auth:
-#@     middlewares.append("{}-basicauth".format(admin_router))
-#@     labels.append("traefik.http.middlewares.{}-basicauth.basicauth.users={}".format(admin_router, http_auth))
-#@     labels.append("traefik.http.middlewares.{}-basicauth.basicauth.headerField=X-Auth-Request-Email".format(admin_router))
-#@   end
 #@   if enable_oauth2:
 #@     oauth2_mw = "{}-oauth2".format(admin_router)
 #@     oauth2_errors_mw = "{}-oauth2-errors".format(admin_router)

@@ -34,20 +34,25 @@ config-hook:
 	@echo
 	@ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} VLLM_MEMSWAP_LIMIT "Enter the maximum memory + swap the container may use before it gets OOM-killed (e.g., 32g), or leave blank for no limit."
 	@echo
-	@${BIN}/confirm $$(test -n "$$(${BIN}/dotenv -f ${ENV_FILE} get VLLM_API_TOKEN)" && echo yes || echo no) "Do you want to require an API token to access this service" "?" && ( \
-	    ${BIN}/reconfigure_password ${ENV_FILE} VLLM_API_TOKEN 45 \
-	) || ( \
-	    ${BIN}/reconfigure ${ENV_FILE} "VLLM_API_TOKEN=" \
-	)
-	@echo
-	@${BIN}/confirm $$([[ "$$(${BIN}/dotenv -f ${ENV_FILE} get VLLM_PUBLIC_ROUTE)" == "false" ]] && echo no || echo yes) "Publish vLLM through Traefik" "?" && ( \
+	@${BIN}/confirm $$([[ "$$(${BIN}/dotenv -f ${ENV_FILE} get VLLM_PUBLIC_ROUTE)" == "false" ]] && echo no || echo yes) "Publish vLLM through Traefik (no hides the API and requires an API token)" "?" && ( \
 	    ${BIN}/reconfigure ${ENV_FILE} VLLM_PUBLIC_ROUTE=true \
 	) || ( \
 	    ${BIN}/reconfigure ${ENV_FILE} VLLM_PUBLIC_ROUTE=false \
 	)
 	@echo
+	@if [[ "$$(${BIN}/dotenv -f ${ENV_FILE} get VLLM_PUBLIC_ROUTE)" == "false" ]]; then \
+		echo "The public route is off, so vLLM must require VLLM_API_TOKEN."; \
+		${BIN}/reconfigure_password ${ENV_FILE} VLLM_API_TOKEN 45; \
+	else \
+		${BIN}/confirm $$(test -n "$$(${BIN}/dotenv -f ${ENV_FILE} get VLLM_API_TOKEN)" && echo yes || echo no) "Do you want to require an API token to access this service" "?" && ( \
+		    ${BIN}/reconfigure_password ${ENV_FILE} VLLM_API_TOKEN 45 \
+		) || ( \
+		    ${BIN}/reconfigure ${ENV_FILE} "VLLM_API_TOKEN=" \
+		); \
+	fi
+	@echo
 	@echo "To put Bifrost in front of this server, join a shared Docker network and set VLLM_PUBLIC_ROUTE=false."
-	@echo "Set VLLM_API_TOKEN as well: vLLM only checked that token in Traefik before, and --api-key is now passed when the token is set."
+	@echo "make config generates VLLM_API_TOKEN when the public route is off. --api-key is passed whenever that token is set."
 	@ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} VLLM_BACKEND_NETWORK "Enter an external Docker network to join (for example llm-backends), or leave blank"
 	@${BIN}/reconfigure_ask ${ENV_FILE} VLLM_BACKEND_ALIAS "Enter the DNS alias for this backend on that network" vllm
 	@echo
@@ -74,6 +79,20 @@ shell:
 install-hook:
 	@echo
 
+.PHONY: check-private-token # Refuse a private route that has no API token
+check-private-token:
+	@route="$$(${BIN}/dotenv -f ${ENV_FILE} get VLLM_PUBLIC_ROUTE 2>/dev/null || true)"; \
+	case "$$route" in \
+		false|0|no) \
+			token="$$(${BIN}/dotenv -f ${ENV_FILE} get VLLM_API_TOKEN 2>/dev/null || true)"; \
+			if [[ -z "$$token" ]]; then \
+				echo "VLLM_PUBLIC_ROUTE is off but VLLM_API_TOKEN is empty." >&2; \
+				echo "Set VLLM_API_TOKEN so vLLM rejects anonymous calls on the Docker network." >&2; \
+				echo "Run make config, or: make reconfigure var=VLLM_API_TOKEN=..." >&2; \
+				exit 1; \
+			fi ;; \
+	esac
+
 .PHONY: ensure-network # Create VLLM_BACKEND_NETWORK when it is set and missing
 ensure-network:
 	@name="$$(${BIN}/dotenv -f ${ENV_FILE} get VLLM_BACKEND_NETWORK 2>/dev/null || true)"; \
@@ -83,4 +102,4 @@ ensure-network:
 	fi
 
 .PHONY: install-hook-pre
-install-hook-pre: ensure-network
+install-hook-pre: check-private-token ensure-network

@@ -30,26 +30,29 @@ Set `LLAMA_IMAGE_TAG` to pin the image to a specific release (e.g.,
 
 You may add an API token to secure your service by setting
 `LLAMA_API_TOKEN` in the `.env_{CONTEXT}_{INSTANCE}` file.
-llama.cpp enforces that token itself (`LLAMA_API_KEY`), including when
-the public route is turned off.
+llama.cpp enforces that token itself (`LLAMA_API_KEY`). The token is
+optional while the public route is on, and required when
+`LLAMA_PUBLIC_ROUTE=false`.
 
 See [AUTH.md](../AUTH.md) for information on adding external
 authentication on top of your app.
 
 ### Gateway lockdown
 
-`LLAMA_PUBLIC_ROUTE` defaults to `true`, which keeps this service's
-Traefik routers, including the web UI and its existing auth route.
-Set it to `false` to drop every Traefik router label.
+`LLAMA_PUBLIC_ROUTE` defaults to `true` (blank counts as true), which
+keeps this service's Traefik routers, including the web UI and its
+existing auth route. Set it to `false` to drop every Traefik router
+label. That also requires `LLAMA_API_TOKEN`: `make config` generates
+one, and `make install` or `make override` stops with an error while
+the token is empty. A true or blank route does not require a token.
 
 `LLAMA_BACKEND_NETWORK` joins an external Docker network (created by
 `make install` when the name is set) and publishes
 `LLAMA_BACKEND_ALIAS` (default `llama`) on it. The container stays on
 its compose network as well, so Traefik can still reach it while the
 public route is on. Point [Bifrost](../bifrost#readme) at
-`http://llama:8080` on that network, then set `LLAMA_PUBLIC_ROUTE=false`
-so the API token, or the lack of a public router, is what limits
-access.
+`http://llama:8080` on that network and copy `LLAMA_API_TOKEN` into
+`BIFROST_LLAMA_API_TOKEN`.
 
 ## Install
 

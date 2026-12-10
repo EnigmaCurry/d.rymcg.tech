@@ -6,7 +6,7 @@ include ${ROOT_DIR}/_scripts/Makefile.instance
 config-hook:
 	@${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_TRAEFIK_HOST "Enter the Bifrost inference domain name" bifrost${INSTANCE_URL_SUFFIX}.${ROOT_DOMAIN}
 	@${BIN}/reconfigure ${ENV_FILE} BIFROST_INSTANCE=$${instance:-default}
-	@${BIN}/reconfigure_auth ${ENV_FILE} BIFROST "Admin host authentication. Basic auth clashes with Bifrost's own login on the Authorization header; OAuth2 or mTLS fits better."
+	@${BIN}/reconfigure_auth ${ENV_FILE} BIFROST "Admin host authentication. Choose OAuth2 or mTLS, or leave the admin host limited to the IP allowlist." oauth,mtls
 	@echo
 	@${BIN}/confirm $$([[ "$$(${BIN}/dotenv -f ${ENV_FILE} get BIFROST_ADMIN_ENABLED)" == "true" ]] && echo yes || echo no) "Expose the Bifrost admin UI on its own hostname" "?" && ( \
 		${BIN}/reconfigure ${ENV_FILE} BIFROST_ADMIN_ENABLED=true; \
@@ -32,7 +32,7 @@ config-hook:
 
 .PHONY: override-hook
 override-hook:
-	@${BIN}/docker_compose_override ${ENV_FILE} project=:bifrost instance=@BIFROST_INSTANCE traefik_host=@BIFROST_TRAEFIK_HOST http_auth=BIFROST_HTTP_AUTH http_auth_var=@BIFROST_HTTP_AUTH ip_sourcerange=@BIFROST_IP_SOURCERANGE oauth2=BIFROST_OAUTH2 authorized_group=BIFROST_OAUTH2_AUTHORIZED_GROUP enable_mtls_auth=BIFROST_MTLS_AUTH mtls_authorized_certs=BIFROST_MTLS_AUTHORIZED_CERTS traefik_entrypoint=BIFROST_TRAEFIK_ENTRYPOINT admin_enabled=BIFROST_ADMIN_ENABLED admin_host=@BIFROST_ADMIN_TRAEFIK_HOST backend_network=BIFROST_BACKEND_NETWORK backend_alias=BIFROST_BACKEND_ALIAS
+	@${BIN}/docker_compose_override ${ENV_FILE} project=:bifrost instance=@BIFROST_INSTANCE traefik_host=@BIFROST_TRAEFIK_HOST ip_sourcerange=@BIFROST_IP_SOURCERANGE oauth2=BIFROST_OAUTH2 authorized_group=BIFROST_OAUTH2_AUTHORIZED_GROUP enable_mtls_auth=BIFROST_MTLS_AUTH mtls_authorized_certs=BIFROST_MTLS_AUTHORIZED_CERTS traefik_entrypoint=BIFROST_TRAEFIK_ENTRYPOINT admin_enabled=BIFROST_ADMIN_ENABLED admin_host=@BIFROST_ADMIN_TRAEFIK_HOST backend_network=BIFROST_BACKEND_NETWORK backend_alias=BIFROST_BACKEND_ALIAS
 
 .PHONY: ensure-secrets # Generate the admin password and setup token when they are blank
 ensure-secrets:
