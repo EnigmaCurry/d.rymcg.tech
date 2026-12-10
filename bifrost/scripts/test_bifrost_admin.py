@@ -638,11 +638,6 @@ VLLM_VALUES = {
     "traefik_host": "${VLLM_TRAEFIK_HOST}",
     "traefik_entrypoint": "websecure",
     "ip_sourcerange": "0.0.0.0/0",
-    "http_auth": "",
-    "oauth2": "false",
-    "authorized_group": "",
-    "enable_mtls_auth": "false",
-    "mtls_authorized_certs": "",
     "models_host_path": "",
     "compose_profile": "cuda",
     "api_token": "token",
@@ -693,6 +688,11 @@ class RenderTests(unittest.TestCase):
             self.assertNotIn("Do you want to require an API token", text)
             self.assertNotIn(f'{var}="', text)
             self.assertIn(f"{var} is empty. Run make config", text)
+        vllm_make = (ROOT / "vllm" / "Makefile").read_text()
+        self.assertNotIn("reconfigure_auth", vllm_make)
+        self.assertNotIn("VLLM_HTTP_AUTH", vllm_make)
+        self.assertNotIn("VLLM_OAUTH2", vllm_make)
+        self.assertNotIn("VLLM_MTLS", vllm_make)
 
     def test_llama_public_route_and_network(self):
         rendered = render(ROOT / "llama-cpp" / "docker-compose.instance.yaml", LLAMA_VALUES)
@@ -733,6 +733,10 @@ class RenderTests(unittest.TestCase):
         self.assertIn("${VLLM_API_TOKEN}", rendered)
         self.assertNotIn("set", rendered.split("--api-key", 1)[1][:40])
         self.assertIn("Header(`Authorization`, `Bearer ${VLLM_API_TOKEN}`)", rendered)
+        self.assertIn("ipallowlist", rendered)
+        self.assertNotIn("basicauth", rendered)
+        self.assertNotIn("oauth", rendered.lower())
+        self.assertNotIn("mtls", rendered.lower())
         private = dict(public, public_route="false", backend_network="llm-backends")
         rendered = render(ROOT / "vllm" / "docker-compose.instance.yaml", private)
         self.assertIn("--api-key", rendered)

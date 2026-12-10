@@ -30,22 +30,21 @@ By default vLLM uses the pre-built
 You can set `VLLM_IMAGE` during configuration to use a different
 image or tag.
 
-### Authentication and Authorization
+### Access
 
-`VLLM_API_TOKEN` is required. vLLM starts with `--api-key`, so every
-caller sends `Authorization: Bearer <token>`. That includes a
-container on the Docker network, such as Bifrost. While the public
-route is on, Traefik matches that same header, and a request without
-it does not reach vLLM.
+Two checks control who can call vLLM. `VLLM_IP_SOURCERANGE` limits
+which source addresses Traefik accepts on the public route.
+`VLLM_API_TOKEN` is required on every request: vLLM starts with
+`--api-key`, so a caller sends `Authorization: Bearer <token>`. That
+includes a container on the Docker network, such as Bifrost. While
+the public route is on, Traefik matches that same header, and a
+request without it does not reach vLLM.
 
 `make config` generates a token when `VLLM_API_TOKEN` is empty and
 keeps one that is already set. `make install` stops until it is set.
 An existing install with a blank token stops on the next `make
 install`. Run `make config`, or `make reconfigure
 var=VLLM_API_TOKEN=...`, then `make install` again.
-
-See [AUTH.md](../AUTH.md) for information on adding external
-authentication on top of your app.
 
 ### Gateway lockdown
 
