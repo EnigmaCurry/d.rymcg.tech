@@ -1,5 +1,34 @@
 #!/bin/bash
 
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+url_decode() {
+    ## Percent- and plus-decode a URL component.
+    local s="${1//+/ }"
+    printf '%b' "${s//%/\\x}"
+}
+
+url_param() {
+    ## Print the value of query parameter $1 from the comma-separated URL list $2.
+    ## Matches case-insensitively and stops at '&' or '#'. Prints nothing if absent.
+    local name="$1" urls="$2" match
+    match=$(printf '%s' "$urls" | grep -oiE "(^|[?&])${name}=[^&#]*" | head -n 1)
+    match="${match#*=}"
+    url_decode "${match}"
+}
+
+url_encode_reserved() {
+    ## Percent-encode characters that would break the comma-separated URL list
+    ## or the query string when a value is interpolated into a notification URL.
+    local s="$1"
+    s="${s//%/%25}"
+    s="${s//&/%26}"
+    s="${s//#/%23}"
+    s="${s//,/%2C}"
+    s="${s//+/%2B}"
+    printf '%s' "$s"
+}
+
 configure_backups() {
     IFS=',' read -ra BACKUP_VOLUMES <<< "$(${BIN}/dotenv -f ${ENV_FILE} get BACKUP_VOLUMES)"    
     BACKUP_VOLUMES=$(array_to_json "${BACKUP_VOLUMES[@]}")
@@ -230,9 +259,18 @@ configure_notifications() {
             ;;
         "Yes, via email.")
             ROOT_DOMAIN=$(${BIN}/dotenv -f ${ROOT_DIR}/${ROOT_ENV} get ROOT_DOMAIN)
-            ask_no_blank "Enter the sender email address" SENDER_ADDRESS "${PROJECT_INSTANCE//_/\-}@${ROOT_DOMAIN}"
-            ask_no_blank "Enter the recipient email address" RECIPIENT_ADDRESS
-            ${BIN}/reconfigure ${ENV_FILE} "BACKUP_NOTIFICATION_URLS=smtp://postfix-relay-postfix-relay-1:587/?fromAddress=${SENDER_ADDRESS}&toAddresses=${RECIPIENT_ADDRESS}&useStartTLS=false"
+            NOTIFICATION_URLS=$(${BIN}/dotenv -f ${ENV_FILE} get BACKUP_NOTIFICATION_URLS)
+            SENDER_DEFAULT=$(url_param fromAddress "${NOTIFICATION_URLS}")
+            RECIPIENT_DEFAULT=$(url_param toAddresses "${NOTIFICATION_URLS}")
+            ## If the current config has no email URL, fall back to the example
+            ## commented out in .env-dist for the recipient, and to this
+            ## instance's address on ROOT_DOMAIN for the sender:
+            EXAMPLE_URLS=$(grep -m 1 -oP '^#[[:space:]]*BACKUP_NOTIFICATION_URLS=\K.*' "${SCRIPT_DIR}/.env-dist" || true)
+            SENDER_DEFAULT=${SENDER_DEFAULT:-${PROJECT_INSTANCE//_/\-}@${ROOT_DOMAIN}}
+            RECIPIENT_DEFAULT=${RECIPIENT_DEFAULT:-$(url_param toAddresses "${EXAMPLE_URLS}")}
+            ask_no_blank "Enter the sender email address" SENDER_ADDRESS "${SENDER_DEFAULT}"
+            ask_no_blank "Enter the recipient email address" RECIPIENT_ADDRESS "${RECIPIENT_DEFAULT}"
+            ${BIN}/reconfigure ${ENV_FILE} "BACKUP_NOTIFICATION_URLS=smtp://postfix-relay-postfix-relay-1:587/?fromAddress=$(url_encode_reserved "${SENDER_ADDRESS}")&toAddresses=$(url_encode_reserved "${RECIPIENT_ADDRESS}")&useStartTLS=false"
             ;;
         "Yes, via webhook.")
             ask_no_blank "Enter the webhook URL" WEBHOOK_URL
