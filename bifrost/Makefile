@@ -6,12 +6,12 @@ include ${ROOT_DIR}/_scripts/Makefile.instance
 config-hook:
 	@${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_TRAEFIK_HOST "Enter the Bifrost inference domain name" bifrost${INSTANCE_URL_SUFFIX}.${ROOT_DOMAIN}
 	@${BIN}/reconfigure ${ENV_FILE} BIFROST_INSTANCE=$${instance:-default}
-	@${BIN}/reconfigure_auth ${ENV_FILE} BIFROST "Admin host authentication. Choose OAuth2 or mTLS, or leave the admin host limited to the IP allowlist." oauth,mtls
 	@echo
-	@${BIN}/confirm $$([[ "$$(${BIN}/dotenv -f ${ENV_FILE} get BIFROST_ADMIN_ENABLED)" == "true" ]] && echo yes || echo no) "Expose the Bifrost admin UI on its own hostname" "?" && ( \
+	@${BIN}/confirm $$([[ "$$(${BIN}/dotenv -f ${ENV_FILE} get BIFROST_ADMIN_ENABLED)" == "true" ]] && echo yes || echo no) "Publish the Bifrost admin UI on its own hostname" "?" && ( \
 		${BIN}/reconfigure ${ENV_FILE} BIFROST_ADMIN_ENABLED=true; \
 		${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_ADMIN_TRAEFIK_HOST "Enter the Bifrost admin domain name" bifrost-admin${INSTANCE_URL_SUFFIX}.${ROOT_DOMAIN}; \
-		${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_ADMIN_IP_SOURCERANGE "Enter the CIDR allowlist for the admin host only (0.0.0.0/0 allows any source; narrow this)" 0.0.0.0/0 \
+		${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_ADMIN_IP_SOURCERANGE "Enter the CIDR allowlist for the admin host only (0.0.0.0/0 allows any source; narrow this)" 0.0.0.0/0; \
+		${BIN}/reconfigure_auth ${ENV_FILE} BIFROST "Admin host authentication. Choose OAuth2 or mTLS, or leave the admin host limited to the IP allowlist." oauth,mtls \
 	) || ${BIN}/reconfigure ${ENV_FILE} BIFROST_ADMIN_ENABLED=false
 	@echo
 	@echo "Bifrost v2.9.0 rejects log retention below 1 day. Omitting the field counts as 0."

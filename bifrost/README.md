@@ -31,13 +31,16 @@ Your answers are saved in `.env_{DOCKER_CONTEXT}_{INSTANCE}`.
 * The inference domain (`BIFROST_TRAEFIK_HOST`). Traefik routes only
   `PathPrefix(/v1)` on this host. Clients authenticate with a virtual
   key. Sentry auth is not applied here.
-* Sentry auth for the admin host: OAuth2, mTLS, or neither. Neither
-  leaves that host limited to its IP allowlist. This choice does not
-  affect the inference host. See [AUTH.md](../AUTH.md).
-* Whether to publish the admin UI. If you say yes, it asks for
-  `BIFROST_ADMIN_TRAEFIK_HOST` and `BIFROST_ADMIN_IP_SOURCERANGE`
-  (default `0.0.0.0/0`; narrow it, for example to `192.168.1.0/24`,
-  before you publish the admin host).
+* Whether to publish the admin UI. This defaults to no
+  (`BIFROST_ADMIN_ENABLED=false`). If you say yes, it asks for
+  `BIFROST_ADMIN_TRAEFIK_HOST`, then
+  `BIFROST_ADMIN_IP_SOURCERANGE` (default `0.0.0.0/0`; narrow it, for
+  example to `192.168.1.0/24`, before you publish the admin host),
+  then sentry auth for that host: No, OAuth2 (and, if you choose
+  OAuth2, the authorized group), or mTLS. See [AUTH.md](../AUTH.md).
+  If you say no, it skips the admin host, the admin IP range, and
+  sentry auth. OAuth2 or mTLS values left in the env file are ignored
+  while the admin UI is off.
 * `BIFROST_LOG_RETENTION_DAYS`, how many days Bifrost keeps request
   logs. The default is 7. The minimum is 1.
 * Which running llama.cpp instance and which running vLLM instance to
@@ -159,14 +162,16 @@ flight can pass the cap. Leave headroom, and have clients send
 Bifrost has its own admin account. The username and password are in
 the env file. You use them to sign in to the admin UI.
 
-Sentry auth is optional and separate. When `BIFROST_OAUTH2=true` or
-`BIFROST_MTLS_AUTH=true`, Traefik requires that check on the admin
-host only (OAuth2 forward-auth, plus
+Sentry auth is optional and separate, and `make config` asks about it
+only after you publish the admin UI. When `BIFROST_ADMIN_ENABLED=true`
+and `BIFROST_OAUTH2=true` or `BIFROST_MTLS_AUTH=true`, Traefik requires
+that check on the admin host only (OAuth2 forward-auth, plus
 `BIFROST_OAUTH2_AUTHORIZED_GROUP` when you set a group, or mTLS). A
-browser passes sentry auth first, then Bifrost's login. The inference
-host does not use sentry auth. Virtual keys remain the credential
-for `/v1`.
+browser passes sentry auth first, then Bifrost's login. With the admin
+UI off, those values are not applied: there is no admin router and no
+forward-auth or mTLS middleware. The inference host does not use sentry
+auth either way. Virtual keys remain the credential for `/v1`.
 
-Leave `BIFROST_ADMIN_ENABLED=false` if you only issue keys with the
-make targets. The admin UI, `/api`, `/ws`, and `/metrics` are not
-routed on the inference host.
+`make install`, `make provision`, and the `key-*` targets work with
+the admin UI off. They talk to Bifrost inside the container. The admin
+UI, `/api`, `/ws`, and `/metrics` are not routed on the inference host.

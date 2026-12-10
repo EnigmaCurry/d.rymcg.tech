@@ -534,6 +534,14 @@ class RenderTests(unittest.TestCase):
         self.assertIn("bifrost-default-bifrost-ipallowlist.ipallowlist.sourcerange=10.1.0.0/16", rendered)
         self.assertNotIn("PathPrefix(`/api`)", rendered)
         self.assertNotIn("forward-auth@docker", rendered)
+        self.assertNotIn("mtls", rendered.lower())
+        ignored = dict(BIFROST_VALUES, admin_enabled="false", oauth2="true", authorized_group="ops", enable_mtls_auth="true", mtls_authorized_certs="*.clients.example.com")
+        rendered = render(ROOT / "bifrost" / "docker-compose.instance.yaml", ignored)
+        self.assertIn("PathPrefix(`/v1`)", rendered)
+        self.assertNotIn("bifrost-admin", rendered)
+        self.assertNotIn("forward-auth", rendered)
+        self.assertNotIn("mtls", rendered.lower())
+        self.assertNotIn("oauth2", rendered)
         admin_on = dict(BIFROST_VALUES, admin_enabled="true", oauth2="true", authorized_group="ops", backend_network="llm-backends")
         rendered = render(ROOT / "bifrost" / "docker-compose.instance.yaml", admin_on)
         self.assertIn("PathPrefix(`/v1`)", rendered)
@@ -561,6 +569,21 @@ class RenderTests(unittest.TestCase):
         self.assertIn("external: true", rendered)
         self.assertIn("name: llm-backends", rendered)
         self.assertNotIn("default: null", rendered)
+
+    def test_config_asks_to_publish_the_admin_ui_before_sentry_auth(self):
+        hook = (ROOT / "bifrost" / "Makefile").read_text().split("config-hook:", 1)[1].split(".PHONY: override-hook", 1)[0]
+        publish = hook.index("Publish the Bifrost admin UI")
+        host = hook.index("BIFROST_ADMIN_TRAEFIK_HOST")
+        allow = hook.index("BIFROST_ADMIN_IP_SOURCERANGE")
+        auth = hook.index("reconfigure_auth")
+        turn_on = hook.index("BIFROST_ADMIN_ENABLED=true")
+        turn_off = hook.index("BIFROST_ADMIN_ENABLED=false")
+        self.assertLess(publish, turn_on)
+        self.assertLess(turn_on, host)
+        self.assertLess(host, allow)
+        self.assertLess(allow, auth)
+        self.assertLess(auth, turn_off)
+        self.assertEqual(hook.count("reconfigure_auth"), 1)
 
 
 if __name__ == "__main__":
