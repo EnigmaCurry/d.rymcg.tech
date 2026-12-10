@@ -32,35 +32,34 @@ image or tag.
 
 ### Authentication and Authorization
 
-You may add an API token to secure your service by setting
-`VLLM_API_TOKEN` in the `.env_{CONTEXT}_{INSTANCE}` file.
+Set `VLLM_API_TOKEN` to require a bearer token. vLLM then starts with
+`--api-key`, so every caller sends `Authorization: Bearer <token>`.
+That includes a container on the Docker network, such as Bifrost.
+While the public route is on and the token is set, Traefik matches
+that same header, and a request without it does not reach vLLM.
 
-When that token is set, the server is started with `--api-key`.
-Traefik still requires the same bearer token on the public route, and
-a client that reaches the container directly (for example Bifrost on
-the backend network) has to present it too. The token is optional
-while the public route is on. `VLLM_PUBLIC_ROUTE=false` requires it.
+Leave the token blank for no bearer check. `make config` asks about
+this while the public route is on. When `VLLM_PUBLIC_ROUTE` is
+`false`, `0`, or `no`, the token is required: `make config` generates
+one if it is empty, and `make install` stops until it is set.
 
 See [AUTH.md](../AUTH.md) for information on adding external
 authentication on top of your app.
 
 ### Gateway lockdown
 
-`VLLM_PUBLIC_ROUTE` defaults to `true` (blank counts as true), which
-keeps the Traefik router. Set it to `false` to drop every Traefik
-router label. That also requires `VLLM_API_TOKEN`: `make config`
-generates one, and `make install` or `make override` stops with an
-error while the token is empty. A true or blank route does not
-require a token.
+`VLLM_PUBLIC_ROUTE` defaults to `true`. Blank counts as true and keeps
+the Traefik router. `false`, `0`, or `no` removes every Traefik label
+for this service and requires `VLLM_API_TOKEN`.
 
-`VLLM_BACKEND_NETWORK` joins an external Docker network (created by
-`make install` when the name is set) and publishes
-`VLLM_BACKEND_ALIAS` (default `vllm`) on it. The container stays on
-its compose network as well, so Traefik can still reach it while the
-public route is on. Point [Bifrost](../bifrost#readme) at
-`http://vllm:8000` on that network and copy `VLLM_API_TOKEN` into
-`BIFROST_VLLM_API_TOKEN`. `--api-key` is what checks that token once
-Traefik is no longer in front.
+`VLLM_BACKEND_NETWORK` joins an extra Docker network. `make install`
+creates it when the name is set. The container keeps its own compose
+network, so Traefik can still reach it while the public route is on.
+`VLLM_BACKEND_ALIAS` (default `vllm`) is the DNS name on the extra
+network, and only there. Point [Bifrost](../bifrost#readme) at
+`http://vllm:8000` and copy `VLLM_API_TOKEN` into
+`BIFROST_VLLM_API_TOKEN`. With the public route off, `--api-key` is
+what checks the token.
 
 ### HuggingFace Token
 
