@@ -48,6 +48,7 @@ def settings(**kwargs):
         "vllm_url": "http://vllm:8000/",
         "vllm_model": "Qwen/Qwen3-0.6B",
         "vllm_has_token": False,
+        "log_retention_days": 7,
     }
     base.update(kwargs)
     return base
@@ -70,6 +71,12 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(admin.parse_ttl("7d"), timedelta(days=7))
         self.assertEqual(admin.parse_ttl("365d"), timedelta(days=365))
         self.assertEqual(admin.parse_ttl("12h"), timedelta(hours=12))
+        self.assertEqual(admin.parse_log_retention_days(""), 7)
+        self.assertEqual(admin.parse_log_retention_days("30"), 30)
+        with self.assertRaises(admin.AdminError):
+            admin.parse_log_retention_days("0")
+        with self.assertRaises(admin.AdminError):
+            admin.parse_log_retention_days("nope")
         with self.assertRaises(admin.AdminError):
             admin.parse_ttl("366d")
         with self.assertRaises(admin.AdminError):
@@ -85,7 +92,13 @@ class PolicyTests(unittest.TestCase):
 class ProvisionTests(unittest.TestCase):
     def test_first_provision_keeps_client_config_and_posts_keys_separately(self):
         def config(_body, _auth):
-            return 200, {"client_config": {"log_retention_days": 30, "allow_direct_keys": True}}
+            return 200, {"client_config": {
+                "log_retention_days": 0,
+                "allow_direct_keys": True,
+                "initial_pool_size": 50,
+                "allowed_origins": ["https://ops.example.com"],
+                "enforce_vk_object_ownership": None,
+            }}
 
         def missing(_body, _auth):
             return 404, {"message": "missing"}
@@ -113,7 +126,11 @@ class ProvisionTests(unittest.TestCase):
         self.assertNotIn("BIFROST_LLAMA_API_TOKEN is blank", buf.getvalue())
         self.assertIn("BIFROST_VLLM_API_TOKEN is blank", buf.getvalue())
         put = next(body for method, path, body, _auth in transport.calls if method == "PUT" and path == "/api/config")
-        self.assertEqual(put["client_config"]["log_retention_days"], 30)
+        self.assertEqual(put["client_config"]["log_retention_days"], 7)
+        self.assertEqual(put["client_config"]["initial_pool_size"], 50)
+        self.assertEqual(put["client_config"]["allowed_origins"], ["https://ops.example.com"])
+        self.assertNotIn("enforce_vk_object_ownership", put["client_config"])
+        self.assertNotIn("framework_config", put)
         self.assertIs(put["client_config"]["enforce_auth_on_inference"], True)
         self.assertIs(put["client_config"]["allow_direct_keys"], False)
         self.assertEqual(put["auth_config"]["admin_password"], admin.PLACEHOLDER["admin"])
@@ -148,7 +165,11 @@ class ProvisionTests(unittest.TestCase):
                 "is_auth_enabled": True,
                 "inference_auth_enforced": True,
             }),
-            ("GET", "/api/config"): lambda *_: (200, {"client_config": {"allow_direct_keys": False}}),
+            ("GET", "/api/config"): lambda *_: (200, {"client_config": {
+                "allow_direct_keys": False,
+                "log_retention_days": 7,
+                "initial_pool_size": 50,
+            }}),
             ("GET", "/api/providers/llama"): lambda *_: (200, {"name": "llama"}),
             ("PUT", "/api/providers/llama"): lambda *_: (200, {}),
             ("GET", "/api/providers/llama/keys"): lambda *_: (200, {"keys": [{"id": "k1", "name": "llama-backend"}]}),
@@ -165,6 +186,35 @@ class ProvisionTests(unittest.TestCase):
         self.assertNotIn("/api/config", [path for method, path, _b, _a in transport.calls if method == "PUT"])
         deleted = [path for method, path, _b, _a in transport.calls if method == "DELETE"]
         self.assertEqual(deleted, ["/api/providers/llama/keys/k1"])
+
+    def test_existing_admin_repairs_zero_log_retention_without_clearing_fields(self):
+        transport = FakeTransport({
+            ("GET", "/health"): lambda *_: (200, {}),
+            ("GET", "/api/session/is-auth-enabled"): lambda *_: (200, {
+                "is_auth_enabled": True,
+                "inference_auth_enforced": True,
+            }),
+            ("GET", "/api/config"): lambda *_: (200, {"client_config": {
+                "allow_direct_keys": False,
+                "enforce_auth_on_inference": True,
+                "log_retention_days": 0,
+                "initial_pool_size": 40,
+                "max_request_body_size_mb": 100,
+            }}),
+            ("PUT", "/api/config"): lambda *_: (200, {}),
+            ("GET", "/api/providers/llama"): lambda *_: (404, {}),
+            ("POST", "/api/providers"): lambda *_: (200, {}),
+            ("GET", "/api/providers/llama/keys"): lambda *_: (200, {"keys": []}),
+            ("POST", "/api/providers/llama/keys"): lambda *_: (200, {}),
+        })
+        client = admin.Client(transport, settings(vllm_url="", log_retention_days=30))
+        with mock.patch.object(admin.time, "sleep"), redirect_stdout(io.StringIO()):
+            client.provision()
+        put = next(body for method, path, body, _auth in transport.calls if method == "PUT" and path == "/api/config")
+        self.assertEqual(put["client_config"]["log_retention_days"], 30)
+        self.assertEqual(put["client_config"]["initial_pool_size"], 40)
+        self.assertEqual(put["client_config"]["max_request_body_size_mb"], 100)
+        self.assertNotIn("framework_config", put)
 
 
 class KeyTests(unittest.TestCase):

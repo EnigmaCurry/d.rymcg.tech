@@ -14,6 +14,9 @@ config-hook:
 		${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_ADMIN_IP_SOURCERANGE "Enter the CIDR allowlist for the admin host only (0.0.0.0/0 allows any source; narrow this)" 0.0.0.0/0 \
 	) || ${BIN}/reconfigure ${ENV_FILE} BIFROST_ADMIN_ENABLED=false
 	@echo
+	@echo "Bifrost v2.9.0 rejects log retention below 1 day. Omitting the field counts as 0."
+	@${BIN}/reconfigure_ask_validate_regex ${ENV_FILE} BIFROST_LOG_RETENTION_DAYS "Enter how many days to keep request logs (at least 1)" 7 '^[1-9][0-9]*$$'
+	@echo
 	@status_file=$$(mktemp); \
 	DOCKER_CONTEXT="${DOCKER_CONTEXT}" ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DRT_ENV_DIR="${DRT_ENV_DIR}" STATUS_FILE="$$status_file" \
 		python3 scripts/discover_backends.py configure || true; \

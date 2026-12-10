@@ -44,6 +44,14 @@ are not printed. Bifrost requires the password to be at least 12
 characters and to include an uppercase letter, a lowercase letter, a
 digit, and a special character.
 
+`BIFROST_LOG_RETENTION_DAYS` is how many days Bifrost keeps request
+logs (default 7, minimum 1). Bifrost v2.9.0 rejects `PUT /api/config`
+when `log_retention_days` is missing or below 1, because an omitted
+field is read as 0. `make provision` copies the current client config
+from `GET /api/config` and sets this value, so fields such as
+`allowed_origins` and `initial_pool_size` are not cleared. A blank
+value in the env file means 7.
+
 `make install` generates those secrets if they are still blank, creates
 `BIFROST_BACKEND_NETWORK` when it is set, starts the container, and
 runs `make provision`.

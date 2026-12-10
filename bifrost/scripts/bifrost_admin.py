@@ -118,6 +118,51 @@ def fmt_time(value: datetime) -> str:
     return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+DEFAULT_LOG_RETENTION_DAYS = 7
+
+# v2.9.0 rejects a JSON null for these and tells the caller to omit them.
+# A GET can include null; sending it back fails the PUT.
+_NULL_MEANS_OMIT = (
+    "enforce_vk_object_ownership",
+    "skip_access_profile_user_virtual_key_creation",
+    "skip_access_profile_user_virtual_key_deletion",
+    "mcp_openapi_max_spec_mb",
+)
+
+
+def parse_log_retention_days(value: str) -> int:
+    """Days to keep request logs. Blank uses the default. v2.9.0 rejects below 1."""
+    text = (value or "").strip()
+    if not text:
+        return DEFAULT_LOG_RETENTION_DAYS
+    if not text.isdigit() or int(text) < 1:
+        raise AdminError("BIFROST_LOG_RETENTION_DAYS must be a whole number of days, at least 1")
+    return int(text)
+
+
+def client_config_for_put(current: object, retention_days: int) -> dict:
+    """Full client_config for PUT /api/config.
+
+    v2.9.0 copies many client fields from the request, and it rejects
+    log_retention_days below 1 even when the field is omitted (that reads
+    as 0). Start from the GET body so fields such as allowed_origins and
+    initial_pool_size are not cleared, then set the flags this app owns
+    and a retention of at least 1.
+    """
+    if retention_days < 1:
+        raise AdminError("BIFROST_LOG_RETENTION_DAYS must be a whole number of days, at least 1")
+    raw: dict = {}
+    if isinstance(current, dict) and isinstance(current.get("client_config"), dict):
+        raw = dict(current["client_config"])
+    for key in _NULL_MEANS_OMIT:
+        if key in raw and raw[key] is None:
+            del raw[key]
+    raw["enforce_auth_on_inference"] = True
+    raw["allow_direct_keys"] = False
+    raw["log_retention_days"] = retention_days
+    return raw
+
+
 def normalize_origin(url: str) -> str:
     """Origin only. Bifrost appends /v1/... itself for the OpenAI base."""
     text = url.strip().rstrip("/")
@@ -259,20 +304,16 @@ class Client:
         raise AdminError(last)
 
     def ensure_admin(self) -> None:
+        retention = self.settings["log_retention_days"]
         _, session = self.call("GET", "/api/session/is-auth-enabled", None, "none")
         enabled = bool(isinstance(session, dict) and session.get("is_auth_enabled"))
         if not enabled:
             _, current = self.call("GET", "/api/config", None, "setup")
-            client_config = {}
-            if isinstance(current, dict) and isinstance(current.get("client_config"), dict):
-                client_config = current["client_config"]
-            client_config["enforce_auth_on_inference"] = True
-            client_config["allow_direct_keys"] = False
             self.call(
                 "PUT",
                 "/api/config",
                 {
-                    "client_config": client_config,
+                    "client_config": client_config_for_put(current, retention),
                     "auth_config": {
                         "is_enabled": True,
                         "admin_username": self.settings["username"],
@@ -291,12 +332,10 @@ class Client:
             raise AdminError("GET /api/config did not include client_config")
         allow_direct = client_config.get("allow_direct_keys", False)
         enforced = bool(session.get("inference_auth_enforced")) and allow_direct is False
-        if enforced:
+        if enforced and client_config.get("log_retention_days") == retention:
             return
-        client_config["enforce_auth_on_inference"] = True
-        client_config["allow_direct_keys"] = False
-        self.call("PUT", "/api/config", {"client_config": client_config}, "basic")
-        print("Set enforce_auth_on_inference and disabled direct keys")
+        self.call("PUT", "/api/config", {"client_config": client_config_for_put(current, retention)}, "basic")
+        print("Updated client config (auth on inference, no direct keys, log retention)")
 
     def provision(self) -> None:
         self.wait_healthy()
@@ -607,6 +646,7 @@ def load_settings(env_file: str) -> dict:
         "vllm_url": dotenv_get(env_file, "BIFROST_VLLM_URL").strip(),
         "vllm_model": dotenv_get(env_file, "BIFROST_VLLM_MODEL").strip(),
         "vllm_has_token": bool(dotenv_get(env_file, "BIFROST_VLLM_API_TOKEN")),
+        "log_retention_days": parse_log_retention_days(dotenv_get(env_file, "BIFROST_LOG_RETENTION_DAYS")),
     }
 
 
