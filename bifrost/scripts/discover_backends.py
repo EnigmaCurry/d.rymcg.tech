@@ -461,11 +461,7 @@ def configure() -> int:
         bifrost_network = dotenv_get(Path(env_file), "BIFROST_BACKEND_NETWORK")
         host = dotenv_get(Path(env_file), "BIFROST_PROVIDER_HOST").strip()
         if not host:
-            root_env_domain = dotenv_get(root_env, "ROOT_DOMAIN") if root_env.is_file() else ""
-            host = backends_cfg.default_provider_host(
-                root_env_domain or os.environ.get("ROOT_DOMAIN", ""),
-                context,
-            )
+            host = backends_cfg.default_provider_host(context)
         if backends and all(item.running != "unknown" for item in backends):
             from bifrost_admin import read_backend_store, remove_backend_record
             for spec in read_backend_store(env_file) or []:

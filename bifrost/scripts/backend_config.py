@@ -36,18 +36,15 @@ def sanitize_label(value: str) -> str:
     return text
 
 
-def default_provider_host(root_domain: str = "", context: str = "") -> str:
-    """Short host label for local backends.
+def default_provider_host(context: str = "") -> str:
+    """Docker context name, sanitized into a provider label.
 
-    Prefer the first label of ROOT_DOMAIN (`mrfusion.example.com` ->
-    `mrfusion`). Otherwise the first segment of the Docker context.
-    `example` is the placeholder in `.env-dist` and is not used.
+    The full context is used, the same name the env file is keyed by.
+    `mrfusion-docker-nvidia` stays `mrfusion-docker-nvidia`. Characters
+    other than a-z, 0-9, and hyphen become a single hyphen. A blank
+    context becomes `local`.
     """
-    domain = (root_domain or "").strip().split(".")[0]
-    if domain and sanitize_label(domain) not in {"", "example", "localhost"}:
-        return sanitize_label(domain)
-    context_label = (context or "").strip().split("-")[0]
-    return sanitize_label(context_label) or "local"
+    return sanitize_label(context) or "local"
 
 
 def provider_name(host: str, app: str, instance: str = "default") -> str:

@@ -922,7 +922,6 @@ def load_settings(env_file: str) -> dict:
     settings = {
         "username": username,
         "provider_host": host or backends.default_provider_host(
-            os.environ.get("ROOT_DOMAIN", ""),
             os.environ.get("DOCKER_CONTEXT", ""),
         ),
         "llama_url": dotenv_get(env_file, "BIFROST_LLAMA_URL").strip(),
@@ -1255,7 +1254,7 @@ def backend_add(env_file: str) -> None:
         if is_tty():
             name = wizard_ask("Provider name", name)
     if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)+", name):
-        raise AdminError("NAME must be lowercase words separated by hyphens, for example mrfusion-llama")
+        raise AdminError("NAME must be lowercase words separated by hyphens, for example mrfusion-docker-nvidia-llama")
     if name in {"llama", "vllm"}:
         raise AdminError("NAME cannot be the bare provider llama or vllm")
     if not token:

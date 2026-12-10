@@ -14,12 +14,8 @@ config-hook:
 		${BIN}/reconfigure_auth ${ENV_FILE} BIFROST "Admin host authentication. Choose OAuth2 or mTLS, or leave the admin host limited to the IP allowlist." oauth,mtls \
 	) || ${BIN}/reconfigure ${ENV_FILE} BIFROST_ADMIN_ENABLED=false
 	@echo
-	@host_default="$${ROOT_DOMAIN%%.*}"; \
-	if [[ -z "$$host_default" || "$$host_default" == "example" || "$$host_default" == "localhost" ]]; then \
-		host_default="$${DOCKER_CONTEXT%%-*}"; \
-	fi; \
-	host_default="$${host_default:-local}"; \
-	${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_PROVIDER_HOST "Enter the host label for model names (clients send <label>-llama/<model>)" "$$host_default"
+	@host_default=$$(DOCKER_CONTEXT='${DOCKER_CONTEXT}' python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import backend_config as b; print(b.default_provider_host(os.environ.get("DOCKER_CONTEXT","")))'); \
+	${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_PROVIDER_HOST "Enter the host label for model names (default is this Docker context; clients send <label>-llama/<model>)" "$$host_default"
 	@echo
 	@echo "Bifrost v2.9.0 rejects log retention below 1 day. Omitting the field counts as 0."
 	@${BIN}/reconfigure_ask_validate_regex ${ENV_FILE} BIFROST_LOG_RETENTION_DAYS "Enter how many days to keep request logs (at least 1)" 7 '^[1-9][0-9]*$$'

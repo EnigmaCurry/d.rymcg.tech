@@ -763,7 +763,28 @@ class RenderTests(unittest.TestCase):
         deleted = [path for method, path, _b, _a in transport.calls if method == "DELETE"]
         self.assertIn("/api/providers/llama", deleted)
         self.assertEqual(admin.backends.provider_name("mrfusion", "llama", "qwen4"), "mrfusion-llama-qwen4")
+        self.assertEqual(
+            admin.backends.default_provider_host("mrfusion-docker-nvidia"),
+            "mrfusion-docker-nvidia",
+        )
+        self.assertEqual(
+            admin.backends.default_provider_host("MrFusion_Docker NVIDIA"),
+            "mrfusion-docker-nvidia",
+        )
+        self.assertEqual(admin.backends.default_provider_host(""), "local")
+        self.assertEqual(
+            admin.backends.provider_name("mrfusion-docker-nvidia", "llama"),
+            "mrfusion-docker-nvidia-llama",
+        )
+        self.assertEqual(
+            admin.backends.provider_name("mrfusion-docker-nvidia", "llama", "qwen4"),
+            "mrfusion-docker-nvidia-llama-qwen4",
+        )
         self.assertEqual(admin.backends.provider_name("mrfusion", "vllm"), "mrfusion-vllm")
+        hook = (ROOT / "bifrost" / "Makefile").read_text()
+        self.assertIn("default_provider_host(os.environ.get(\"DOCKER_CONTEXT\",\"\"))", hook)
+        self.assertNotIn("ROOT_DOMAIN%%.*", hook)
+        self.assertIn("default is this Docker context", hook)
         self.assertEqual(admin.backends.name_from_url("https://vllm.otherserver.example.com", "vllm"), "otherserver-vllm")
         self.assertTrue(admin.backends.is_private_url("http://llama:8080"))
         self.assertTrue(admin.backends.is_private_url("http://192.168.1.9:8000"))

@@ -62,18 +62,19 @@ does not ask for it.
 
 Each llama.cpp or vLLM server is its own provider. The provider name
 is `<host>-llama` or `<host>-vllm`. When the instance is not
-`default`, the instance is added: `mrfusion-llama-qwen4`. Clients
-send that name, a slash, and the model id:
+`default`, the instance is added: `mrfusion-docker-nvidia-llama-qwen4`.
+Clients send that name, a slash, and the model id:
 
 ```
-mrfusion-llama/qwen4-35b-a3b-abliterated-q8_0
-mrfusion-vllm/Qwen/Qwen3
+mrfusion-docker-nvidia-llama/qwen4-35b-a3b-abliterated-q8_0
+mrfusion-docker-nvidia-vllm/Qwen/Qwen3
 otherserver-vllm/Qwen/Qwen3
 ```
 
 `BIFROST_PROVIDER_HOST` is the `<host>` for servers on this machine.
-`make config` asks for it. The default is the first label of
-`ROOT_DOMAIN` (`mrfusion.example.com` becomes `mrfusion`).
+`make config` asks for it. The default is the Docker context name,
+the same name the env file is keyed by. `mrfusion-docker-nvidia`
+stays `mrfusion-docker-nvidia`. You can type a different label.
 
 `make config` registers every llama.cpp and vLLM instance on this
 Docker context whose containers are running. Stopped instances are
@@ -132,7 +133,7 @@ make keys
 
 `make models` asks each configured backend for `/v1/models` and prints
 the names you send to Bifrost, prefixed with the provider
-(`mrfusion-llama/...`, `otherserver-vllm/...`).
+(`mrfusion-docker-nvidia-llama/...`, `otherserver-vllm/...`).
 
 ```
 make keys
@@ -148,7 +149,7 @@ a terminal, a missing argument fails and prints a full example.
 
 ```
 make key-create NAME=bob TTL=7d TOKENS=1000000
-make key-create NAME=bob TTL=12h TOKENS=500k MODELS=mrfusion-llama/qwen4-35b-a3b-abliterated-q8_0
+make key-create NAME=bob TTL=12h TOKENS=500k MODELS=mrfusion-docker-nvidia-llama/qwen4-35b-a3b-abliterated-q8_0
 make key-list
 make key-info NAME=bob
 make key-extend NAME=bob TTL=7d
@@ -188,7 +189,7 @@ Send the virtual key as a bearer token:
 curl -sS "https://BIFROST_TRAEFIK_HOST/v1/chat/completions" \
   -H "Authorization: Bearer sk-bf-..." \
   -H "Content-Type: application/json" \
-  -d '{"model":"mrfusion-llama/qwen4-35b-a3b-abliterated-q8_0","messages":[{"role":"user","content":"Hello"}]}'
+  -d '{"model":"mrfusion-docker-nvidia-llama/qwen4-35b-a3b-abliterated-q8_0","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
 `x-bf-vk: sk-bf-...` is also accepted. A key over its budget gets
