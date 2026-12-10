@@ -106,6 +106,7 @@ def settings(**kwargs):
         "vllm_has_token": False,
         "log_retention_days": 7,
         "traefik_host": "bifrost.example.com",
+        "allowed_origins": ["https://bifrost.example.com"],
     }
     base.update(kwargs)
     return base
@@ -199,7 +200,7 @@ class ProvisionTests(unittest.TestCase):
         put = next(body for method, path, body, _auth in transport.calls if method == "PUT" and path == "/api/config")
         self.assertEqual(put["client_config"]["log_retention_days"], 7)
         self.assertEqual(put["client_config"]["initial_pool_size"], 50)
-        self.assertEqual(put["client_config"]["allowed_origins"], ["https://ops.example.com"])
+        self.assertEqual(put["client_config"]["allowed_origins"], ["https://bifrost.example.com"])
         self.assertNotIn("enforce_vk_object_ownership", put["client_config"])
         self.assertNotIn("framework_config", put)
         self.assertIs(put["client_config"]["enforce_auth_on_inference"], True)
@@ -243,6 +244,7 @@ class ProvisionTests(unittest.TestCase):
                 "allow_direct_keys": False,
                 "log_retention_days": 7,
                 "initial_pool_size": 50,
+                "allowed_origins": ["https://bifrost.example.com"],
             }}),
             ("GET", "/api/providers/llama"): lambda *_: (200, {"name": "llama"}),
             ("PUT", "/api/providers/llama"): lambda *_: (200, {}),
@@ -290,7 +292,96 @@ class ProvisionTests(unittest.TestCase):
         self.assertEqual(put["client_config"]["log_retention_days"], 30)
         self.assertEqual(put["client_config"]["initial_pool_size"], 40)
         self.assertEqual(put["client_config"]["max_request_body_size_mb"], 100)
+        self.assertEqual(put["client_config"]["allowed_origins"], ["https://bifrost.example.com"])
         self.assertNotIn("framework_config", put)
+
+
+class CorsTests(unittest.TestCase):
+    def test_blank_list_uses_admin_and_inference_hosts(self):
+        self.assertEqual(
+            admin.cors_origins("", True, "bifrost-admin.example.com", "bifrost.example.com"),
+            ["https://bifrost-admin.example.com", "https://bifrost.example.com"],
+        )
+        self.assertEqual(
+            admin.cors_origins("", False, "bifrost-admin.example.com", "bifrost.example.com"),
+            ["https://bifrost.example.com"],
+        )
+        self.assertNotIn("*", admin.cors_origins("", True, "admin.example.com", "api.example.com"))
+
+    def test_explicit_list_is_used_as_written(self):
+        self.assertEqual(
+            admin.cors_origins(
+                "https://extra.example.com, https://bifrost.example.com",
+                True,
+                "bifrost-admin.example.com",
+                "bifrost.example.com",
+            ),
+            ["https://extra.example.com", "https://bifrost.example.com"],
+        )
+        self.assertEqual(
+            admin.cors_origins("*,https://app.example.com", False, "", "bifrost.example.com"),
+            ["*", "https://app.example.com"],
+        )
+
+    def test_star_default_is_replaced_and_other_client_fields_stay(self):
+        transport = FakeTransport({
+            ("GET", "/health"): lambda *_: (200, {}),
+            ("GET", "/api/session/is-auth-enabled"): lambda *_: (200, {
+                "is_auth_enabled": True,
+                "inference_auth_enforced": True,
+            }),
+            ("GET", "/api/config"): lambda *_: (200, {"client_config": {
+                "allow_direct_keys": False,
+                "enforce_auth_on_inference": True,
+                "log_retention_days": 7,
+                "initial_pool_size": 40,
+                "allowed_origins": ["*"],
+                "max_request_body_size_mb": 100,
+            }}),
+            ("PUT", "/api/config"): lambda *_: (200, {}),
+            ("GET", "/api/providers/llama"): lambda *_: (404, {}),
+            ("GET", "/api/providers/local-llama"): lambda *_: (404, {}),
+        })
+        wanted = ["https://bifrost-admin.example.com", "https://extra.example.com"]
+        client = admin.Client(transport, settings(
+            llama_url="",
+            vllm_url="",
+            allowed_origins=wanted,
+        ))
+        with mock.patch.object(admin.time, "sleep"), redirect_stdout(io.StringIO()):
+            client.provision()
+        puts = [body for method, path, body, _auth in transport.calls if method == "PUT" and path == "/api/config"]
+        self.assertEqual(len(puts), 1)
+        self.assertEqual(puts[0]["client_config"]["allowed_origins"], wanted)
+        self.assertEqual(puts[0]["client_config"]["initial_pool_size"], 40)
+        self.assertEqual(puts[0]["client_config"]["max_request_body_size_mb"], 100)
+        self.assertEqual(puts[0]["client_config"]["log_retention_days"], 7)
+        self.assertNotIn("framework_config", puts[0])
+
+    def test_same_origins_do_not_write_config_again(self):
+        wanted = ["https://bifrost-admin.example.com", "https://bifrost.example.com"]
+        transport = FakeTransport({
+            ("GET", "/health"): lambda *_: (200, {}),
+            ("GET", "/api/session/is-auth-enabled"): lambda *_: (200, {
+                "is_auth_enabled": True,
+                "inference_auth_enforced": True,
+            }),
+            ("GET", "/api/config"): lambda *_: (200, {"client_config": {
+                "allow_direct_keys": False,
+                "enforce_auth_on_inference": True,
+                "log_retention_days": 7,
+                "initial_pool_size": 40,
+                "allowed_origins": wanted,
+            }}),
+            ("PUT", "/api/config"): lambda *_: (200, {}),
+            ("GET", "/api/providers/llama"): lambda *_: (404, {}),
+            ("GET", "/api/providers/local-llama"): lambda *_: (404, {}),
+        })
+        client = admin.Client(transport, settings(llama_url="", vllm_url="", allowed_origins=wanted))
+        with mock.patch.object(admin.time, "sleep"), redirect_stdout(io.StringIO()):
+            client.provision()
+        puts = [path for method, path, _body, _auth in transport.calls if method == "PUT"]
+        self.assertEqual(puts, [])
 
 
 class KeyTests(unittest.TestCase):
@@ -890,6 +981,7 @@ class RenderTests(unittest.TestCase):
             ("GET", "/api/config"): lambda *_: (200, {"client_config": {
                 "allow_direct_keys": False,
                 "log_retention_days": 7,
+                "allowed_origins": ["https://bifrost.example.com"],
             }}),
             ("GET", "/api/providers/llama"): lambda *_: (200, {"name": "llama"}),
             ("DELETE", "/api/providers/llama"): lambda *_: (200, {}),

@@ -203,14 +203,62 @@ def parse_log_retention_days(value: str) -> int:
     return int(text)
 
 
-def client_config_for_put(current: object, retention_days: int) -> dict:
+def _truthy(value: str) -> bool:
+    return (value or "").strip().lower() in {"1", "true", "yes"}
+
+
+def _browser_origin(value: str) -> str:
+    """One CORS entry. `*` is kept. A host with no scheme becomes https://."""
+    text = (value or "").strip().rstrip("/")
+    if not text:
+        return ""
+    if text == "*":
+        return text
+    if "://" in text:
+        return text
+    return "https://" + text
+
+
+def cors_origins(explicit: str, admin_enabled: bool, admin_host: str, inference_host: str) -> list[str]:
+    """Origins for client_config.allowed_origins.
+
+    A non-blank BIFROST_CORS_ALLOWED_ORIGINS is used as written, including
+    `*` when that is what was typed. A blank value is the admin UI origin
+    when that UI is on, plus the inference origin. `*` is not invented.
+    """
+    found: list[str] = []
+    text = (explicit or "").strip()
+    if text:
+        sources = [part.strip() for part in text.split(",")]
+    else:
+        sources = []
+        if admin_enabled:
+            sources.append(admin_host)
+        sources.append(inference_host)
+    for source in sources:
+        origin = _browser_origin(source)
+        if origin and origin not in found:
+            found.append(origin)
+    return found
+
+
+def cors_origins_for_env(env_file: str) -> list[str]:
+    return cors_origins(
+        dotenv_get(env_file, "BIFROST_CORS_ALLOWED_ORIGINS"),
+        _truthy(dotenv_get(env_file, "BIFROST_ADMIN_ENABLED")),
+        dotenv_get(env_file, "BIFROST_ADMIN_TRAEFIK_HOST"),
+        dotenv_get(env_file, "BIFROST_TRAEFIK_HOST"),
+    )
+
+
+def client_config_for_put(current: object, retention_days: int, allowed_origins: list[str] | None = None) -> dict:
     """Full client_config for PUT /api/config.
 
     v2.9.0 copies many client fields from the request, and it rejects
     log_retention_days below 1 even when the field is omitted (that reads
-    as 0). Start from the GET body so fields such as allowed_origins and
-    initial_pool_size are not cleared, then set the flags this app owns
-    and a retention of at least 1.
+    as 0). Start from the GET body so fields such as initial_pool_size
+    are not cleared, then set the flags this app owns, a retention of at
+    least 1, and allowed_origins when this app has a list.
     """
     if retention_days < 1:
         raise AdminError("BIFROST_LOG_RETENTION_DAYS must be a whole number of days, at least 1")
@@ -223,7 +271,18 @@ def client_config_for_put(current: object, retention_days: int) -> dict:
     raw["enforce_auth_on_inference"] = True
     raw["allow_direct_keys"] = False
     raw["log_retention_days"] = retention_days
+    if allowed_origins:
+        raw["allowed_origins"] = list(allowed_origins)
     return raw
+
+
+def _origins_differ(current: object, wanted: list[str]) -> bool:
+    if not wanted or not isinstance(current, dict):
+        return False
+    got = current.get("allowed_origins")
+    if not isinstance(got, list):
+        return True
+    return [str(item) for item in got] != wanted
 
 
 def normalize_origin(url: str) -> str:
@@ -439,6 +498,7 @@ class Client:
 
     def ensure_admin(self) -> None:
         retention = self.settings["log_retention_days"]
+        origins = self.settings.get("allowed_origins") or []
         _, session = self.call("GET", "/api/session/is-auth-enabled", None, "none")
         enabled = bool(isinstance(session, dict) and session.get("is_auth_enabled"))
         if not enabled:
@@ -447,7 +507,7 @@ class Client:
                 "PUT",
                 "/api/config",
                 {
-                    "client_config": client_config_for_put(current, retention),
+                    "client_config": client_config_for_put(current, retention, origins),
                     "auth_config": {
                         "is_enabled": True,
                         "admin_username": self.settings["username"],
@@ -466,10 +526,14 @@ class Client:
             raise AdminError("GET /api/config did not include client_config")
         allow_direct = client_config.get("allow_direct_keys", False)
         enforced = bool(session.get("inference_auth_enforced")) and allow_direct is False
-        if enforced and client_config.get("log_retention_days") == retention:
+        if (
+            enforced
+            and client_config.get("log_retention_days") == retention
+            and not _origins_differ(client_config, origins)
+        ):
             return
-        self.call("PUT", "/api/config", {"client_config": client_config_for_put(current, retention)}, "basic")
-        print("Updated client config (auth on inference, no direct keys, log retention)")
+        self.call("PUT", "/api/config", {"client_config": client_config_for_put(current, retention, origins)}, "basic")
+        print("Updated client config (auth on inference, no direct keys, log retention, allowed origins)")
 
     def provision(self) -> None:
         self.wait_healthy()
@@ -935,6 +999,7 @@ def load_settings(env_file: str) -> dict:
         "vllm_has_token": bool(dotenv_get(env_file, "BIFROST_VLLM_API_TOKEN")),
         "log_retention_days": parse_log_retention_days(dotenv_get(env_file, "BIFROST_LOG_RETENTION_DAYS")),
         "traefik_host": dotenv_get(env_file, "BIFROST_TRAEFIK_HOST").strip(),
+        "allowed_origins": cors_origins_for_env(env_file),
     }
     listed = read_backend_store(env_file)
     if listed is not None:

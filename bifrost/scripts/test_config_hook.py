@@ -140,7 +140,13 @@ class ConfigHookTests(unittest.TestCase):
             self.assertNotIn("BIFROST_VLLM_URL", text)
             self.assertNotIn("BIFROST_LLAMA_URL", text)
             self.assertIn("mrfusion-docker-nvidia", text)
-            self.assertLess(text.index("Expose the Bifrost admin UI"), text.index("BIFROST_PROVIDER_HOST"))
+            self.assertLess(text.index("Expose the Bifrost admin UI"), text.index("BIFROST_CORS_ALLOWED_ORIGINS"))
+            self.assertIn(
+                "ASK BIFROST_CORS_ALLOWED_ORIGINS | Enter the browser origins allowed to call Bifrost (comma-separated). The default is the admin host when that UI is on, plus the inference host | https://bifrost.mrfusion-nvidia.rymcg.tech\n",
+                text,
+            )
+            self.assertNotIn("https://bifrost-admin.example.com", text)
+            self.assertLess(text.index("BIFROST_CORS_ALLOWED_ORIGINS"), text.index("BIFROST_PROVIDER_HOST"))
             self.assertLess(text.index("BIFROST_PROVIDER_HOST"), text.index("Add a remote backend"))
             self.assertEqual(text.count("Add a remote backend"), 1)
             self.assertIn("BIFROST_ADMIN_ENABLED=false", env_file.read_text())

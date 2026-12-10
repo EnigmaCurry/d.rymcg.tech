@@ -40,6 +40,16 @@ else
 fi
 echo
 
+# After the hosts are saved. A blank list becomes the admin origin
+# (when that UI is on) plus the inference origin. * is not the default.
+cors_default=$(ENV_FILE="${ENV_FILE}" python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import bifrost_admin as a; print(",".join(a.cors_origins_for_env(os.environ["ENV_FILE"])))')
+if [[ -n "${cors_default}" ]]; then
+    "${BIN}/reconfigure_ask" "${ENV_FILE}" BIFROST_CORS_ALLOWED_ORIGINS "Enter the browser origins allowed to call Bifrost (comma-separated). The default is the admin host when that UI is on, plus the inference host" "${cors_default}"
+else
+    ALLOW_BLANK=1 "${BIN}/reconfigure_ask" "${ENV_FILE}" BIFROST_CORS_ALLOWED_ORIGINS "Enter the browser origins allowed to call Bifrost (comma-separated). The default is the admin host when that UI is on, plus the inference host" "-"
+fi
+echo
+
 host_default=$(DOCKER_CONTEXT="${DOCKER_CONTEXT}" python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import backend_config as b; print(b.default_provider_host(os.environ.get("DOCKER_CONTEXT","")))')
 "${BIN}/reconfigure_ask" "${ENV_FILE}" BIFROST_PROVIDER_HOST "Enter the host label for model names (default is this Docker context; clients send <label>-llama/<model>)" "${host_default}"
 echo

@@ -41,6 +41,12 @@ Your answers are saved in `.env_{DOCKER_CONTEXT}_{INSTANCE}`.
   If you say no, it skips the admin host, the admin IP range, and
   sentry auth. OAuth2 or mTLS values left in the env file are ignored
   while the admin UI is off.
+* `BIFROST_CORS_ALLOWED_ORIGINS`, the browser origins Bifrost stores
+  as `client.allowed_origins`. Blank means
+  `https://<BIFROST_ADMIN_TRAEFIK_HOST>` when the admin UI is on, plus
+  `https://<BIFROST_TRAEFIK_HOST>`. Add more as a comma-separated list.
+  `*` is the image default, and the admin UI keeps asking you to
+  replace it, so it is used only when you type it.
 * `BIFROST_LOG_RETENTION_DAYS`, how many days Bifrost keeps request
   logs. The default is 7. The minimum is 1.
 * Which running llama.cpp instance and which running vLLM instance to
@@ -128,8 +134,14 @@ make provision
 ```
 
 `make install` already runs this. Run it again after you change a
-backend URL, model, or token. It creates the Bifrost admin account on
-first run and registers whichever backends have a URL.
+backend URL, model, or token, or the CORS list. It creates the Bifrost
+admin account on first run, writes `client.allowed_origins` from
+`BIFROST_CORS_ALLOWED_ORIGINS` (or the host default when that is
+blank), and registers whichever backends have a URL. A later install
+sends the same client config again and leaves the other client fields
+in place. The admin checklist treats that origin list as done. It also
+treats dashboard login and inference auth as done. The "add a provider
+key" step stays until a backend with a token is registered.
 
 ## Keys
 
