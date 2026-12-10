@@ -17,6 +17,39 @@ url_param() {
     url_decode "${match}"
 }
 
+url_authority() {
+    ## Print the authority (userinfo, host and port) of the first URL in $1.
+    local urls="$1"
+    [[ "$urls" =~ ^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]*) ]] || return 0
+    printf '%s' "${BASH_REMATCH[1]##*@}"
+}
+
+url_host() {
+    ## Print the hostname of the first URL in $1, without userinfo or port.
+    local authority
+    authority=$(url_authority "$1")
+    [[ -n "$authority" ]] || return 0
+    if [[ "$authority" == \[* ]]; then
+        ## IPv6 literal: [addr] or [addr]:port
+        authority="${authority%%]*}"
+        printf '%s' "${authority#[}"
+    else
+        printf '%s' "${authority%%:*}"
+    fi
+}
+
+url_port() {
+    ## Print the port of the first URL in $1, if it has one.
+    local authority
+    authority=$(url_authority "$1")
+    [[ -n "$authority" ]] || return 0
+    if [[ "$authority" == \[*\]:* ]]; then
+        printf '%s' "${authority##*]:}"
+    elif [[ "$authority" == *:* ]]; then
+        printf '%s' "${authority##*:}"
+    fi
+}
+
 url_encode_reserved() {
     ## Percent-encode characters that would break the comma-separated URL list
     ## or the query string when a value is interpolated into a notification URL.
@@ -272,9 +305,45 @@ configure_notifications() {
             EXAMPLE_URLS=$(grep -m 1 -oP '^#[[:space:]]*BACKUP_NOTIFICATION_URLS=\K.*' "${SCRIPT_DIR}/.env-dist" || true)
             SENDER_DEFAULT=${SENDER_DEFAULT:-${PROJECT_INSTANCE//_/\-}@${ROOT_DOMAIN}}
             RECIPIENT_DEFAULT=${RECIPIENT_DEFAULT:-$(url_param toAddresses "${EXAMPLE_URLS}")}
+
+            USE_POSTFIX_RELAY=$(${BIN}/dotenv -f ${ENV_FILE} get BACKUP_NOTIFICATION_USE_POSTFIX_RELAY)
+            if [[ "${USE_POSTFIX_RELAY,,}" == "true" ]]; then
+                ## The backup container joins the relay's external Docker
+                ## network, so the relay is always reached by container name.
+                SMTP_HOST=postfix-relay-postfix-relay-1
+                SMTP_PORT=587
+                echo "Sending notifications through the postfix-relay service on ${SMTP_HOST}:${SMTP_PORT}"
+            else
+                SMTP_HOST_DEFAULT=""
+                SMTP_PORT_DEFAULT=""
+                ## Reuse the host and port from an existing SMTP URL, if any:
+                if [[ "${NOTIFICATION_URLS}" == smtp://* ]]; then
+                    SMTP_HOST_DEFAULT=$(url_host "${NOTIFICATION_URLS}")
+                    SMTP_PORT_DEFAULT=$(url_port "${NOTIFICATION_URLS}")
+                fi
+                ## The relay's container name does not resolve unless the
+                ## relay network is enabled, so don't offer it as a default.
+                if [[ "${SMTP_HOST_DEFAULT}" == "postfix-relay-postfix-relay-1" ]]; then
+                    SMTP_HOST_DEFAULT=""
+                fi
+                SMTP_PORT_DEFAULT=${SMTP_PORT_DEFAULT:-587}
+                ask_no_blank "Enter the SMTP server hostname or IP address" SMTP_HOST "${SMTP_HOST_DEFAULT}"
+                while true; do
+                    ask_no_blank "Enter the SMTP server port" SMTP_PORT "${SMTP_PORT_DEFAULT}"
+                    if [[ "${SMTP_PORT}" =~ ^[0-9]+$ ]]; then
+                        break
+                    fi
+                    echo "The port must be a number."
+                done
+            fi
+            ## Bracket an IPv6 literal so it is a valid URL authority:
+            SMTP_HOST_URL="${SMTP_HOST}"
+            if [[ "${SMTP_HOST_URL}" == *:* && "${SMTP_HOST_URL}" != \[* ]]; then
+                SMTP_HOST_URL="[${SMTP_HOST_URL}]"
+            fi
             ask_no_blank "Enter the sender email address" SENDER_ADDRESS "${SENDER_DEFAULT}"
             ask_no_blank "Enter the recipient email address (comma-separated for multiple)" RECIPIENT_ADDRESS "${RECIPIENT_DEFAULT}"
-            ${BIN}/reconfigure ${ENV_FILE} "BACKUP_NOTIFICATION_URLS=smtp://postfix-relay-postfix-relay-1:587/?fromAddress=$(url_encode_reserved "${SENDER_ADDRESS}")&toAddresses=$(url_encode_reserved "${RECIPIENT_ADDRESS}")&useStartTLS=false"
+            ${BIN}/reconfigure ${ENV_FILE} "BACKUP_NOTIFICATION_URLS=smtp://${SMTP_HOST_URL}:${SMTP_PORT}/?fromAddress=$(url_encode_reserved "${SENDER_ADDRESS}")&toAddresses=$(url_encode_reserved "${RECIPIENT_ADDRESS}")&useStartTLS=false"
             ;;
         "Yes, via webhook.")
             ask_no_blank "Enter the webhook URL" WEBHOOK_URL
