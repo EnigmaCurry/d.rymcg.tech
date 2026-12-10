@@ -176,11 +176,12 @@ class ConfigHookTests(unittest.TestCase):
             finally:
                 if kept is not None:
                     os.environ["PROJECT_NAME"] = kept
-            self.assertEqual(admin.dotenv_get(str(env), "BIFROST_BACKENDS"), "otherserver-vllm")
             self.assertEqual(
-                admin.dotenv_get(str(env), "BIFROST_BACKEND_OTHERSERVER_VLLM_TOKEN"),
-                "secret-token",
+                admin.dotenv_get(str(env), "BIFROST_BACKENDS"),
+                "otherserver-vllm|vllm|https://vllm.otherserver.example.com||auto|remote",
             )
+            self.assertNotIn("secret-token", env.read_text())
+            self.assertEqual(admin.dotenv_get(str(env), "BIFROST_BACKEND_OTHERSERVER_VLLM_TOKEN"), "")
 
 
 if __name__ == "__main__":

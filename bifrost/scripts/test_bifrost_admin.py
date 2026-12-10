@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
@@ -17,6 +18,61 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
+
+
+def _confirm_prompt(prompt: str, question: str | None = None) -> str:
+    """Run the shared confirm helper on a tty and return the prompt it shows."""
+    import pty
+    import select
+    import shlex
+
+    extra = "" if question is None else " " + shlex.quote(question)
+    command = "\n".join([
+        f"source {shlex.quote(str(ROOT / '_scripts' / 'funcs.sh'))}",
+        "BIN=/no/such/bin",
+        f"confirm no {shlex.quote(prompt)}{extra} || true",
+    ])
+    master, slave = pty.openpty()
+    proc = subprocess.Popen(
+        ["bash", "-c", command],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        close_fds=True,
+    )
+    os.close(slave)
+    chunks: list[bytes] = []
+    try:
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            ready, _, _ = select.select([master], [], [], 0.2)
+            if master in ready:
+                try:
+                    data = os.read(master, 4096)
+                except OSError:
+                    break
+                if not data:
+                    break
+                chunks.append(data)
+                if b"(y/N)" in b"".join(chunks):
+                    os.write(master, b"n\n")
+            if proc.poll() is not None and not ready:
+                break
+        proc.wait(timeout=5)
+    finally:
+        os.close(master)
+    return b"".join(chunks).decode(errors="replace")
+
+
+def _env_check(env: Path) -> subprocess.CompletedProcess[str]:
+    """The shared check that warns about keys missing from .env-dist."""
+    env_vars = {key: value for key, value in os.environ.items() if key not in {"DRT_ENV_DIR", "YES"}}
+    return subprocess.run(
+        [str(ROOT / "_scripts" / "validate_env_file"), str(env)],
+        capture_output=True,
+        text=True,
+        env=env_vars,
+    )
 SPEC = importlib.util.spec_from_file_location("bifrost_admin", HERE / "bifrost_admin.py")
 admin = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(admin)
@@ -544,18 +600,115 @@ class SecretFileTests(unittest.TestCase):
             self.assertNotIn(secret, text)
             self.assertIn("added otherserver-vllm", text)
             self.assertIn("token: set", text)
-            self.assertEqual(admin.dotenv_get(str(env), "BIFROST_BACKENDS"), "otherserver-vllm")
+            record = admin.dotenv_get(str(env), "BIFROST_BACKENDS")
             self.assertEqual(
-                admin.dotenv_get(str(env), "BIFROST_BACKEND_OTHERSERVER_VLLM_URL"),
-                "https://vllm.otherserver.example.com",
+                record,
+                "otherserver-vllm|vllm|https://vllm.otherserver.example.com||auto|remote",
             )
-            self.assertEqual(
-                admin.dotenv_get(str(env), "BIFROST_BACKEND_OTHERSERVER_VLLM_TOKEN"),
-                secret,
-            )
+            self.assertNotIn(secret, record)
+            self.assertEqual(admin.dotenv_get(str(env), "BIFROST_BACKEND_OTHERSERVER_VLLM_URL"), "")
+            self.assertEqual(admin.dotenv_get(str(env), "BIFROST_BACKEND_OTHERSERVER_VLLM_TOKEN"), "")
             blob = admin.dotenv_get(str(env), "BIFROST_BACKEND_TOKENS")
             self.assertNotIn(secret, blob)
+            self.assertNotIn(secret, env.read_text())
             self.assertIn("OTHERSERVER_VLLM:", blob)
+
+    def test_backend_add_is_known_to_the_env_check(self):
+        dist = ROOT / "bifrost" / ".env-dist"
+        secret = "remote-token-value"
+        with tempfile.TemporaryDirectory() as tmp:
+            env = Path(tmp) / ".env_mrfusion-docker-nvidia_default"
+            env.write_text(dist.read_text())
+            (Path(tmp) / ".env-dist").write_text(dist.read_text())
+            with mock.patch.dict(os.environ, {
+                "URL": "https://vllm.otherserver.example.com",
+                "APP": "vllm",
+                "NAME": "otherserver-vllm",
+                "TOKEN": secret,
+                "PRIVATE": "auto",
+            }, clear=False), mock.patch.object(admin, "is_tty", return_value=False), redirect_stdout(io.StringIO()):
+                admin.backend_add(str(env))
+            self.assertNotIn(secret, env.read_text())
+            self.assertNotIn("BIFROST_BACKEND_OTHERSERVER_VLLM_", env.read_text())
+            proc = _env_check(env)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertNotIn("Warning", proc.stderr)
+            self.assertNotIn("not found in .env-dist", proc.stderr)
+            self.assertEqual(proc.stdout.strip(), "")
+
+    def test_fold_drops_slug_keys_so_the_env_check_is_quiet(self):
+        dist = ROOT / "bifrost" / ".env-dist"
+        secret = "qwen4-token-value"
+        with tempfile.TemporaryDirectory() as tmp:
+            env = Path(tmp) / ".env_mrfusion-docker-nvidia_default"
+            text = dist.read_text().replace(
+                "\nBIFROST_BACKENDS=\n",
+                "\nBIFROST_BACKENDS=mrfusion-llama-qwen4\n",
+                1,
+            )
+            env.write_text(text + "\n".join([
+                "BIFROST_BACKEND_MRFUSION_LLAMA_QWEN4_APP=llama",
+                "BIFROST_BACKEND_MRFUSION_LLAMA_QWEN4_MODEL=qwen4",
+                "BIFROST_BACKEND_MRFUSION_LLAMA_QWEN4_PRIVATE=auto",
+                "BIFROST_BACKEND_MRFUSION_LLAMA_QWEN4_SOURCE=local",
+                f"BIFROST_BACKEND_MRFUSION_LLAMA_QWEN4_TOKEN={secret}",
+                "BIFROST_BACKEND_MRFUSION_LLAMA_QWEN4_URL=http://llama:8080",
+                "",
+            ]))
+            (Path(tmp) / ".env-dist").write_text(dist.read_text())
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(admin.fold_slug_keys(str(env)), 1)
+            self.assertNotIn(secret, buf.getvalue())
+            record = admin.dotenv_get(str(env), "BIFROST_BACKENDS")
+            self.assertEqual(
+                record,
+                "mrfusion-llama-qwen4|llama|http://llama:8080|qwen4|auto|local",
+            )
+            self.assertNotIn(secret, record)
+            self.assertNotIn(secret, env.read_text())
+            self.assertNotIn("BIFROST_BACKEND_MRFUSION_LLAMA_QWEN4_", env.read_text())
+            self.assertIn("MRFUSION_LLAMA_QWEN4:", admin.dotenv_get(str(env), "BIFROST_BACKEND_TOKENS"))
+            proc = _env_check(env)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertNotIn("Warning", proc.stderr)
+            self.assertEqual(proc.stdout.strip(), "")
+            again = io.StringIO()
+            with redirect_stdout(again):
+                self.assertEqual(admin.fold_slug_keys(str(env)), 0)
+            self.assertEqual(again.getvalue(), "")
+
+    def test_record_roundtrip_escapes_separators(self):
+        raw = admin.backends.encode_backends([{
+            "name": "a-b",
+            "app": "vllm",
+            "url": "http://host/a|b",
+            "model": "Qwen,3",
+            "private": "auto",
+            "source": "remote",
+        }])
+        spec = admin.backends.decode_backends(raw)[0]
+        self.assertEqual(spec["url"], "http://host/a|b")
+        self.assertEqual(spec["model"], "Qwen,3")
+        self.assertNotIn(",", raw.split("|")[3])
+
+    def test_shared_confirm_does_not_add_a_second_question_mark(self):
+        removal = (
+            "Would you like to automatically remove these variables from "
+            "FILE? (Note: this only removes the variables, it may still "
+            "leave old/invalid comments in your .env file)"
+        )
+        text = _confirm_prompt(removal)
+        self.assertIn("file) (y/N)", text)
+        self.assertNotIn("file)?", text)
+        self.assertNotIn(". Proceed?", text)
+        archive = _confirm_prompt("Download Docker image archive? (requires d.rymcg.tech image-archive)")
+        self.assertNotIn("archive)?. Proceed?", archive)
+        self.assertNotIn(". Proceed?", archive)
+        self.assertIn("archive? (requires d.rymcg.tech image-archive) (y/N)", archive)
+        single = _confirm_prompt("Do you want to import the default values from .env-dist", "?")
+        self.assertIn("from .env-dist? (y/N)", single)
+        self.assertNotIn("??", single)
 
     def test_ensure_secrets_hides_values(self):
         with tempfile.TemporaryDirectory() as tmp:

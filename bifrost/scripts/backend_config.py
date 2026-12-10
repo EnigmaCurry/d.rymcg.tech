@@ -2,7 +2,12 @@
 
 One custom OpenAI provider per backend. Clients send `<name>/<model-id>`.
 The name is `<host>-llama` or `<host>-vllm`, plus `-<instance>` when the
-instance is not `default`. Tokens live in the env file and are not printed.
+instance is not `default`.
+
+Backends are one `BIFROST_BACKENDS` line of
+`name|app|url|model|private|source` records, comma-separated. Tokens are
+not in that line. They live in `BIFROST_BACKEND_TOKENS` (`SLUG:base64`)
+and are not printed.
 """
 
 from __future__ import annotations
@@ -129,6 +134,61 @@ def allow_private_network(url: str, flag: str = "auto") -> bool:
     return is_private_url(url)
 
 
+def _esc_field(value: str) -> str:
+    return value.replace("%", "%25").replace("|", "%7C").replace(",", "%2C")
+
+
+def _unesc_field(value: str) -> str:
+    return value.replace("%2C", ",").replace("%7C", "|").replace("%25", "%")
+
+
+def encode_backends(specs: list[dict]) -> str:
+    """One env line. Tokens are not included."""
+    rows: list[str] = []
+    for spec in specs:
+        fields = [
+            spec.get("name") or "",
+            spec.get("app") or "llama",
+            spec.get("url") or "",
+            spec.get("model") or "",
+            spec.get("private") or "auto",
+            spec.get("source") or "remote",
+        ]
+        rows.append("|".join(_esc_field(str(item)) for item in fields))
+    return ",".join(rows)
+
+
+def decode_backends(raw: str) -> list[dict]:
+    """Parse `BIFROST_BACKENDS`. A record with no `|` is a name from the old list."""
+    specs: list[dict] = []
+    for part in (raw or "").split(","):
+        if not part.strip():
+            continue
+        if "|" not in part:
+            specs.append({
+                "name": _unesc_field(part.strip()),
+                "app": "llama",
+                "url": "",
+                "model": "",
+                "private": "auto",
+                "source": "remote",
+            })
+            continue
+        bits = part.split("|")
+        while len(bits) < 6:
+            bits.append("")
+        name, app, url, model, private, source = (_unesc_field(bit) for bit in bits[:6])
+        specs.append({
+            "name": name.strip(),
+            "app": (app.strip() or "llama"),
+            "url": url.strip(),
+            "model": model.strip(),
+            "private": (private.strip() or "auto"),
+            "source": (source.strip() or "remote"),
+        })
+    return [spec for spec in specs if spec["name"]]
+
+
 def encode_token_blob(pairs: list[tuple[str, str]]) -> str:
     """`SLUG:base64` records. Empty tokens are omitted. Safe inside one env line."""
     parts: list[str] = []
@@ -138,6 +198,22 @@ def encode_token_blob(pairs: list[tuple[str, str]]) -> str:
         coded = base64.b64encode(token.encode()).decode()
         parts.append(f"{slug(name)}:{coded}")
     return ",".join(parts)
+
+
+def decode_token_blob(raw: str) -> dict[str, str]:
+    """Map SLUG to token. Bad records are skipped. Does not print the token."""
+    found: dict[str, str] = {}
+    for part in (raw or "").split(","):
+        if ":" not in part:
+            continue
+        slug_name, coded = part.split(":", 1)
+        if not slug_name or not coded:
+            continue
+        try:
+            found[slug_name] = base64.b64decode(coded).decode()
+        except (ValueError, UnicodeDecodeError):
+            continue
+    return found
 
 
 def legacy_backends(settings: dict) -> list[dict]:

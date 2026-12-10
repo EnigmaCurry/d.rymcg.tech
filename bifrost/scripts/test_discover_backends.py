@@ -281,9 +281,13 @@ class DiscoverTests(unittest.TestCase):
         self.assertNotIn(TOKEN, out.getvalue())
         self.assertNotIn(TOKEN, err.getvalue())
         self.assertIn("token copied", err.getvalue())
-        self.assertEqual(discover.dotenv_get(env_file, "BIFROST_BACKENDS"), "local-llama")
-        self.assertEqual(discover.dotenv_get(env_file, "BIFROST_BACKEND_LOCAL_LLAMA_URL"), "http://llama:8080")
-        self.assertEqual(discover.dotenv_get(env_file, "BIFROST_BACKEND_LOCAL_LLAMA_TOKEN"), TOKEN)
+        record = discover.dotenv_get(env_file, "BIFROST_BACKENDS")
+        self.assertEqual(record, "local-llama|llama|http://llama:8080||auto|local")
+        self.assertNotIn(TOKEN, record)
+        self.assertNotIn(TOKEN, env_file.read_text())
+        self.assertEqual(discover.dotenv_get(env_file, "BIFROST_BACKEND_LOCAL_LLAMA_URL"), "")
+        self.assertEqual(discover.dotenv_get(env_file, "BIFROST_BACKEND_LOCAL_LLAMA_TOKEN"), "")
+        self.assertIn("LOCAL_LLAMA:", discover.dotenv_get(env_file, "BIFROST_BACKEND_TOKENS"))
         self.assertNotIn(TOKEN, err.getvalue())
 
     def test_apply_warns_when_a_public_backend_has_no_token(self):

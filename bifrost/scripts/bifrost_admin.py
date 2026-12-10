@@ -31,6 +31,10 @@ PLACEHOLDER = {
     "vllm": "__BIFROST_VLLM_API_TOKEN__",
 }
 LEGACY_PROVIDERS = ("llama", "vllm")
+_SLUG_KEY = re.compile(
+    r"^BIFROST_BACKEND_([A-Z0-9]+(?:_[A-Z0-9]+)*)_(URL|APP|MODEL|PRIVATE|SOURCE|TOKEN)=(.*)$"
+)
+_SLUG_FIELDS = ("URL", "APP", "MODEL", "PRIVATE", "SOURCE", "TOKEN")
 ROOT = Path(__file__).resolve().parents[2]
 DOTENV = ROOT / "_scripts" / "dotenv"
 HTTP_SH = Path(__file__).resolve().parent / "container_http.sh"
@@ -938,60 +942,122 @@ def load_settings(env_file: str) -> dict:
     return settings
 
 
+def _records_with_tokens(env_file: str) -> list[dict]:
+    specs = backends.decode_backends(dotenv_get(env_file, "BIFROST_BACKENDS"))
+    tokens = backends.decode_token_blob(dotenv_get(env_file, "BIFROST_BACKEND_TOKENS"))
+    for spec in specs:
+        spec["token"] = tokens.get(backends.slug(spec["name"]), "")
+    return specs
+
+
+def _save_records(env_file: str, specs: list[dict]) -> None:
+    """Write the two fixed keys. The token is not part of BIFROST_BACKENDS and is not printed."""
+    dotenv_set(env_file, "BIFROST_BACKENDS", backends.encode_backends(specs))
+    dotenv_set(
+        env_file,
+        "BIFROST_BACKEND_TOKENS",
+        backends.encode_token_blob([(spec["name"], spec.get("token") or "") for spec in specs]),
+    )
+
+
+def _drop_slug_keys(env_file: str, name: str) -> None:
+    for field in _SLUG_FIELDS:
+        dotenv_unset(env_file, backends.env_key(name, field))
+
+
+def fold_slug_keys(env_file: str) -> int:
+    """Move BIFROST_BACKEND_<SLUG>_* into BIFROST_BACKENDS and delete those keys.
+
+    The shared env check deletes any key that is not in .env-dist. Per-backend
+    keys can never all be listed there, so they are folded before that check.
+    """
+    if not os.path.isfile(env_file):
+        return 0
+    grouped: dict[str, dict[str, str]] = {}
+    for line in Path(env_file).read_text().splitlines():
+        match = _SLUG_KEY.match(line)
+        if not match:
+            continue
+        grouped.setdefault(match.group(1), {})[match.group(2)] = match.group(3)
+    if not grouped:
+        return 0
+    specs = _records_with_tokens(env_file)
+    by_slug = {backends.slug(spec["name"]): spec for spec in specs}
+    for slug_name, fields in grouped.items():
+        spec = by_slug.get(slug_name)
+        if spec is None:
+            spec = {
+                "name": slug_name.lower().replace("_", "-"),
+                "app": "llama",
+                "url": "",
+                "model": "",
+                "private": "auto",
+                "source": "remote",
+                "token": "",
+            }
+            specs.append(spec)
+            by_slug[slug_name] = spec
+        if fields.get("APP", "").strip():
+            spec["app"] = fields["APP"].strip()
+        if "URL" in fields:
+            spec["url"] = fields["URL"].strip()
+        if "MODEL" in fields:
+            spec["model"] = fields["MODEL"].strip()
+        if fields.get("PRIVATE", "").strip():
+            spec["private"] = fields["PRIVATE"].strip()
+        if fields.get("SOURCE", "").strip():
+            spec["source"] = fields["SOURCE"].strip()
+        if "TOKEN" in fields:
+            spec["token"] = fields["TOKEN"]
+    _save_records(env_file, specs)
+    for slug_name, fields in grouped.items():
+        for field in fields:
+            dotenv_unset(env_file, f"BIFROST_BACKEND_{slug_name}_{field}")
+    print(f"Folded {len(grouped)} backend records into BIFROST_BACKENDS.")
+    return len(grouped)
+
+
 def read_backend_store(env_file: str) -> list[dict] | None:
-    raw = dotenv_get(env_file, "BIFROST_BACKENDS").strip()
-    if not raw:
+    fold_slug_keys(env_file)
+    specs = _records_with_tokens(env_file)
+    if not specs:
         return None
-    specs: list[dict] = []
-    for name in [part.strip() for part in raw.split(",") if part.strip()]:
-        token = dotenv_get(env_file, backends.env_key(name, "TOKEN"))
-        specs.append({
-            "name": name,
-            "app": dotenv_get(env_file, backends.env_key(name, "APP")).strip() or "llama",
-            "url": dotenv_get(env_file, backends.env_key(name, "URL")).strip(),
-            "model": dotenv_get(env_file, backends.env_key(name, "MODEL")).strip(),
-            "private": dotenv_get(env_file, backends.env_key(name, "PRIVATE")).strip() or "auto",
-            "source": dotenv_get(env_file, backends.env_key(name, "SOURCE")).strip() or "remote",
-            "has_token": bool(token),
-            "placeholder": backends.token_placeholder(name),
-        })
+    for spec in specs:
+        token = spec.pop("token", "")
+        spec["has_token"] = bool(token)
+        spec["placeholder"] = backends.token_placeholder(spec["name"])
     return specs
 
 
 def _names(env_file: str) -> list[str]:
-    return [part.strip() for part in dotenv_get(env_file, "BIFROST_BACKENDS").split(",") if part.strip()]
+    return [spec["name"] for spec in backends.decode_backends(dotenv_get(env_file, "BIFROST_BACKENDS"))]
 
 
 def write_backend_record(env_file: str, spec: dict) -> None:
-    """Store one backend. The token is written and not printed."""
+    """Store one backend. The token is written into the token blob and not printed."""
+    fold_slug_keys(env_file)
     name = spec["name"]
-    names = _names(env_file)
-    if name not in names:
-        names.append(name)
-    dotenv_set(env_file, "BIFROST_BACKENDS", ",".join(names))
-    dotenv_set(env_file, backends.env_key(name, "URL"), spec.get("url") or "")
-    dotenv_set(env_file, backends.env_key(name, "APP"), spec.get("app") or "llama")
-    dotenv_set(env_file, backends.env_key(name, "MODEL"), spec.get("model") or "")
-    dotenv_set(env_file, backends.env_key(name, "PRIVATE"), spec.get("private") or "auto")
-    dotenv_set(env_file, backends.env_key(name, "SOURCE"), spec.get("source") or "remote")
-    if "token" in spec:
-        dotenv_set(env_file, backends.env_key(name, "TOKEN"), spec.get("token") or "")
-    refresh_token_blob(env_file)
+    specs = [item for item in _records_with_tokens(env_file) if item["name"] != name]
+    previous = next((item for item in _records_with_tokens(env_file) if item["name"] == name), None)
+    token = spec["token"] if "token" in spec else (previous or {}).get("token", "")
+    specs.append({
+        "name": name,
+        "app": spec.get("app") or "llama",
+        "url": spec.get("url") or "",
+        "model": spec.get("model") or "",
+        "private": spec.get("private") or "auto",
+        "source": spec.get("source") or "remote",
+        "token": token or "",
+    })
+    _save_records(env_file, specs)
+    _drop_slug_keys(env_file, name)
 
 
 def remove_backend_record(env_file: str, name: str) -> None:
-    names = [item for item in _names(env_file) if item != name]
-    dotenv_set(env_file, "BIFROST_BACKENDS", ",".join(names))
-    for field in ("URL", "APP", "MODEL", "PRIVATE", "SOURCE", "TOKEN"):
-        dotenv_unset(env_file, backends.env_key(name, field))
-    refresh_token_blob(env_file)
-
-
-def refresh_token_blob(env_file: str) -> None:
-    pairs = []
-    for name in _names(env_file):
-        pairs.append((name, dotenv_get(env_file, backends.env_key(name, "TOKEN"))))
-    dotenv_set(env_file, "BIFROST_BACKEND_TOKENS", backends.encode_token_blob(pairs))
+    fold_slug_keys(env_file)
+    specs = [item for item in _records_with_tokens(env_file) if item["name"] != name]
+    _save_records(env_file, specs)
+    _drop_slug_keys(env_file, name)
 
 
 def dotenv_unset(env_file: str, key: str) -> None:
@@ -1228,12 +1294,13 @@ def _guess_app(url: str) -> str:
 
 
 def migrate_legacy(env_file: str) -> None:
-    """Copy pre-namespace URL slots into the backend list once.
+    """Copy old backend keys into the single BIFROST_BACKENDS line.
 
-    Skipped when BIFROST_BACKENDS is already set. The old keys are left
-    in place so an existing env file still has them, but provision uses
-    the list.
+    Per-slug keys are folded and deleted first, so the shared env check
+    does not offer to remove them. The old single llama/vLLM URL slots
+    are copied only when the list is still empty.
     """
+    fold_slug_keys(env_file)
     if _names(env_file):
         return
     host = dotenv_get(env_file, "BIFROST_PROVIDER_HOST").strip() or backends.default_provider_host(
@@ -1376,6 +1443,9 @@ def main(argv: list[str]) -> int:
         return 0
     if command == "migrate-legacy":
         migrate_legacy(env_file)
+        return 0
+    if command == "fold-backend-keys":
+        fold_slug_keys(env_file)
         return 0
     client = Client(DockerTransport(), load_settings(env_file))
     if command == "provision":

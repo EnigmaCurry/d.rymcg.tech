@@ -96,6 +96,13 @@ name (default from the URL host), and the token. The token is not
 printed. `make backend-list` shows the name, URL, and whether a token
 is set. Then run `make install`.
 
+Those backends are stored in one `BIFROST_BACKENDS` line. Each record
+is `name|app|url|model|private|source`, and records are separated by
+commas. The token is not in that line. It is kept in
+`BIFROST_BACKEND_TOKENS` and is not printed. An older env file that
+still has `BIFROST_BACKEND_<SLUG>_*` keys is folded into this line the
+next time you run `make config`, and those keys are removed.
+
 Private URLs (a Docker name such as `llama`, or an RFC1918 address)
 are registered with Bifrost's private-network dialing. A public
 hostname is not. Those fields are sent with the admin login. Bifrost

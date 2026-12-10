@@ -59,6 +59,16 @@ backend-remove:
 	@export ENV_FILE="${ENV_FILE}" NAME="$(NAME)"; \
 	python3 scripts/bifrost_admin.py backend-remove
 
+# The shared env check runs before config-hook and deletes keys that are
+# not in .env-dist. Fold per-backend keys into BIFROST_BACKENDS first.
+check-dist-vars: fold-backend-keys
+
+.PHONY: fold-backend-keys
+fold-backend-keys:
+	@if [[ -f "${ENV_FILE}" ]]; then \
+		ENV_FILE="${ENV_FILE}" python3 scripts/bifrost_admin.py fold-backend-keys; \
+	fi
+
 .PHONY: key-list # List virtual keys without their secret values
 key-list:
 	@export ENV_FILE="${ENV_FILE}" PROJECT_NAME="${PROJECT_NAME}" DOCKER_COMPOSE_FILE_ARGS="${DOCKER_COMPOSE_FILE_ARGS}"; \
