@@ -310,16 +310,23 @@ configure_notifications() {
             if [[ "${USE_POSTFIX_RELAY,,}" == "true" ]]; then
                 ## The backup container joins the relay's external Docker
                 ## network, so the relay is always reached by container name.
+                ## STARTTLS is disabled because the relay only has a
+                ## self-signed certificate, which certificate verification
+                ## would reject.
                 SMTP_HOST=postfix-relay-postfix-relay-1
                 SMTP_PORT=587
+                USE_STARTTLS=false
                 echo "Sending notifications through the postfix-relay service on ${SMTP_HOST}:${SMTP_PORT}"
             else
                 SMTP_HOST_DEFAULT=""
                 SMTP_PORT_DEFAULT=""
-                ## Reuse the host and port from an existing SMTP URL, if any:
+                USE_STARTTLS_DEFAULT=""
+                ## Reuse the host, port and STARTTLS setting from an existing
+                ## SMTP URL, if any:
                 if [[ "${NOTIFICATION_URLS}" == smtp://* ]]; then
                     SMTP_HOST_DEFAULT=$(url_host "${NOTIFICATION_URLS}")
                     SMTP_PORT_DEFAULT=$(url_port "${NOTIFICATION_URLS}")
+                    USE_STARTTLS_DEFAULT=$(url_param useStartTLS "${NOTIFICATION_URLS}")
                 fi
                 ## The relay's container name does not resolve unless the
                 ## relay network is enabled, so don't offer it as a default.
@@ -335,6 +342,11 @@ configure_notifications() {
                     fi
                     echo "The port must be a number."
                 done
+                if ${BIN}/confirm "${USE_STARTTLS_DEFAULT:-true}" "Use STARTTLS when connecting to the SMTP server" "?"; then
+                    USE_STARTTLS=true
+                else
+                    USE_STARTTLS=false
+                fi
             fi
             ## Bracket an IPv6 literal so it is a valid URL authority:
             SMTP_HOST_URL="${SMTP_HOST}"
@@ -343,7 +355,7 @@ configure_notifications() {
             fi
             ask_no_blank "Enter the sender email address" SENDER_ADDRESS "${SENDER_DEFAULT}"
             ask_no_blank "Enter the recipient email address (comma-separated for multiple)" RECIPIENT_ADDRESS "${RECIPIENT_DEFAULT}"
-            ${BIN}/reconfigure ${ENV_FILE} "BACKUP_NOTIFICATION_URLS=smtp://${SMTP_HOST_URL}:${SMTP_PORT}/?fromAddress=$(url_encode_reserved "${SENDER_ADDRESS}")&toAddresses=$(url_encode_reserved "${RECIPIENT_ADDRESS}")&useStartTLS=false"
+            ${BIN}/reconfigure ${ENV_FILE} "BACKUP_NOTIFICATION_URLS=smtp://${SMTP_HOST_URL}:${SMTP_PORT}/?fromAddress=$(url_encode_reserved "${SENDER_ADDRESS}")&toAddresses=$(url_encode_reserved "${RECIPIENT_ADDRESS}")&useStartTLS=${USE_STARTTLS}"
             ;;
         "Yes, via webhook.")
             ask_no_blank "Enter the webhook URL" WEBHOOK_URL
