@@ -18,9 +18,27 @@ so the paths are absolute.
 make config
 ```
 
-This asks for the inference hostname, whether to publish the admin UI,
-and the optional llama.cpp and vLLM origins. It generates an admin
-username, a password, and a setup token in
+This asks for the inference hostname and whether to publish the admin
+UI. It then looks for llama.cpp and vLLM env files for the current
+Docker context (`llama-cpp/.env_{DOCKER_CONTEXT}_*` and
+`vllm/.env_{DOCKER_CONTEXT}_*`, or the same paths under `DRT_ENV_DIR`).
+Each detected instance is listed with its route, whether a token is
+set (the token itself is not printed), its network alias, and whether
+the compose project is running. Pick one llama.cpp instance and one
+vLLM instance, or enter the origins by hand. The chosen API token is
+copied into the Bifrost env file. Only one instance of each backend
+can be registered; Bifrost has a single URL for each.
+
+If the chosen instance has `*_BACKEND_NETWORK` and `*_BACKEND_ALIAS`,
+Bifrost uses `http://<alias>:<port>`. Otherwise, if its public route is
+on, Bifrost uses `https://<traefik host>`. If the public route is off
+and the instance is not on a shared network, `make config` offers to
+write the network and alias (default network `llm-backends`) into that
+instance's env file, and prints the `make install` command to apply
+it. Declining prints the `reconfigure` commands instead and falls back
+to the manual prompts.
+
+It generates an admin username, a password, and a setup token in
 `.env_{DOCKER_CONTEXT}_{INSTANCE}`. The password and the setup token
 are not printed. Bifrost requires the password to be at least 12
 characters and to include an uppercase letter, a lowercase letter, a
@@ -107,9 +125,10 @@ BIFROST_VLLM_MODEL=...
 BIFROST_VLLM_API_TOKEN=...
 ```
 
-Copy each backend token into the matching `BIFROST_*_API_TOKEN`.
-`make provision` stores that value on the provider key. A private
-backend rejects calls that arrive without it.
+`make config` copies each chosen backend token into the matching
+`BIFROST_*_API_TOKEN` without printing it. `make provision` stores
+that value on the provider key. A private backend rejects calls that
+arrive without it.
 
 `make install` creates the network if it does not exist. Each backend
 stays on its compose network, so Traefik can still reach it while its
