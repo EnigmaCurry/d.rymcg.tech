@@ -284,6 +284,20 @@ class DiscoverTests(unittest.TestCase):
         self.assertEqual(discover.dotenv_get(env_file, "BIFROST_LLAMA_URL"), "http://llama:8080")
         self.assertEqual(discover.dotenv_get(env_file, "BIFROST_LLAMA_API_TOKEN"), TOKEN)
 
+    def test_apply_warns_when_a_public_backend_has_no_token(self):
+        self._fixtures()
+        backend = next(item for item in discover.discover(self.root, "lab") if item.instance == "my_gpu")
+        env_file = self.root / "bifrost.env"
+        env_file.write_text("")
+        err = io.StringIO()
+        with redirect_stderr(err):
+            discover._apply(env_file, backend, "")
+        text = err.getvalue()
+        self.assertIn("always requires one, including on a public route", text)
+        self.assertIn("LLAMA_API_TOKEN", text)
+        self.assertNotIn("public route is still on", text)
+        self.assertEqual(discover.dotenv_get(env_file, "BIFROST_LLAMA_API_TOKEN"), "")
+
     def test_private_backend_without_network_offers_join_or_commands(self):
         self._fixtures()
         backend = next(item for item in discover.discover(self.root, "lab") if item.kind == "vllm")

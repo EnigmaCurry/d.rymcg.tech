@@ -132,12 +132,12 @@ class ProvisionTests(unittest.TestCase):
             ("POST", "/api/providers/llama/keys"): lambda *_: (200, {}),
             ("POST", "/api/providers/vllm/keys"): lambda *_: (200, {}),
         })
-        client = admin.Client(transport, settings())
+        client = admin.Client(transport, settings(vllm_has_token=True))
         buf = io.StringIO()
         with mock.patch.object(admin.time, "sleep"), redirect_stdout(buf):
             client.provision()
-        self.assertNotIn("BIFROST_LLAMA_API_TOKEN is blank", buf.getvalue())
-        self.assertIn("BIFROST_VLLM_API_TOKEN is blank", buf.getvalue())
+        self.assertNotIn("BIFROST_LLAMA_API_TOKEN is empty", buf.getvalue())
+        self.assertNotIn("BIFROST_VLLM_API_TOKEN is empty", buf.getvalue())
         put = next(body for method, path, body, _auth in transport.calls if method == "PUT" and path == "/api/config")
         self.assertEqual(put["client_config"]["log_retention_days"], 7)
         self.assertEqual(put["client_config"]["initial_pool_size"], 50)
@@ -167,7 +167,7 @@ class ProvisionTests(unittest.TestCase):
         self.assertNotIn("keys", llama_key)
         vllm_key = next(body for method, path, body, _auth in transport.calls if path == "/api/providers/vllm/keys" and method == "POST")
         self.assertEqual(vllm_key["models"], ["*"])
-        self.assertEqual(vllm_key["value"], "")
+        self.assertEqual(vllm_key["value"], admin.PLACEHOLDER["vllm"])
         self.assertEqual(vllm_key["vllm_key_config"]["model_name"], "Qwen/Qwen3-0.6B")
         self.assertEqual(vllm_key["vllm_key_config"]["url"], "http://vllm:8000")
 
@@ -192,13 +192,14 @@ class ProvisionTests(unittest.TestCase):
         buf = io.StringIO()
         with mock.patch.object(admin.time, "sleep"), redirect_stdout(buf):
             client.provision()
-        self.assertIn("BIFROST_LLAMA_API_TOKEN is blank", buf.getvalue())
-        self.assertIn("LLAMA_API_TOKEN", buf.getvalue())
+        self.assertIn("BIFROST_LLAMA_API_TOKEN is empty", buf.getvalue())
+        self.assertIn("always requires LLAMA_API_TOKEN", buf.getvalue())
         posted = [path for method, path, _body, _auth in transport.calls if method == "POST"]
         self.assertNotIn("/api/providers/llama/keys", posted)
+        self.assertNotIn("/api/providers", posted)
         self.assertNotIn("/api/config", [path for method, path, _b, _a in transport.calls if method == "PUT"])
         deleted = [path for method, path, _b, _a in transport.calls if method == "DELETE"]
-        self.assertEqual(deleted, ["/api/providers/llama/keys/k1"])
+        self.assertEqual(deleted, [])
 
     def test_existing_admin_repairs_zero_log_retention_without_clearing_fields(self):
         transport = FakeTransport({
@@ -612,7 +613,7 @@ LLAMA_VALUES = {
     "mtls_authorized_certs": "",
     "models_host_path": "",
     "compose_profile": "cpu",
-    "api_token": "",
+    "api_token": "token",
     "server_port": "8080",
     "initial_model": "",
     "n_gpu_layers": "",
@@ -644,7 +645,7 @@ VLLM_VALUES = {
     "mtls_authorized_certs": "",
     "models_host_path": "",
     "compose_profile": "cuda",
-    "api_token": "",
+    "api_token": "token",
     "model": "Qwen/Qwen3-0.6B",
     "served_model_name": "",
     "max_model_len": "",
@@ -682,12 +683,30 @@ BIFROST_VALUES = {
 
 
 class RenderTests(unittest.TestCase):
+    def test_config_always_generates_an_api_token(self):
+        for path, var in (
+            (ROOT / "vllm" / "Makefile", "VLLM_API_TOKEN"),
+            (ROOT / "llama-cpp" / "Makefile", "LLAMA_API_TOKEN"),
+        ):
+            text = path.read_text()
+            self.assertIn(f"reconfigure_password ${{ENV_FILE}} {var} 45", text)
+            self.assertNotIn("Do you want to require an API token", text)
+            self.assertNotIn(f'{var}="', text)
+            self.assertIn(f"{var} is empty. Run make config", text)
+
     def test_llama_public_route_and_network(self):
         rendered = render(ROOT / "llama-cpp" / "docker-compose.instance.yaml", LLAMA_VALUES)
         self.assertIn("traefik.http.routers.", rendered)
+        self.assertIn("LLAMA_API_KEY=${LLAMA_API_TOKEN}", rendered)
         blank = dict(LLAMA_VALUES, public_route="")
         self.assertIn("traefik.http.routers.", render(ROOT / "llama-cpp" / "docker-compose.instance.yaml", blank))
         self.assertIn("backup-volume.stop-during-backup=true", rendered)
+        blank = dict(LLAMA_VALUES, api_token="")
+        failed = ytt(ROOT / "llama-cpp" / "docker-compose.instance.yaml", blank)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("LLAMA_API_TOKEN is empty", failed.stderr)
+        self.assertIn("make config", failed.stderr)
+        self.assertIn("make reconfigure var=LLAMA_API_TOKEN=", failed.stderr)
         hidden = dict(LLAMA_VALUES, public_route="false", backend_network="llm-backends", api_token="")
         failed = ytt(ROOT / "llama-cpp" / "docker-compose.instance.yaml", hidden)
         self.assertNotEqual(failed.returncode, 0)
@@ -720,9 +739,11 @@ class RenderTests(unittest.TestCase):
         self.assertNotIn("traefik.http.routers.", rendered)
         self.assertIn("- vllm", rendered)
         open_route = dict(VLLM_VALUES, api_token="")
-        rendered = render(ROOT / "vllm" / "docker-compose.instance.yaml", open_route)
-        self.assertNotIn("--api-key", rendered)
-        self.assertIn("traefik.http.routers.", rendered)
+        failed = ytt(ROOT / "vllm" / "docker-compose.instance.yaml", open_route)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("VLLM_API_TOKEN is empty", failed.stderr)
+        self.assertIn("make config", failed.stderr)
+        self.assertIn("make reconfigure var=VLLM_API_TOKEN=", failed.stderr)
         locked = dict(VLLM_VALUES, public_route="false", api_token="")
         failed = ytt(ROOT / "vllm" / "docker-compose.instance.yaml", locked)
         self.assertNotEqual(failed.returncode, 0)

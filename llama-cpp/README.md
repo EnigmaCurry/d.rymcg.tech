@@ -28,16 +28,17 @@ Set `LLAMA_IMAGE_TAG` to pin the image to a specific release (e.g.,
 
 ### Authentication and Authorization
 
-Set `LLAMA_API_TOKEN` to require a bearer token. llama-server reads it
-as `LLAMA_API_KEY` and checks `Authorization: Bearer <token>` on
-requests that reach the process, including the Docker network.
-Traefik does not check this token. The public route uses the IP
-allowlist, and HTTP basic auth, OAuth2, or mTLS when you turn those on.
+`LLAMA_API_TOKEN` is required. llama-server reads it as `LLAMA_API_KEY`
+and checks `Authorization: Bearer <token>` on API requests, including
+from the Docker network. Traefik does not check this token. The public
+route still uses the IP allowlist, and HTTP basic auth, OAuth2, or
+mTLS when you turn those on.
 
-Leave the token blank for no API token. `make config` asks while the
-public route is on. When `LLAMA_PUBLIC_ROUTE` is `false`, `0`, or
-`no`, the token is required: `make config` generates one if it is
-empty, and `make install` stops until it is set.
+`make config` generates a token when `LLAMA_API_TOKEN` is empty and
+keeps one that is already set. `make install` stops until it is set.
+An existing install with a blank token stops on the next `make
+install`. Run `make config`, or `make reconfigure
+var=LLAMA_API_TOKEN=...`, then `make install` again.
 
 See [AUTH.md](../AUTH.md) for information on adding external
 authentication on top of your app.
@@ -46,8 +47,8 @@ authentication on top of your app.
 
 `LLAMA_PUBLIC_ROUTE` defaults to `true`. Blank counts as true and keeps
 the Traefik routers, including the web UI. `false`, `0`, or `no`
-removes every Traefik label and requires `LLAMA_API_TOKEN`. The
-container stays on its compose network, and on
+removes every Traefik label. The API token is required either way.
+The container stays on its compose network, and on
 `LLAMA_BACKEND_NETWORK` when that is set.
 
 `LLAMA_BACKEND_NETWORK` joins an extra Docker network. `make install`
@@ -67,6 +68,13 @@ make install
 llama.cpp server provides an OpenAI-compatible REST API and includes a
 built-in web UI for model selection and chat. Access the web UI at
 `https://{LLAMA_TRAEFIK_HOST}`.
+
+The page loads without the API token. Chat does not. When the UI
+reports that the API key is missing or invalid, open Settings, then
+General, and paste `LLAMA_API_TOKEN` into API Key. The browser stores
+it and sends `Authorization: Bearer` on later requests. `GET /health`
+does not require the token. This service has no container health
+check, so `make wait` only checks that the container stays running.
 
 ### API Documentation
 

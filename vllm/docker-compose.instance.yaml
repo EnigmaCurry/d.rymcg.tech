@@ -46,8 +46,8 @@
 #@ if net_alias == "":
 #@   net_alias = "vllm"
 #@ end
-#@ if not expose and len(api_token.strip()) == 0:
-#@   fail("VLLM_PUBLIC_ROUTE is off but VLLM_API_TOKEN is empty. Set VLLM_API_TOKEN so vLLM rejects anonymous calls on the Docker network, then run make override.")
+#@ if len(api_token.strip()) == 0:
+#@   fail("VLLM_API_TOKEN is empty. Run make config (it generates one and keeps an existing token), or: make reconfigure var=VLLM_API_TOKEN=...")
 #@ end
 
 #@ def vllm_service(profile):
@@ -92,12 +92,11 @@
 #@   if speculative_config.strip():
 #@     cmd.extend(["--speculative-config", speculative_config.strip()])
 #@   end
-#! The Traefik Header() rule is not consulted when the public route is
-#! off, so the process itself checks the token. The value stays a compose
-#! interpolation; it is not written into the override file.
-#@   if len(api_token.strip()):
-#@     cmd.extend(["--api-key", "${VLLM_API_TOKEN}"])
-#@   end
+#! The value stays a compose interpolation; it is not written into the
+#! override file. The process checks it on every request, including the
+#! Docker network. Traefik matches the same header only while the public
+#! route is on.
+#@   cmd.extend(["--api-key", "${VLLM_API_TOKEN}"])
 #@   router = "{}-{}-{}".format(project, instance, service)
 #@   labels = []
 #@   middlewares = []
@@ -105,11 +104,7 @@
 #@     labels.append("traefik.enable=true")
 #@     labels.append("traefik.http.services.{}.loadbalancer.server.port=8000".format(router))
 #@     base_rule = "Host(`{}`)".format(traefik_host)
-#@     if len(api_token.strip()):
-#@       rule = base_rule + " && Header(`Authorization`, `Bearer ${VLLM_API_TOKEN}`)"
-#@     else:
-#@       rule = base_rule
-#@     end
+#@     rule = base_rule + " && Header(`Authorization`, `Bearer ${VLLM_API_TOKEN}`)"
 #@     labels.append("traefik.http.routers.{}.rule={}".format(router, rule))
 #@     labels.append("traefik.http.routers.{}.entrypoints={}".format(router, traefik_entrypoint))
 #@     middlewares.append("{}-ipallowlist".format(router))

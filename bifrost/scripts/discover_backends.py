@@ -388,6 +388,14 @@ def _apply(env_file: Path, backend: Backend, https_port: str) -> bool:
         dotenv_set(env_file, "BIFROST_VLLM_URL", url)
         dotenv_set(env_file, "BIFROST_VLLM_MODEL", backend.model)
         dotenv_set(env_file, "BIFROST_VLLM_API_TOKEN", backend.token)
+    if not backend.has_token:
+        prefix = "LLAMA" if backend.kind == "llama" else "VLLM"
+        print(
+            f"warning: {backend.kind} instance {backend.instance} has no {prefix}_API_TOKEN. "
+            "The server always requires one, including on a public route. "
+            f"Run make config in {backend.project}, then register it again so the token is copied.",
+            file=sys.stderr,
+        )
     print(
         f"Registered {backend.kind} instance {backend.instance} "
         f"({url or 'no url'}; token {'copied' if backend.has_token else 'unset'}).",

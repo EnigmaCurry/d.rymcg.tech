@@ -41,24 +41,17 @@ config-hook:
 	@echo
 	@ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} LLAMA_MEMSWAP_LIMIT "Enter the maximum memory + swap the container may use before it gets OOM-killed (e.g., 32g), or leave blank for no limit."
 	@echo
-	@${BIN}/confirm $$([[ "$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_PUBLIC_ROUTE)" == "false" ]] && echo no || echo yes) "Publish llama.cpp through Traefik (no hides the web UI and the API, and requires an API token)" "?" && ( \
+	@${BIN}/confirm $$([[ "$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_PUBLIC_ROUTE)" == "false" ]] && echo no || echo yes) "Publish llama.cpp through Traefik (no hides the web UI and the API)" "?" && ( \
 	    ${BIN}/reconfigure ${ENV_FILE} LLAMA_PUBLIC_ROUTE=true \
 	) || ( \
 	    ${BIN}/reconfigure ${ENV_FILE} LLAMA_PUBLIC_ROUTE=false \
 	)
 	@echo
-	@if [[ "$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_PUBLIC_ROUTE)" == "false" ]]; then \
-		echo "The public route is off, so llama.cpp must require LLAMA_API_TOKEN."; \
-		${BIN}/reconfigure_password ${ENV_FILE} LLAMA_API_TOKEN 45; \
-	else \
-		${BIN}/confirm $$(test -n "$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_API_TOKEN)" && echo yes || echo no) "Do you want to require an API token to access this service" "?" && ( \
-		    ${BIN}/reconfigure_password ${ENV_FILE} LLAMA_API_TOKEN 45 \
-		) || ( \
-		    ${BIN}/reconfigure ${ENV_FILE} "LLAMA_API_TOKEN=" \
-		); \
-	fi
+	@echo "llama.cpp always requires LLAMA_API_TOKEN. An existing token is kept."
+	@${BIN}/reconfigure_password ${ENV_FILE} LLAMA_API_TOKEN 45
 	@echo
 	@echo "To put Bifrost in front of this server, join a shared Docker network and set LLAMA_PUBLIC_ROUTE=false."
+	@echo "Copy LLAMA_API_TOKEN into BIFROST_LLAMA_API_TOKEN."
 	@ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} LLAMA_BACKEND_NETWORK "Enter an external Docker network to join (for example llm-backends), or leave blank"
 	@${BIN}/reconfigure_ask ${ENV_FILE} LLAMA_BACKEND_ALIAS "Enter the DNS alias for this backend on that network" llama
 	@echo
@@ -110,19 +103,13 @@ manage-model-configs:
 install-hook:
 	@echo
 
-.PHONY: check-private-token # Refuse a private route that has no API token
+.PHONY: check-private-token # Refuse to install when LLAMA_API_TOKEN is empty
 check-private-token:
-	@route="$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_PUBLIC_ROUTE 2>/dev/null || true)"; \
-	case "$$route" in \
-		false|0|no) \
-			token="$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_API_TOKEN 2>/dev/null || true)"; \
-			if [[ -z "$$token" ]]; then \
-				echo "LLAMA_PUBLIC_ROUTE is off but LLAMA_API_TOKEN is empty." >&2; \
-				echo "Set LLAMA_API_TOKEN so llama.cpp rejects anonymous calls on the Docker network." >&2; \
-				echo "Run make config, or: make reconfigure var=LLAMA_API_TOKEN=..." >&2; \
-				exit 1; \
-			fi ;; \
-	esac
+	@token="$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_API_TOKEN 2>/dev/null || true)"; \
+	if [[ -z "$$token" ]]; then \
+		echo "LLAMA_API_TOKEN is empty. Run make config (it generates one and keeps an existing token), or: make reconfigure var=LLAMA_API_TOKEN=..." >&2; \
+		exit 1; \
+	fi
 
 .PHONY: ensure-network # Create LLAMA_BACKEND_NETWORK when it is set and missing
 ensure-network:

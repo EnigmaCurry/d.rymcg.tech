@@ -32,16 +32,17 @@ image or tag.
 
 ### Authentication and Authorization
 
-Set `VLLM_API_TOKEN` to require a bearer token. vLLM then starts with
-`--api-key`, so every caller sends `Authorization: Bearer <token>`.
-That includes a container on the Docker network, such as Bifrost.
-While the public route is on and the token is set, Traefik matches
-that same header, and a request without it does not reach vLLM.
+`VLLM_API_TOKEN` is required. vLLM starts with `--api-key`, so every
+caller sends `Authorization: Bearer <token>`. That includes a
+container on the Docker network, such as Bifrost. While the public
+route is on, Traefik matches that same header, and a request without
+it does not reach vLLM.
 
-Leave the token blank for no bearer check. `make config` asks about
-this while the public route is on. When `VLLM_PUBLIC_ROUTE` is
-`false`, `0`, or `no`, the token is required: `make config` generates
-one if it is empty, and `make install` stops until it is set.
+`make config` generates a token when `VLLM_API_TOKEN` is empty and
+keeps one that is already set. `make install` stops until it is set.
+An existing install with a blank token stops on the next `make
+install`. Run `make config`, or `make reconfigure
+var=VLLM_API_TOKEN=...`, then `make install` again.
 
 See [AUTH.md](../AUTH.md) for information on adding external
 authentication on top of your app.
@@ -50,7 +51,7 @@ authentication on top of your app.
 
 `VLLM_PUBLIC_ROUTE` defaults to `true`. Blank counts as true and keeps
 the Traefik router. `false`, `0`, or `no` removes every Traefik label
-for this service and requires `VLLM_API_TOKEN`.
+for this service. The API token is required either way.
 
 `VLLM_BACKEND_NETWORK` joins an extra Docker network. `make install`
 creates it when the name is set. The container keeps its own compose
@@ -58,8 +59,8 @@ network, so Traefik can still reach it while the public route is on.
 `VLLM_BACKEND_ALIAS` (default `vllm`) is the DNS name on the extra
 network, and only there. Point [Bifrost](../bifrost#readme) at
 `http://vllm:8000` and copy `VLLM_API_TOKEN` into
-`BIFROST_VLLM_API_TOKEN`. With the public route off, `--api-key` is
-what checks the token.
+`BIFROST_VLLM_API_TOKEN`. `--api-key` checks that token on every
+request. Traefik checks it as well while the public route is on.
 
 ### HuggingFace Token
 
@@ -201,8 +202,7 @@ ANTHROPIC_DEFAULT_HAIKU_MODEL=qwen3 \
 claude
 ```
 
-If you configured `VLLM_API_TOKEN`, use that value for
-`ANTHROPIC_API_KEY` instead of `xxxxxxx`.
+Use `VLLM_API_TOKEN` for `ANTHROPIC_API_KEY` instead of `xxxxxxx`.
 
 You can add these variables to your shell profile or to
 `~/.claude/settings.json` for convenience.

@@ -75,7 +75,8 @@ public route is off and the instance is not on a shared network,
 `llm-backends`) in that instance's env file and prints the
 `make install` command to apply it. The API token is copied into
 `BIFROST_LLAMA_API_TOKEN` or `BIFROST_VLLM_API_TOKEN` and is not
-printed.
+printed. Both servers always require that token, including when the
+public route is on. A blank token is not registered.
 
 For a private backend, set the same network on the backend and on
 Bifrost, turn its public route off, and keep its API token:

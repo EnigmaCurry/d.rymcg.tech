@@ -514,8 +514,14 @@ class Client:
             self.call("POST", f"/api/providers/{provider}/keys", key_body, "basic")
 
     def _upsert_llama(self) -> None:
-        has_token = self.settings["llama_has_token"]
-        custom = {"base_provider_type": "openai", "is_key_less": not has_token}
+        if not self.settings["llama_has_token"]:
+            print(
+                "warning: BIFROST_LLAMA_API_TOKEN is empty. "
+                "llama.cpp always requires LLAMA_API_TOKEN, including on a public route. "
+                "Copy it here and run make provision again."
+            )
+            return
+        custom = {"base_provider_type": "openai", "is_key_less": False}
         network = {
             "base_url": normalize_origin(self.settings["llama_url"]),
             "allow_private_network": True,
@@ -523,15 +529,7 @@ class Client:
             "max_retries": 0,
         }
         self._save_provider(LLAMA_PROVIDER, network, custom)
-        if has_token:
-            self._sync_key(LLAMA_PROVIDER, {"value": PLACEHOLDER["llama"]})
-        else:
-            self._sync_key(LLAMA_PROVIDER, None)
-            print(
-                "warning: BIFROST_LLAMA_API_TOKEN is blank. "
-                "If llama.cpp has LLAMA_PUBLIC_ROUTE=false, copy LLAMA_API_TOKEN here "
-                "or that server will reject these calls."
-            )
+        self._sync_key(LLAMA_PROVIDER, {"value": PLACEHOLDER["llama"]})
         print(f"llama.cpp -> {network['base_url']}")
 
     def _upsert_vllm(self) -> None:
@@ -540,18 +538,18 @@ class Client:
             "default_request_timeout_in_seconds": 600,
             "max_retries": 0,
         }
-        self._save_provider(VLLM_PROVIDER, network, None)
-        value = PLACEHOLDER["vllm"] if self.settings["vllm_has_token"] else ""
         if not self.settings["vllm_has_token"]:
             print(
-                "warning: BIFROST_VLLM_API_TOKEN is blank. "
-                "If vLLM has VLLM_PUBLIC_ROUTE=false, copy VLLM_API_TOKEN here "
-                "or that server will reject these calls."
+                "warning: BIFROST_VLLM_API_TOKEN is empty. "
+                "vLLM always requires VLLM_API_TOKEN, including on a public route. "
+                "Copy it here and run make provision again."
             )
+            return
+        self._save_provider(VLLM_PROVIDER, network, None)
         self._sync_key(
             VLLM_PROVIDER,
             {
-                "value": value,
+                "value": PLACEHOLDER["vllm"],
                 "vllm_key_config": {
                     "url": normalize_origin(self.settings["vllm_url"]),
                     "model_name": self.settings["vllm_model"],
@@ -713,6 +711,14 @@ class Client:
             if not url and not configured:
                 continue
             if url:
+                has_token = self.settings.get(f"{provider}_has_token", True)
+                if getattr(self, "backend_fetch", None) is None and has_token is False:
+                    env_name = f"BIFROST_{provider.upper()}_API_TOKEN"
+                    src_name = f"{provider.upper()}_API_TOKEN"
+                    errors.append(
+                        f"{provider}: {env_name} is empty. Copy {src_name} into it."
+                    )
+                    continue
                 status, body = self._query_backend(provider, url)
                 if status == 200:
                     ids = openai_model_ids(body)

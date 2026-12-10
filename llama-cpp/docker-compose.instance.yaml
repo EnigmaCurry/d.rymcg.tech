@@ -46,16 +46,13 @@
 #@ if net_alias == "":
 #@   net_alias = "llama"
 #@ end
-#@ if not expose and len(api_token.strip()) == 0:
-#@   fail("LLAMA_PUBLIC_ROUTE is off but LLAMA_API_TOKEN is empty. Set LLAMA_API_TOKEN so llama.cpp rejects anonymous calls on the Docker network, then run make override.")
+#@ if len(api_token.strip()) == 0:
+#@   fail("LLAMA_API_TOKEN is empty. Run make config (it generates one and keeps an existing token), or: make reconfigure var=LLAMA_API_TOKEN=...")
 #@ end
 
 #@ def llama_service(profile):
 #@   service = "llama-" + profile
-#@   env = []
-#@   if api_token.strip():
-#@     env.append("LLAMA_API_KEY=${LLAMA_API_TOKEN}")
-#@   end
+#@   env = ["LLAMA_API_KEY=${LLAMA_API_TOKEN}"]
 #@   cmd = []
 #@   if image_variant != "server":
 #@     cmd.append("--server")
