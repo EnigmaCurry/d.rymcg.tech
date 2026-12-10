@@ -54,8 +54,8 @@ The container stays on its compose network, and on
 `LLAMA_BACKEND_NETWORK` joins an extra Docker network. `make install`
 creates it when the name is set. `LLAMA_BACKEND_ALIAS` (default
 `llama`) is the DNS name on that network, and only there. Point
-[Bifrost](../bifrost#readme) at `http://llama:8080` and copy
-`LLAMA_API_TOKEN` into `BIFROST_LLAMA_API_TOKEN`.
+[Bifrost](../bifrost#readme) at `http://llama:8080`. `make config`
+in bifrost copies `LLAMA_API_TOKEN` into that backend's record.
 
 ## Install
 

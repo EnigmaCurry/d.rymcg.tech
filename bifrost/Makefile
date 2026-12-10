@@ -4,54 +4,8 @@ include ${ROOT_DIR}/_scripts/Makefile.instance
 
 .PHONY: config-hook
 config-hook:
-	@${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_TRAEFIK_HOST "Enter the Bifrost inference domain name" bifrost${INSTANCE_URL_SUFFIX}.${ROOT_DOMAIN}
-	@${BIN}/reconfigure ${ENV_FILE} BIFROST_INSTANCE=$${instance:-default}
-	@echo
-	@${BIN}/confirm $$([[ "$$(${BIN}/dotenv -f ${ENV_FILE} get BIFROST_ADMIN_ENABLED)" == "true" ]] && echo yes || echo no) "Publish the Bifrost admin UI on its own hostname" "?" && ( \
-		${BIN}/reconfigure ${ENV_FILE} BIFROST_ADMIN_ENABLED=true; \
-		${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_ADMIN_TRAEFIK_HOST "Enter the Bifrost admin domain name" bifrost-admin${INSTANCE_URL_SUFFIX}.${ROOT_DOMAIN}; \
-		${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_ADMIN_IP_SOURCERANGE "Enter the CIDR allowlist for the admin host only (0.0.0.0/0 allows any source; narrow this)" 0.0.0.0/0; \
-		${BIN}/reconfigure_auth ${ENV_FILE} BIFROST "Admin host authentication. Choose OAuth2 or mTLS, or leave the admin host limited to the IP allowlist." oauth,mtls \
-	) || ${BIN}/reconfigure ${ENV_FILE} BIFROST_ADMIN_ENABLED=false
-	@echo
-	@host_default=$$(DOCKER_CONTEXT='${DOCKER_CONTEXT}' python3 -c 'import os,sys; sys.path.insert(0,"scripts"); import backend_config as b; print(b.default_provider_host(os.environ.get("DOCKER_CONTEXT","")))'); \
-	${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_PROVIDER_HOST "Enter the host label for model names (default is this Docker context; clients send <label>-llama/<model>)" "$$host_default"
-	@echo
-	@echo "Bifrost v2.9.0 rejects log retention below 1 day. Omitting the field counts as 0."
-	@${BIN}/reconfigure_ask_validate_regex ${ENV_FILE} BIFROST_LOG_RETENTION_DAYS "Enter how many days to keep request logs (at least 1)" 7 '^[1-9][0-9]*$$'
-	@echo
-	@status_file=$$(mktemp); \
-	DOCKER_CONTEXT="${DOCKER_CONTEXT}" ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DRT_ENV_DIR="${DRT_ENV_DIR}" STATUS_FILE="$$status_file" \
-		python3 scripts/discover_backends.py configure || true; \
-	llama=$$(sed -n 's/^llama=//p' "$$status_file"); \
-	vllm=$$(sed -n 's/^vllm=//p' "$$status_file"); \
-	rm -f "$$status_file"; \
-	if [[ "$$llama" != configured ]]; then \
-		echo "Enter a llama.cpp origin, or leave it blank to skip it."; \
-		echo "Use the origin only, for example http://llama:8080 (a trailing /v1 is removed)."; \
-		ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_LLAMA_URL "Enter the llama.cpp origin, or leave blank"; \
-		ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_LLAMA_API_TOKEN "Enter the llama.cpp API token, or leave blank if llama.cpp has none"; \
-	fi; \
-	if [[ "$$vllm" != configured ]]; then \
-		echo; \
-		echo "Enter a vLLM origin, or leave it blank to skip it."; \
-		ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_VLLM_URL "Enter the vLLM origin (for example http://vllm:8000), or leave blank"; \
-		ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_VLLM_MODEL "Enter the vLLM served model name (required when the URL is set)"; \
-		ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_VLLM_API_TOKEN "Enter the vLLM API token, or leave blank if vLLM has none"; \
-	fi
-	@echo
-	@if [[ -t 0 ]]; then \
-		while ${BIN}/confirm no "Add a remote backend (a llama.cpp or vLLM server on another host)?" "?"; do \
-			NAME= URL= TOKEN= APP= PRIVATE= MODEL= $(MAKE) --no-print-directory backend-add; \
-		done; \
-	fi
-	@echo
-	@echo "Join the same Docker network as llama.cpp and vLLM so Bifrost can reach their aliases."
-	@ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_BACKEND_NETWORK "Enter the external Docker network name (for example llm-backends), or leave blank"
-	@${BIN}/reconfigure_ask ${ENV_FILE} BIFROST_BACKEND_ALIAS "Enter this container's DNS alias on that network" bifrost
-	@echo
-	@$(MAKE) --no-print-directory ensure-secrets
-	@echo "Admin username, password, and setup token are in ${ENV_FILE}. The password and setup token were not printed."
+	@BIN="${BIN}" ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${DOCKER_CONTEXT}" ROOT_DOMAIN="${ROOT_DOMAIN}" INSTANCE_URL_SUFFIX="${INSTANCE_URL_SUFFIX}" DRT_ENV_DIR="${DRT_ENV_DIR}" instance="$${instance:-}" MAKE="$(MAKE)" \
+		bash scripts/config_hook.sh
 
 .PHONY: override-hook
 override-hook:

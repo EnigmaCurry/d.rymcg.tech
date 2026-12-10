@@ -56,9 +56,9 @@ for this service. The API token is required either way.
 creates it when the name is set. The container keeps its own compose
 network, so Traefik can still reach it while the public route is on.
 `VLLM_BACKEND_ALIAS` (default `vllm`) is the DNS name on the extra
-network, and only there. Point [Bifrost](../bifrost#readme) at
-`http://vllm:8000` and copy `VLLM_API_TOKEN` into
-`BIFROST_VLLM_API_TOKEN`. `--api-key` checks that token on every
+network, and only there. Point [Bifrost](../bifrost#readme) at `http://vllm:8000`. `make config`
+in bifrost copies `VLLM_API_TOKEN` into that backend's record.
+`--api-key` checks that token on every
 request. Traefik checks it as well while the public route is on.
 
 ### HuggingFace Token

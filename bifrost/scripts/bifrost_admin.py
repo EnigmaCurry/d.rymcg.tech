@@ -1227,6 +1227,47 @@ def _guess_app(url: str) -> str:
     return ""
 
 
+def migrate_legacy(env_file: str) -> None:
+    """Copy pre-namespace URL slots into the backend list once.
+
+    Skipped when BIFROST_BACKENDS is already set. The old keys are left
+    in place so an existing env file still has them, but provision uses
+    the list.
+    """
+    if _names(env_file):
+        return
+    host = dotenv_get(env_file, "BIFROST_PROVIDER_HOST").strip() or backends.default_provider_host(
+        os.environ.get("DOCKER_CONTEXT", ""),
+    )
+    moved = False
+    llama_url = dotenv_get(env_file, "BIFROST_LLAMA_URL").strip()
+    if llama_url:
+        write_backend_record(env_file, {
+            "name": backends.provider_name(host, "llama"),
+            "app": "llama",
+            "url": llama_url,
+            "model": "",
+            "private": "auto",
+            "source": "legacy",
+            "token": dotenv_get(env_file, "BIFROST_LLAMA_API_TOKEN"),
+        })
+        moved = True
+    vllm_url = dotenv_get(env_file, "BIFROST_VLLM_URL").strip()
+    if vllm_url:
+        write_backend_record(env_file, {
+            "name": backends.provider_name(host, "vllm"),
+            "app": "vllm",
+            "url": vllm_url,
+            "model": dotenv_get(env_file, "BIFROST_VLLM_MODEL").strip(),
+            "private": "auto",
+            "source": "legacy",
+            "token": dotenv_get(env_file, "BIFROST_VLLM_API_TOKEN"),
+        })
+        moved = True
+    if moved:
+        print("Moved the previous llama.cpp and vLLM URLs into the backend list.")
+
+
 def backend_add(env_file: str) -> None:
     url = os.environ.get("URL", "").strip()
     app = os.environ.get("APP", "").strip().lower()
@@ -1322,20 +1363,25 @@ def main(argv: list[str]) -> int:
         return 0
     if not env_file:
         raise AdminError("ENV_FILE is required")
+    # These only edit the env file. They must run before install, when
+    # PROJECT_NAME is unset and no container exists.
+    if command == "backend-add":
+        backend_add(env_file)
+        return 0
+    if command == "backend-list":
+        backend_list(env_file)
+        return 0
+    if command == "backend-remove":
+        backend_remove(env_file)
+        return 0
+    if command == "migrate-legacy":
+        migrate_legacy(env_file)
+        return 0
     client = Client(DockerTransport(), load_settings(env_file))
     if command == "provision":
         client.provision()
     elif command == "models":
         client.print_models()
-    elif command == "backend-add":
-        backend_add(env_file)
-        return 0
-    elif command == "backend-list":
-        backend_list(env_file)
-        return 0
-    elif command == "backend-remove":
-        backend_remove(env_file)
-        return 0
     elif command in {"keys", "key-create", "key-list", "key-info", "key-extend", "key-topup", "key-revoke"}:
         _run_keys(command, client)
     else:

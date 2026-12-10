@@ -781,10 +781,12 @@ class RenderTests(unittest.TestCase):
             "mrfusion-docker-nvidia-llama-qwen4",
         )
         self.assertEqual(admin.backends.provider_name("mrfusion", "vllm"), "mrfusion-vllm")
-        hook = (ROOT / "bifrost" / "Makefile").read_text()
-        self.assertIn("default_provider_host(os.environ.get(\"DOCKER_CONTEXT\",\"\"))", hook)
+        hook = (ROOT / "bifrost" / "scripts" / "config_hook.sh").read_text()
+        self.assertIn('default_provider_host(os.environ.get("DOCKER_CONTEXT",""))', hook)
         self.assertNotIn("ROOT_DOMAIN%%.*", hook)
         self.assertIn("default is this Docker context", hook)
+        self.assertNotIn("BIFROST_VLLM_URL", hook)
+        self.assertNotIn("BIFROST_LLAMA_URL", hook)
         self.assertEqual(admin.backends.name_from_url("https://vllm.otherserver.example.com", "vllm"), "otherserver-vllm")
         self.assertTrue(admin.backends.is_private_url("http://llama:8080"))
         self.assertTrue(admin.backends.is_private_url("http://192.168.1.9:8000"))
@@ -917,8 +919,8 @@ class RenderTests(unittest.TestCase):
         self.assertNotIn("default: null", rendered)
 
     def test_config_asks_to_publish_the_admin_ui_before_sentry_auth(self):
-        hook = (ROOT / "bifrost" / "Makefile").read_text().split("config-hook:", 1)[1].split(".PHONY: override-hook", 1)[0]
-        publish = hook.index("Publish the Bifrost admin UI")
+        hook = (ROOT / "bifrost" / "scripts" / "config_hook.sh").read_text()
+        publish = hook.index("Expose the Bifrost admin UI on its own hostname")
         host = hook.index("BIFROST_ADMIN_TRAEFIK_HOST")
         allow = hook.index("BIFROST_ADMIN_IP_SOURCERANGE")
         auth = hook.index("reconfigure_auth")
