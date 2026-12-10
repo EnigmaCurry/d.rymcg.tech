@@ -1,0 +1,58 @@
+services:
+  bifrost:
+    environment:
+      - TZ=${DEFAULT_TIMEZONE:-Etc/UTC}
+      - APP_DIR=/app/data
+      - APP_PORT=8080
+      - APP_HOST=0.0.0.0
+      # Read inside the container by make provision and the key targets.
+      # They are not printed and are not sent to the public routers.
+      - BIFROST_ADMIN_USERNAME=${BIFROST_ADMIN_USERNAME}
+      - BIFROST_ADMIN_PASSWORD=${BIFROST_ADMIN_PASSWORD}
+      - BIFROST_SETUP_TOKEN=${BIFROST_SETUP_TOKEN}
+      - BIFROST_LLAMA_API_TOKEN=${BIFROST_LLAMA_API_TOKEN}
+      - BIFROST_VLLM_API_TOKEN=${BIFROST_VLLM_API_TOKEN}
+    image: ${BIFROST_IMAGE}
+    restart: unless-stopped
+    mem_limit: ${BIFROST_MEM_LIMIT:-0}
+    memswap_limit: ${BIFROST_MEMSWAP_LIMIT:-0}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    sysctls:
+      - net.ipv4.ip_unprivileged_port_start=1024
+    # The image entrypoint does not rewrite an existing config.json, and a
+    # relative sqlite path is resolved against the process cwd (/app), not
+    # -app-dir. Write absolute paths on every start. Providers and virtual
+    # keys are not in this file; make provision stores them in SQLite, and
+    # split mode (the default) leaves those rows alone while this file is
+    # unchanged.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        dir="$${APP_DIR:-/app/data}"
+        mkdir -p "$$dir"
+        cat > "$$dir/config.json" <<'EOF'
+        {
+          "config_store": {
+            "enabled": true,
+            "type": "sqlite",
+            "config": {"path": "/app/data/config.db"}
+          },
+          "logs_store": {
+            "enabled": true,
+            "type": "sqlite",
+            "config": {"path": "/app/data/logs.db"}
+          }
+        }
+        EOF
+        exec /app/docker-entrypoint.sh
+    volumes:
+      - bifrost:/app/data
+      - ${HOST_ZONEINFO:-/usr/share/zoneinfo}:/usr/share/zoneinfo:ro
+    labels: []
+
+volumes:
+  bifrost:

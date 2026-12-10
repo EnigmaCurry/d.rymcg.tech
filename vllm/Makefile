@@ -40,6 +40,17 @@ config-hook:
 	    ${BIN}/reconfigure ${ENV_FILE} "VLLM_API_TOKEN=" \
 	)
 	@echo
+	@${BIN}/confirm $$([[ "$$(${BIN}/dotenv -f ${ENV_FILE} get VLLM_PUBLIC_ROUTE)" == "false" ]] && echo no || echo yes) "Publish vLLM through Traefik" "?" && ( \
+	    ${BIN}/reconfigure ${ENV_FILE} VLLM_PUBLIC_ROUTE=true \
+	) || ( \
+	    ${BIN}/reconfigure ${ENV_FILE} VLLM_PUBLIC_ROUTE=false \
+	)
+	@echo
+	@echo "To put Bifrost in front of this server, join a shared Docker network and set VLLM_PUBLIC_ROUTE=false."
+	@echo "Set VLLM_API_TOKEN as well: vLLM only checked that token in Traefik before, and --api-key is now passed when the token is set."
+	@ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} VLLM_BACKEND_NETWORK "Enter an external Docker network to join (for example llm-backends), or leave blank"
+	@${BIN}/reconfigure_ask ${ENV_FILE} VLLM_BACKEND_ALIAS "Enter the DNS alias for this backend on that network" vllm
+	@echo
 
 .PHONY: override-hook
 override-hook:
@@ -53,7 +64,7 @@ override-hook:
 ####                         # (this hardcodes the string into docker-compose.override.yaml)
 ####   name=@VARIABLE_NAME   # sets the template 'name' field to the literal string '${VARIABLE_NAME}'
 ####                         # (used for regular docker-compose expansion of env vars by name.)
-	@${BIN}/docker_compose_override ${ENV_FILE} project=:vllm instance=@VLLM_INSTANCE traefik_host=@VLLM_TRAEFIK_HOST http_auth=VLLM_HTTP_AUTH http_auth_var=@VLLM_HTTP_AUTH ip_sourcerange=@VLLM_IP_SOURCERANGE oauth2=VLLM_OAUTH2 authorized_group=VLLM_OAUTH2_AUTHORIZED_GROUP enable_mtls_auth=VLLM_MTLS_AUTH mtls_authorized_certs=VLLM_MTLS_AUTHORIZED_CERTS models_host_path=VLLM_MODELS_HOST_PATH compose_profile=VLLM_DOCKER_COMPOSE_PROFILES api_token=VLLM_API_TOKEN model=VLLM_MODEL served_model_name=VLLM_SERVED_MODEL_NAME max_model_len=VLLM_MAX_MODEL_LEN hf_token=VLLM_HF_TOKEN trust_remote_code=VLLM_TRUST_REMOTE_CODE enable_auto_tool_choice=VLLM_ENABLE_AUTO_TOOL_CHOICE tool_call_parser=VLLM_TOOL_CALL_PARSER reasoning_parser=VLLM_REASONING_PARSER enable_prefix_caching=VLLM_ENABLE_PREFIX_CACHING tensor_parallel_size=VLLM_TENSOR_PARALLEL_SIZE traefik_entrypoint=VLLM_TRAEFIK_ENTRYPOINT gpu_memory_utilization=VLLM_GPU_MEMORY_UTILIZATION speculative_config=VLLM_SPECULATIVE_CONFIG max_num_seqs=VLLM_MAX_NUM_SEQS
+	@${BIN}/docker_compose_override ${ENV_FILE} project=:vllm instance=@VLLM_INSTANCE traefik_host=@VLLM_TRAEFIK_HOST http_auth=VLLM_HTTP_AUTH http_auth_var=@VLLM_HTTP_AUTH ip_sourcerange=@VLLM_IP_SOURCERANGE oauth2=VLLM_OAUTH2 authorized_group=VLLM_OAUTH2_AUTHORIZED_GROUP enable_mtls_auth=VLLM_MTLS_AUTH mtls_authorized_certs=VLLM_MTLS_AUTHORIZED_CERTS models_host_path=VLLM_MODELS_HOST_PATH compose_profile=VLLM_DOCKER_COMPOSE_PROFILES api_token=VLLM_API_TOKEN model=VLLM_MODEL served_model_name=VLLM_SERVED_MODEL_NAME max_model_len=VLLM_MAX_MODEL_LEN hf_token=VLLM_HF_TOKEN trust_remote_code=VLLM_TRUST_REMOTE_CODE enable_auto_tool_choice=VLLM_ENABLE_AUTO_TOOL_CHOICE tool_call_parser=VLLM_TOOL_CALL_PARSER reasoning_parser=VLLM_REASONING_PARSER enable_prefix_caching=VLLM_ENABLE_PREFIX_CACHING tensor_parallel_size=VLLM_TENSOR_PARALLEL_SIZE traefik_entrypoint=VLLM_TRAEFIK_ENTRYPOINT gpu_memory_utilization=VLLM_GPU_MEMORY_UTILIZATION speculative_config=VLLM_SPECULATIVE_CONFIG max_num_seqs=VLLM_MAX_NUM_SEQS public_route=VLLM_PUBLIC_ROUTE backend_network=VLLM_BACKEND_NETWORK backend_alias=VLLM_BACKEND_ALIAS
 
 .PHONY: shell
 shell:
@@ -63,6 +74,13 @@ shell:
 install-hook:
 	@echo
 
+.PHONY: ensure-network # Create VLLM_BACKEND_NETWORK when it is set and missing
+ensure-network:
+	@name="$$(${BIN}/dotenv -f ${ENV_FILE} get VLLM_BACKEND_NETWORK 2>/dev/null || true)"; \
+	if [[ -n "$$name" ]]; then \
+		docker network inspect "$$name" >/dev/null 2>&1 || docker network create "$$name" >/dev/null; \
+		echo "Docker network $$name is present"; \
+	fi
+
 .PHONY: install-hook-pre
-install-hook-pre:
-	@echo
+install-hook-pre: ensure-network

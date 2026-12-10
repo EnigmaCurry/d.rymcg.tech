@@ -35,8 +35,28 @@ image or tag.
 You may add an API token to secure your service by setting
 `VLLM_API_TOKEN` in the `.env_{CONTEXT}_{INSTANCE}` file.
 
+When that token is set, the server is started with `--api-key`.
+Traefik still requires the same bearer token on the public route, and
+a client that reaches the container directly (for example Bifrost on
+the backend network) has to present it too. Leave the token blank to
+disable both checks.
+
 See [AUTH.md](../AUTH.md) for information on adding external
 authentication on top of your app.
+
+### Gateway lockdown
+
+`VLLM_PUBLIC_ROUTE` defaults to `true`, which keeps the Traefik
+router. Set it to `false` to drop every Traefik router label.
+
+`VLLM_BACKEND_NETWORK` joins an external Docker network (created by
+`make install` when the name is set) and publishes
+`VLLM_BACKEND_ALIAS` (default `vllm`) on it. The container stays on
+its compose network as well, so Traefik can still reach it while the
+public route is on. Point [Bifrost](../bifrost#readme) at
+`http://vllm:8000` on that network. Set `VLLM_API_TOKEN` before turning
+the public route off, so the process checks the token that Traefik is
+no longer checking.
 
 ### HuggingFace Token
 

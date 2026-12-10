@@ -1,0 +1,146 @@
+#! This is a ytt template file for docker-compose.override.yaml
+#! References:
+#!   https://carvel.dev/ytt
+#!   https://docs.docker.com/compose/extends/#adding-and-overriding-configuration
+#!   https://github.com/enigmacurry/d.rymcg.tech#overriding-docker-composeyaml-per-instance
+
+#! ### Standard project vars:
+#@ load("@ytt:data", "data")
+#@ project = data.values.project
+#@ instance = data.values.instance
+#@ traefik_host = data.values.traefik_host
+#@ traefik_entrypoint = data.values.traefik_entrypoint
+#@ ip_sourcerange = data.values.ip_sourcerange
+#@ enable_http_auth = len(data.values.http_auth.strip()) > 0
+#@ http_auth = data.values.http_auth
+#@ enable_oauth2 = data.values.oauth2 == "true"
+#@ authorized_group = data.values.authorized_group
+#@ enable_mtls_auth = data.values.enable_mtls_auth == "true"
+#@ mtls_authorized_certs = data.values.mtls_authorized_certs
+#@ admin_enabled = data.values.admin_enabled.strip() == "true"
+#@ admin_host = data.values.admin_host
+#@ backend_network = data.values.backend_network
+#@ backend_alias = data.values.backend_alias
+#@ net_alias = backend_alias.strip()
+#@ if net_alias == "":
+#@   net_alias = "bifrost"
+#@ end
+
+#@ api_router = "{}-{}-bifrost".format(project, instance)
+#@ admin_router = "{}-{}-bifrost-admin".format(project, instance)
+
+#@ def api_labels():
+#@   labels = []
+#@   labels.append("traefik.enable=true")
+#@   rule = "Host(`" + str(traefik_host) + "`) && PathPrefix(`/v1`)"
+#@   labels.append("traefik.http.routers.{}.rule={}".format(api_router, rule))
+#@   labels.append("traefik.http.routers.{}.entrypoints={}".format(api_router, traefik_entrypoint))
+#@   labels.append("traefik.http.middlewares.{}-ipallowlist.ipallowlist.sourcerange={}".format(api_router, ip_sourcerange))
+#@   labels.append("traefik.http.routers.{}.middlewares={}-ipallowlist".format(api_router, api_router))
+#@   labels.append("traefik.http.services.{}.loadbalancer.server.port=8080".format(api_router))
+#@   return labels
+#@ end
+
+#@ def admin_labels():
+#@   labels = []
+#@   middlewares = []
+#@   rule = "Host(`" + str(admin_host) + "`)"
+#@   labels.append("traefik.http.routers.{}.rule={}".format(admin_router, rule))
+#@   labels.append("traefik.http.routers.{}.entrypoints={}".format(admin_router, traefik_entrypoint))
+#@   labels.append("traefik.http.routers.{}.service={}".format(admin_router, api_router))
+#@   middlewares.append("{}-ipallowlist".format(admin_router))
+#@   labels.append("traefik.http.middlewares.{}-ipallowlist.ipallowlist.sourcerange={}".format(admin_router, ip_sourcerange))
+#@   if enable_http_auth:
+#@     middlewares.append("{}-basicauth".format(admin_router))
+#@     labels.append("traefik.http.middlewares.{}-basicauth.basicauth.users={}".format(admin_router, http_auth))
+#@     labels.append("traefik.http.middlewares.{}-basicauth.basicauth.headerField=X-Auth-Request-Email".format(admin_router))
+#@   end
+#@   if enable_oauth2:
+#@     oauth2_mw = "{}-oauth2".format(admin_router)
+#@     oauth2_errors_mw = "{}-oauth2-errors".format(admin_router)
+#@     oauth2_group = authorized_group.strip()
+#@     if len(oauth2_group) > 0:
+#@       labels.append("traefik.http.middlewares.{}.plugin.headauth.header.name=X-Auth-Request-Groups".format(oauth2_mw))
+#@       labels.append("traefik.http.middlewares.{}.plugin.headauth.allowed[0]={}".format(oauth2_mw, oauth2_group))
+#@     end
+#@     labels.append("traefik.http.middlewares.{}.errors.status=401".format(oauth2_errors_mw))
+#@     labels.append("traefik.http.middlewares.{}.errors.service=oauth2-proxy@docker".format(oauth2_errors_mw))
+#@     labels.append("traefik.http.middlewares.{}.errors.query=/oauth2/start?rd={{url}}".format(oauth2_errors_mw))
+#@     labels.append("traefik.http.middlewares.{}.errors.statusrewrites.401=302".format(oauth2_errors_mw))
+#@     middlewares.append("forward-auth@docker")
+#@     if len(oauth2_group) > 0:
+#@       middlewares.append("{}@docker".format(oauth2_mw))
+#@     end
+#@   end
+#@   if enable_mtls_auth:
+#@     labels.append("traefik.http.routers.{}.tls.options=step_ca_mTLS@file".format(admin_router))
+#@     if len(mtls_authorized_certs):
+#@       labels.append("traefik.http.middlewares.mtlsauth-{}.plugin.certauthz.domains={}".format(admin_router, mtls_authorized_certs))
+#@       middlewares.append("mtlsauth-{}".format(admin_router))
+#@     end
+#@     middlewares.append("mtls-header@file")
+#@   end
+#@   labels.append("traefik.http.routers.{}.middlewares={}".format(admin_router, ",".join(middlewares)))
+#@   if enable_oauth2:
+#@     browser_router = "{}-browser".format(admin_router)
+#@     options_router = "{}-options".format(admin_router)
+#@     browser_mws = []
+#@     for mw in middlewares:
+#@       if mw == "forward-auth@docker":
+#@         browser_mws.append("{}@docker".format(oauth2_errors_mw))
+#@       end
+#@       browser_mws.append(mw)
+#@     end
+#@     options_mws = []
+#@     for mw in middlewares:
+#@       if mw != "forward-auth@docker" and not mw.endswith("-oauth2@docker"):
+#@         options_mws.append(mw)
+#@       end
+#@     end
+#@     labels.append("traefik.http.routers.{}.rule=({}) && !Method(`OPTIONS`) && (Header(`Sec-Fetch-Mode`, `navigate`) || Header(`Sec-Fetch-Dest`, `document`) || (HeaderRegexp(`Accept`, `text/html`) && !HeaderRegexp(`Sec-Fetch-Mode`, `.+`)))".format(browser_router, rule))
+#@     labels.append("traefik.http.routers.{}.priority={}".format(browser_router, 700 + len(rule)))
+#@     labels.append("traefik.http.routers.{}.entrypoints={}".format(browser_router, traefik_entrypoint))
+#@     labels.append("traefik.http.routers.{}.service={}".format(browser_router, api_router))
+#@     labels.append("traefik.http.routers.{}.middlewares={}".format(browser_router, ",".join(browser_mws)))
+#@     labels.append("traefik.http.routers.{}.rule=({}) && Method(`OPTIONS`) && HeaderRegexp(`Origin`, `.+`) && HeaderRegexp(`Access-Control-Request-Method`, `.+`)".format(options_router, rule))
+#@     labels.append("traefik.http.routers.{}.priority={}".format(options_router, 701 + len(rule)))
+#@     labels.append("traefik.http.routers.{}.entrypoints={}".format(options_router, traefik_entrypoint))
+#@     labels.append("traefik.http.routers.{}.service={}".format(options_router, api_router))
+#@     labels.append("traefik.http.routers.{}.middlewares={}".format(options_router, ",".join(options_mws)))
+#@     if enable_mtls_auth:
+#@       labels.append("traefik.http.routers.{}.tls.options=step_ca_mTLS@file".format(browser_router))
+#@       labels.append("traefik.http.routers.{}.tls.options=step_ca_mTLS@file".format(options_router))
+#@     end
+#@   end
+#@   return labels
+#@ end
+
+#@yaml/text-templated-strings
+services:
+  bifrost:
+    #@ if len(backend_network.strip()) > 0:
+    #! Keep the compose network so Traefik can route this service, and
+    #! join the external backend network to reach llama.cpp and vLLM.
+    networks:
+      default: {}
+      backend:
+        aliases:
+          - (@= net_alias @)
+    #@ end
+    labels:
+      #@ for item in api_labels():
+      - (@= item @)
+      #@ end
+      #@ if admin_enabled:
+      #@ for item in admin_labels():
+      - (@= item @)
+      #@ end
+      #@ end
+
+#@ if len(backend_network.strip()) > 0:
+#@yaml/text-templated-strings
+networks:
+  backend:
+    external: true
+    name: "(@= backend_network @)"
+#@ end

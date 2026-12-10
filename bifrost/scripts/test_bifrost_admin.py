@@ -1,0 +1,479 @@
+#!/usr/bin/env python3
+"""Unit tests for the bifrost admin helper and rendered compose templates."""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+SPEC = importlib.util.spec_from_file_location("bifrost_admin", HERE / "bifrost_admin.py")
+admin = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(admin)
+
+
+class FakeTransport(admin.Transport):
+    def __init__(self, routes):
+        self.routes = routes
+        self.calls = []
+
+    def request(self, method, path, body, auth):
+        self.calls.append((method, path, body, auth))
+        key = (method, path.split("?", 1)[0])
+        handler = self.routes.get(key) or self.routes.get((method, path))
+        if handler is None:
+            raise admin.AdminError(f"{method} {path} failed (404): missing")
+        status, payload = handler(body, auth)
+        if status >= 400:
+            message = payload.get("message") if isinstance(payload, dict) else payload
+            raise admin.AdminError(f"{method} {path} failed ({status}): {message}")
+        return status, payload
+
+
+def settings(**kwargs):
+    base = {
+        "username": "admin",
+        "llama_url": "http://llama:8080/v1",
+        "llama_has_token": True,
+        "vllm_url": "http://vllm:8000/",
+        "vllm_model": "Qwen/Qwen3-0.6B",
+        "vllm_has_token": False,
+    }
+    base.update(kwargs)
+    return base
+
+
+class PolicyTests(unittest.TestCase):
+    def test_password_policy(self):
+        self.assertEqual(admin.password_problems("short"), [
+            "at least 12 characters",
+            "one uppercase letter",
+            "one number",
+            "one special character",
+        ])
+        password = admin.generate_password()
+        self.assertEqual(admin.password_problems(password), [])
+        self.assertNotIn("$", password)
+        self.assertNotIn("=", password)
+
+    def test_ttl(self):
+        self.assertEqual(admin.parse_ttl("7d"), timedelta(days=7))
+        self.assertEqual(admin.parse_ttl("365d"), timedelta(days=365))
+        self.assertEqual(admin.parse_ttl("12h"), timedelta(hours=12))
+        with self.assertRaises(admin.AdminError):
+            admin.parse_ttl("366d")
+        with self.assertRaises(admin.AdminError):
+            admin.parse_ttl("1Y")
+        with self.assertRaises(admin.AdminError):
+            admin.parse_ttl("1M")
+
+    def test_origin(self):
+        self.assertEqual(admin.normalize_origin("http://llama:8080/v1/"), "http://llama:8080")
+        self.assertEqual(admin.normalize_origin("http://vllm:8000"), "http://vllm:8000")
+
+
+class ProvisionTests(unittest.TestCase):
+    def test_first_provision_keeps_client_config_and_posts_keys_separately(self):
+        def config(_body, _auth):
+            return 200, {"client_config": {"log_retention_days": 30, "allow_direct_keys": True}}
+
+        def missing(_body, _auth):
+            return 404, {"message": "missing"}
+
+        def ok(_body, _auth):
+            return 200, {"keys": []}
+
+        transport = FakeTransport({
+            ("GET", "/health"): lambda *_: (200, {"status": "ok"}),
+            ("GET", "/api/session/is-auth-enabled"): lambda *_: (200, {"is_auth_enabled": False}),
+            ("GET", "/api/config"): config,
+            ("PUT", "/api/config"): lambda *_: (200, {}),
+            ("GET", "/api/providers/llama"): missing,
+            ("GET", "/api/providers/vllm"): missing,
+            ("POST", "/api/providers"): lambda *_: (200, {}),
+            ("GET", "/api/providers/llama/keys"): ok,
+            ("GET", "/api/providers/vllm/keys"): ok,
+            ("POST", "/api/providers/llama/keys"): lambda *_: (200, {}),
+            ("POST", "/api/providers/vllm/keys"): lambda *_: (200, {}),
+        })
+        client = admin.Client(transport, settings())
+        with mock.patch.object(admin.time, "sleep"), redirect_stdout(io.StringIO()):
+            client.provision()
+        put = next(body for method, path, body, _auth in transport.calls if method == "PUT" and path == "/api/config")
+        self.assertEqual(put["client_config"]["log_retention_days"], 30)
+        self.assertIs(put["client_config"]["enforce_auth_on_inference"], True)
+        self.assertIs(put["client_config"]["allow_direct_keys"], False)
+        self.assertEqual(put["auth_config"]["admin_password"], admin.PLACEHOLDER["admin"])
+        self.assertEqual(put["auth_config"]["setup_token"], admin.PLACEHOLDER["setup"])
+        self.assertIs(put["auth_config"]["disable_auth_on_inference"], True)
+        self.assertEqual(put["auth_config"]["admin_username"], "admin")
+        creates = [body for method, path, body, _auth in transport.calls if method == "POST" and path == "/api/providers"]
+        self.assertEqual(len(creates), 2)
+        for body in creates:
+            self.assertNotIn("keys", body)
+            self.assertIs(body["network_config"]["allow_private_network"], True)
+        llama = next(body for body in creates if body["provider"] == "llama")
+        self.assertEqual(llama["network_config"]["base_url"], "http://llama:8080")
+        self.assertEqual(llama["custom_provider_config"]["base_provider_type"], "openai")
+        self.assertIs(llama["custom_provider_config"]["is_key_less"], False)
+        vllm = next(body for body in creates if body["provider"] == "vllm")
+        self.assertNotIn("custom_provider_config", vllm)
+        llama_key = next(body for method, path, body, _auth in transport.calls if path == "/api/providers/llama/keys" and method == "POST")
+        self.assertEqual(llama_key["models"], ["*"])
+        self.assertEqual(llama_key["value"], admin.PLACEHOLDER["llama"])
+        self.assertNotIn("keys", llama_key)
+        vllm_key = next(body for method, path, body, _auth in transport.calls if path == "/api/providers/vllm/keys" and method == "POST")
+        self.assertEqual(vllm_key["models"], ["*"])
+        self.assertEqual(vllm_key["value"], "")
+        self.assertEqual(vllm_key["vllm_key_config"]["model_name"], "Qwen/Qwen3-0.6B")
+        self.assertEqual(vllm_key["vllm_key_config"]["url"], "http://vllm:8000")
+
+    def test_keyless_llama_does_not_post_a_key(self):
+        transport = FakeTransport({
+            ("GET", "/health"): lambda *_: (200, {}),
+            ("GET", "/api/session/is-auth-enabled"): lambda *_: (200, {
+                "is_auth_enabled": True,
+                "inference_auth_enforced": True,
+            }),
+            ("GET", "/api/config"): lambda *_: (200, {"client_config": {"allow_direct_keys": False}}),
+            ("GET", "/api/providers/llama"): lambda *_: (200, {"name": "llama"}),
+            ("PUT", "/api/providers/llama"): lambda *_: (200, {}),
+            ("GET", "/api/providers/llama/keys"): lambda *_: (200, {"keys": [{"id": "k1", "name": "llama-backend"}]}),
+            ("DELETE", "/api/providers/llama/keys/k1"): lambda *_: (200, {}),
+        })
+        client = admin.Client(transport, settings(llama_has_token=False, vllm_url=""))
+        with mock.patch.object(admin.time, "sleep"), redirect_stdout(io.StringIO()):
+            client.provision()
+        posted = [path for method, path, _body, _auth in transport.calls if method == "POST"]
+        self.assertNotIn("/api/providers/llama/keys", posted)
+        self.assertNotIn("/api/config", [path for method, path, _b, _a in transport.calls if method == "PUT"])
+        deleted = [path for method, path, _b, _a in transport.calls if method == "DELETE"]
+        self.assertEqual(deleted, ["/api/providers/llama/keys/k1"])
+
+
+class KeyTests(unittest.TestCase):
+    def test_create_prints_secret_once_and_sets_lifetime_cap(self):
+        transport = FakeTransport({
+            ("GET", "/api/providers"): lambda *_: (200, {"providers": [{"name": "llama"}, {"name": "vllm"}]}),
+            ("POST", "/api/governance/virtual-keys"): lambda *_: (200, {
+                "virtual_key": {
+                    "id": "vk1",
+                    "name": "bob",
+                    "value": {"value": "sk-bf-secret", "type": "plain_text"},
+                    "expires_at": "2026-12-17T00:00:00Z",
+                },
+            }),
+        })
+        client = admin.Client(transport, settings())
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            client.create_key("bob", "7d", "1000000", "")
+        text = buf.getvalue()
+        self.assertEqual(text.count("sk-bf-secret"), 1)
+        self.assertIn("key: sk-bf-secret", text)
+        body = transport.calls[1][2]
+        self.assertIs(body["calendar_aligned"], False)
+        self.assertEqual(body["rate_limit"], {"token_max_limit": 1000000, "token_reset_duration": "1Y"})
+        self.assertEqual(body["provider_configs"][0]["allowed_models"], ["*"])
+        self.assertEqual(body["provider_configs"][0]["key_ids"], ["*"])
+        expires = admin.parse_time(body["expires_at"])
+        delta = expires - datetime.now(timezone.utc)
+        self.assertGreater(delta, timedelta(days=6, hours=23))
+        self.assertLess(delta, timedelta(days=7, hours=1))
+
+    def test_list_hides_the_secret(self):
+        transport = FakeTransport({
+            ("GET", "/api/governance/virtual-keys"): lambda *_: (200, {"virtual_keys": [{
+                "id": "vk1",
+                "name": "bob",
+                "is_active": True,
+                "expires_at": "2026-12-17T00:00:00Z",
+                "value": {"value": "sk-bf-secret"},
+                "rate_limit": {"token_max_limit": 10, "token_current_usage": 2},
+                "provider_configs": [{"provider": "llama"}],
+            }]}),
+        })
+        client = admin.Client(transport, settings())
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            client.list_keys()
+        self.assertNotIn("sk-bf-secret", buf.getvalue())
+        self.assertIn("bob", buf.getvalue())
+        self.assertIn("2/10", buf.getvalue())
+
+    def test_extend_refuses_to_pass_the_year_window(self):
+        anchor = datetime.now(timezone.utc) - timedelta(days=300)
+        transport = FakeTransport({
+            ("GET", "/api/governance/virtual-keys"): lambda *_: (200, {"virtual_keys": [{
+                "id": "vk1",
+                "name": "bob",
+                "expires_at": admin.fmt_time(datetime.now(timezone.utc) + timedelta(days=60)),
+                "rate_limit": {"token_last_reset": admin.fmt_time(anchor), "token_max_limit": 10},
+            }]}),
+        })
+        client = admin.Client(transport, settings())
+        with self.assertRaises(admin.AdminError):
+            client.extend_key("bob", "70d")
+
+    def test_topup_adds_to_the_cap(self):
+        transport = FakeTransport({
+            ("GET", "/api/governance/virtual-keys"): lambda *_: (200, {"virtual_keys": [{
+                "id": "vk1",
+                "name": "bob",
+                "rate_limit": {"token_max_limit": 1000, "token_reset_duration": "1Y"},
+            }]}),
+            ("PUT", "/api/governance/virtual-keys/vk1"): lambda *_: (200, {}),
+        })
+        client = admin.Client(transport, settings())
+        with redirect_stdout(io.StringIO()):
+            client.topup_key("bob", "250")
+        body = next(body for method, path, body, _auth in transport.calls if method == "PUT")
+        self.assertEqual(body["rate_limit"]["token_max_limit"], 1250)
+        self.assertEqual(body["rate_limit"]["token_reset_duration"], "1Y")
+
+    def test_revoke_deletes_by_id(self):
+        transport = FakeTransport({
+            ("GET", "/api/governance/virtual-keys"): lambda *_: (200, {"virtual_keys": [{
+                "id": "vk1", "name": "bob",
+            }]}),
+            ("DELETE", "/api/governance/virtual-keys/vk1"): lambda *_: (200, {}),
+        })
+        client = admin.Client(transport, settings())
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            client.revoke_key("bob")
+        self.assertIn("revoked bob (vk1)", buf.getvalue())
+        self.assertIn("DELETE", transport.calls[-1][0])
+
+
+class SecretFileTests(unittest.TestCase):
+    def test_ensure_secrets_hides_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = Path(tmp) / ".env"
+            env.write_text(Path(ROOT / "bifrost" / ".env-dist").read_text())
+            # Blank the generated fields the dist file leaves for the wizard.
+            text = env.read_text()
+            text = text.replace("BIFROST_ADMIN_USERNAME=admin", "BIFROST_ADMIN_USERNAME=")
+            env.write_text(text)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                admin.ensure_secrets(str(env))
+            password = admin.dotenv_get(str(env), "BIFROST_ADMIN_PASSWORD")
+            token = admin.dotenv_get(str(env), "BIFROST_SETUP_TOKEN")
+            self.assertEqual(admin.password_problems(password), [])
+            self.assertEqual(len(token), 64)
+            self.assertNotIn(password, buf.getvalue())
+            self.assertNotIn(token, buf.getvalue())
+            self.assertIn("value hidden", buf.getvalue())
+            again = io.StringIO()
+            with redirect_stdout(again):
+                admin.ensure_secrets(str(env))
+            self.assertEqual(admin.dotenv_get(str(env), "BIFROST_ADMIN_PASSWORD"), password)
+
+
+class ShellTests(unittest.TestCase):
+    def test_container_script_substitutes_secrets_and_does_not_echo_placeholders(self):
+        env = os.environ.copy()
+        env.update({
+            "BIFROST_HTTP_DUMP": "1",
+            "BIFROST_ADMIN_USERNAME": "admin",
+            "BIFROST_ADMIN_PASSWORD": 'P@ss"word!1234',
+            "BIFROST_SETUP_TOKEN": "setup-token",
+            "BIFROST_LLAMA_API_TOKEN": "llama-secret",
+            "BIFROST_VLLM_API_TOKEN": "",
+        })
+        payload = "\n".join([
+            "POST",
+            "/api/config",
+            "basic",
+            "",
+            '{"admin_password":"__BIFROST_ADMIN_PASSWORD__","llama":"__BIFROST_LLAMA_API_TOKEN__"}',
+        ]) + "\n"
+        proc = subprocess.run(
+            ["/bin/sh", str(HERE / "container_http.sh")],
+            input=payload.encode(),
+            capture_output=True,
+            env=env,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+        text = proc.stdout.decode()
+        self.assertIn("POST /api/config HTTP/1.1", text)
+        self.assertIn("Authorization: Basic ", text)
+        self.assertIn('P@ss\\"word!1234', text)
+        self.assertIn("llama-secret", text)
+        self.assertNotIn("__BIFROST_ADMIN_PASSWORD__", text)
+        self.assertNotIn("setup-token", text)
+
+
+def ytt_bin():
+    for candidate in (os.environ.get("YTT"), "/tmp/ytt", shutil.which("ytt")):
+        if candidate and Path(candidate).is_file():
+            return candidate
+    return None
+
+
+def render(template: Path, values: dict) -> str:
+    binary = ytt_bin()
+    if not binary:
+        raise unittest.SkipTest("ytt is not installed")
+    cmd = [binary, "-f", str(template)]
+    for key, value in values.items():
+        cmd.extend(["--data-value", f"{key}={value}"])
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise AssertionError(proc.stderr)
+    return proc.stdout
+
+
+LLAMA_VALUES = {
+    "project": "llama",
+    "instance": "default",
+    "context": "test",
+    "traefik_host": "${LLAMA_TRAEFIK_HOST}",
+    "traefik_entrypoint": "websecure",
+    "ip_sourcerange": "0.0.0.0/0",
+    "http_auth": "",
+    "oauth2": "false",
+    "authorized_group": "",
+    "enable_mtls_auth": "false",
+    "mtls_authorized_certs": "",
+    "models_host_path": "",
+    "compose_profile": "cpu",
+    "api_token": "",
+    "server_port": "8080",
+    "initial_model": "",
+    "n_gpu_layers": "",
+    "context_length": "",
+    "image_variant": "server",
+    "models_max": "4",
+    "models_preset_enabled": "true",
+    "jinja": "true",
+    "tools": "",
+    "sleep_idle_seconds": "300",
+    "parallel": "",
+    "ubatch_size": "",
+    "public_route": "true",
+    "backend_network": "",
+    "backend_alias": "llama",
+}
+
+VLLM_VALUES = {
+    "project": "vllm",
+    "instance": "default",
+    "context": "test",
+    "traefik_host": "${VLLM_TRAEFIK_HOST}",
+    "traefik_entrypoint": "websecure",
+    "ip_sourcerange": "0.0.0.0/0",
+    "http_auth": "",
+    "oauth2": "false",
+    "authorized_group": "",
+    "enable_mtls_auth": "false",
+    "mtls_authorized_certs": "",
+    "models_host_path": "",
+    "compose_profile": "cuda",
+    "api_token": "",
+    "model": "Qwen/Qwen3-0.6B",
+    "served_model_name": "",
+    "max_model_len": "",
+    "hf_token": "",
+    "trust_remote_code": "false",
+    "enable_auto_tool_choice": "true",
+    "tool_call_parser": "",
+    "reasoning_parser": "",
+    "enable_prefix_caching": "true",
+    "tensor_parallel_size": "",
+    "gpu_memory_utilization": "",
+    "speculative_config": "",
+    "max_num_seqs": "",
+    "public_route": "true",
+    "backend_network": "",
+    "backend_alias": "vllm",
+}
+
+BIFROST_VALUES = {
+    "project": "bifrost",
+    "instance": "default",
+    "traefik_host": "${BIFROST_TRAEFIK_HOST}",
+    "traefik_entrypoint": "websecure",
+    "ip_sourcerange": "0.0.0.0/0",
+    "http_auth": "",
+    "oauth2": "false",
+    "authorized_group": "",
+    "enable_mtls_auth": "false",
+    "mtls_authorized_certs": "",
+    "admin_enabled": "false",
+    "admin_host": "${BIFROST_ADMIN_TRAEFIK_HOST}",
+    "backend_network": "",
+    "backend_alias": "bifrost",
+}
+
+
+class RenderTests(unittest.TestCase):
+    def test_llama_public_route_and_network(self):
+        rendered = render(ROOT / "llama-cpp" / "docker-compose.instance.yaml", LLAMA_VALUES)
+        self.assertIn("traefik.http.routers.", rendered)
+        blank = dict(LLAMA_VALUES, public_route="")
+        self.assertIn("traefik.http.routers.", render(ROOT / "llama-cpp" / "docker-compose.instance.yaml", blank))
+        self.assertIn("backup-volume.stop-during-backup=true", rendered)
+        hidden = dict(LLAMA_VALUES, public_route="false", backend_network="llm-backends", api_token="")
+        rendered = render(ROOT / "llama-cpp" / "docker-compose.instance.yaml", hidden)
+        self.assertNotIn("traefik.http.routers.", rendered)
+        self.assertIn("backup-volume.stop-during-backup=true", rendered)
+        self.assertIn("external: true", rendered)
+        self.assertIn("name: llm-backends", rendered)
+        self.assertIn("- llama", rendered)
+        self.assertNotIn("default: null", rendered)
+        self.assertIn("default:", rendered)
+        oauth = dict(LLAMA_VALUES, oauth2="true", authorized_group="llm")
+        rendered = render(ROOT / "llama-cpp" / "docker-compose.instance.yaml", oauth)
+        self.assertIn("-browser", rendered)
+        self.assertIn("forward-auth@docker", rendered)
+
+    def test_vllm_api_key_and_private_route(self):
+        public = dict(VLLM_VALUES, api_token="set")
+        rendered = render(ROOT / "vllm" / "docker-compose.instance.yaml", public)
+        self.assertIn("--api-key", rendered)
+        self.assertIn("${VLLM_API_TOKEN}", rendered)
+        self.assertNotIn("set", rendered.split("--api-key", 1)[1][:40])
+        self.assertIn("Header(`Authorization`, `Bearer ${VLLM_API_TOKEN}`)", rendered)
+        private = dict(public, public_route="false", backend_network="llm-backends")
+        rendered = render(ROOT / "vllm" / "docker-compose.instance.yaml", private)
+        self.assertIn("--api-key", rendered)
+        self.assertNotIn("traefik.http.routers.", rendered)
+        self.assertIn("- vllm", rendered)
+        open_route = dict(VLLM_VALUES, api_token="")
+        rendered = render(ROOT / "vllm" / "docker-compose.instance.yaml", open_route)
+        self.assertNotIn("--api-key", rendered)
+        self.assertIn("traefik.http.routers.", rendered)
+
+    def test_bifrost_routes_only_v1_unless_admin_is_enabled(self):
+        rendered = render(ROOT / "bifrost" / "docker-compose.instance.yaml", BIFROST_VALUES)
+        self.assertIn("PathPrefix(`/v1`)", rendered)
+        self.assertNotIn("bifrost-admin", rendered)
+        self.assertNotIn("PathPrefix(`/api`)", rendered)
+        self.assertNotIn("forward-auth@docker", rendered)
+        admin_on = dict(BIFROST_VALUES, admin_enabled="true", oauth2="true", authorized_group="ops", backend_network="llm-backends")
+        rendered = render(ROOT / "bifrost" / "docker-compose.instance.yaml", admin_on)
+        self.assertIn("PathPrefix(`/v1`)", rendered)
+        self.assertIn("bifrost-admin", rendered)
+        self.assertIn("${BIFROST_ADMIN_TRAEFIK_HOST}", rendered)
+        self.assertIn("forward-auth@docker", rendered)
+        api_rule = next(line for line in rendered.splitlines() if "PathPrefix(`/v1`)" in line)
+        self.assertNotIn("forward-auth", api_rule)
+        self.assertIn("external: true", rendered)
+        self.assertIn("name: llm-backends", rendered)
+        self.assertNotIn("default: null", rendered)
+
+
+if __name__ == "__main__":
+    unittest.main()
