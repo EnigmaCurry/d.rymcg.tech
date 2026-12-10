@@ -76,6 +76,11 @@ key-create:
 	@export ENV_FILE="${ENV_FILE}" PROJECT_NAME="${PROJECT_NAME}" DOCKER_COMPOSE_FILE_ARGS="${DOCKER_COMPOSE_FILE_ARGS}" NAME="$(NAME)" TTL="$(TTL)" TOKENS="$(TOKENS)" MODELS="$(MODELS)"; \
 	python3 scripts/bifrost_admin.py key-create
 
+.PHONY: models # List routable model names (provider/model) for each backend
+models:
+	@export ENV_FILE="${ENV_FILE}" PROJECT_NAME="${PROJECT_NAME}" DOCKER_COMPOSE_FILE_ARGS="${DOCKER_COMPOSE_FILE_ARGS}"; \
+	python3 scripts/bifrost_admin.py models
+
 .PHONY: key-list # List virtual keys without their secret values
 key-list:
 	@export ENV_FILE="${ENV_FILE}" PROJECT_NAME="${PROJECT_NAME}" DOCKER_COMPOSE_FILE_ARGS="${DOCKER_COMPOSE_FILE_ARGS}"; \

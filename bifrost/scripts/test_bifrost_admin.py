@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest import mock
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -75,6 +75,13 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(admin.parse_tokens("1000000"), 1000000)
         self.assertEqual(admin.parse_tokens("500k"), 500000)
         self.assertEqual(admin.parse_tokens("1M"), 1000000)
+        self.assertEqual(admin.routable_model("llama", "qwen4.gguf"), "llama/qwen4.gguf")
+        self.assertEqual(admin.routable_model("llama", "llama/qwen4.gguf"), "llama/qwen4.gguf")
+        self.assertEqual(admin.routable_model("vllm", "Qwen/Qwen3"), "vllm/Qwen/Qwen3")
+        self.assertEqual(
+            admin.discovery_failure("llama", "http://llama:8080", 401),
+            "llama: 401 from http://llama:8080/v1/models",
+        )
         with self.assertRaises(admin.AdminError):
             admin.parse_tokens("lots")
         self.assertEqual(admin.parse_log_retention_days(""), 7)
@@ -236,7 +243,8 @@ class KeyTests(unittest.TestCase):
                 },
             }),
         })
-        client = admin.Client(transport, settings())
+        client = admin.Client(transport, settings(llama_url="http://llama:8080", vllm_url=""))
+        client.backend_fetch = lambda provider, url: (200, '{"data":[{"id":"qwen4.gguf"}]}')
         buf = io.StringIO()
         with redirect_stdout(buf):
             client.create_key("bob", "7d", "1000000", "")
@@ -245,6 +253,8 @@ class KeyTests(unittest.TestCase):
         self.assertIn("Create virtual key", text)
         self.assertIn("https://bifrost.example.com/v1/chat/completions", text)
         self.assertIn("Authorization: Bearer sk-bf-secret", text)
+        self.assertIn("llama/qwen4.gguf", text)
+        self.assertNotIn("your-model", text)
         body = transport.calls[1][2]
         self.assertIs(body["calendar_aligned"], False)
         self.assertEqual(body["rate_limit"], {"token_max_limit": 1000000, "token_reset_duration": "1Y"})
@@ -277,6 +287,60 @@ class KeyTests(unittest.TestCase):
         self.assertIn("2/10", text)
         self.assertIn("name", text)
         self.assertIn("active", text)
+
+    def test_restricted_key_curl_uses_the_allowed_model(self):
+        transport = FakeTransport({
+            ("GET", "/api/providers"): lambda *_: (200, {"providers": [{"name": "llama"}]}),
+            ("POST", "/api/governance/virtual-keys"): lambda *_: (200, {
+                "virtual_key": {"value": {"value": "sk-bf-secret"}},
+            }),
+        })
+        client = admin.Client(transport, settings(llama_url="http://llama:8080", vllm_url="", vllm_model=""))
+        client.backend_fetch = lambda provider, url: (200, '{"data":[{"id":"first.gguf"},{"id":"second.gguf"}]}')
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            client.create_key("bob", "7d", "1000000", "llama/second.gguf")
+        text = buf.getvalue()
+        self.assertIn('"model":"llama/second.gguf"', text)
+        self.assertIn("models this key can use:", text)
+        self.assertIn("  llama/second.gguf", text)
+        self.assertNotIn("first.gguf", text.split("models this key can use:", 1)[1])
+
+    def test_models_target_lists_prefixed_names_or_the_failure(self):
+        client = admin.Client(FakeTransport({}), settings(
+            llama_url="http://llama:8080",
+            vllm_url="",
+            vllm_model="",
+        ))
+        client.backend_fetch = lambda provider, url: (0, "")
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            client.print_models()
+        text = buf.getvalue()
+        self.assertIn("llama: could not reach http://llama:8080/v1/models", text)
+        self.assertIn("vllm: not configured", text)
+
+    def test_backend_401_is_reported_and_vllm_names_are_prefixed(self):
+        client = admin.Client(FakeTransport({}), settings(
+            llama_url="http://llama:8080",
+            vllm_url="http://vllm:8000",
+            vllm_model="served-name",
+        ))
+
+        def fetch(provider, url):
+            if provider == "llama":
+                return 401, ""
+            return 200, '{"data":[{"id":"Qwen/Qwen3"}]}'
+
+        client.backend_fetch = fetch
+        err = io.StringIO()
+        with redirect_stderr(err):
+            names = client.listed_models()
+            for line in client._discover_errors:
+                print(line, file=err)
+        self.assertEqual(names, ["vllm/Qwen/Qwen3", "vllm/served-name"])
+        self.assertIn("llama: 401 from http://llama:8080/v1/models", err.getvalue())
+        self.assertNotIn("token", err.getvalue().lower())
 
     def test_key_table_marks_expired_and_exhausted(self):
         now = datetime(2026, 12, 10, tzinfo=timezone.utc)
@@ -335,7 +399,8 @@ class KeyTests(unittest.TestCase):
                 "virtual_key": {"id": "vk1", "name": "bob", "value": "sk-bf-secret", "expires_at": "2026-12-17T00:00:00Z"},
             }),
         })
-        client = admin.Client(transport, settings(vllm_model="qwen3"))
+        client = admin.Client(transport, settings(llama_url="http://llama:8080", vllm_url="", vllm_model=""))
+        client.backend_fetch = lambda provider, url: (200, '{"data":[{"id":"qwen4.gguf"},{"id":"llama/already"}]}')
         prompts = []
 
         def choose(prompt, options, default=""):
@@ -356,7 +421,9 @@ class KeyTests(unittest.TestCase):
             admin._run_keys("key-create", client)
         self.assertEqual(prompts[0], ["1h", "12h", "1d", "7d", "30d", "custom"])
         self.assertIn("all", prompts[1])
-        self.assertIn("qwen3", prompts[1])
+        self.assertIn("llama/qwen4.gguf", prompts[1])
+        self.assertIn("llama/already", prompts[1])
+        self.assertNotIn("qwen4.gguf", prompts[1])
         body = next(item[2] for item in transport.calls if item[0] == "POST")
         self.assertEqual(body["rate_limit"]["token_max_limit"], 1000000)
         self.assertEqual(body["provider_configs"][0]["allowed_models"], ["*"])
@@ -401,6 +468,7 @@ class KeyTests(unittest.TestCase):
         self.assertNotIn("No such file", proc.stderr)
         self.assertIn("make keys", proc.stdout)
         self.assertIn("make key-create", proc.stdout)
+        self.assertIn("make models", proc.stdout)
 
     def test_extend_refuses_to_pass_the_year_window(self):
         anchor = datetime.now(timezone.utc) - timedelta(days=300)

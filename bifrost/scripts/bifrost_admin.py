@@ -79,6 +79,48 @@ def generate_token() -> str:
     return secrets.token_hex(32)
 
 
+def routable_model(provider: str, model_id: str) -> str:
+    """Name a client sends to Bifrost. v2.9.0 splits only a known provider prefix.
+
+    `vllm` is a built-in provider. The custom provider is registered as `llama`,
+    so both are addressed as `provider/<id>`. A model id that already starts
+    with that prefix is left alone. An id that itself contains slashes stays
+    after the provider, as in `llama/meta-llama/Llama`.
+    """
+    model_id = model_id.strip()
+    prefix = provider + "/"
+    if model_id.startswith(prefix):
+        return model_id
+    return prefix + model_id
+
+
+def openai_model_ids(body: str) -> list[str]:
+    try:
+        payload = json.loads(body)
+    except json.JSONDecodeError:
+        return []
+    data = payload.get("data") if isinstance(payload, dict) else None
+    found: list[str] = []
+    for row in data or []:
+        if isinstance(row, dict) and row.get("id"):
+            found.append(str(row["id"]))
+    return found
+
+
+def models_url(url: str) -> str:
+    origin = url.rstrip("/")
+    if origin.endswith("/v1"):
+        origin = origin[:-3]
+    return origin + "/v1/models"
+
+
+def discovery_failure(provider: str, url: str, status: int) -> str:
+    target = models_url(url)
+    if status <= 0:
+        return f"{provider}: could not reach {target}"
+    return f"{provider}: {status} from {target}"
+
+
 def parse_tokens(value: str) -> int:
     """A positive token count. 500k is 500000 and 1M is 1000000."""
     text = (value or "").strip().replace(",", "").replace("_", "")
@@ -286,6 +328,62 @@ class DockerTransport(Transport):
                 message = str(parsed.get("message") or parsed.get("error") or parsed)
             raise AdminError(self._redact(f"{method} {path} failed ({status}): {message}"))
         return status, parsed
+
+    def fetch_backend(self, provider: str, url: str) -> tuple[int, str]:
+        """GET provider/v1/models from inside the container. The token stays in the container."""
+        if provider not in {"llama", "vllm"}:
+            raise AdminError(f"unknown provider {provider}")
+        script = r"""
+set -eu
+IFS= read -r provider
+IFS= read -r url
+case "$provider" in
+  llama) token=${BIFROST_LLAMA_API_TOKEN:-} ;;
+  vllm) token=${BIFROST_VLLM_API_TOKEN:-} ;;
+  *) echo "STATUS 0"; exit 0 ;;
+esac
+url=${url%/}
+case "$url" in
+  */v1) url=${url%/v1} ;;
+esac
+target="$url/v1/models"
+body=$(mktemp)
+err=$(mktemp)
+trap 'rm -f "$body" "$err"' EXIT
+if [ -n "$token" ]; then
+  wget -q -S -T 20 -O "$body" --header="Authorization: Bearer $token" "$target" >"$err" 2>&1 || true
+else
+  wget -q -S -T 20 -O "$body" "$target" >"$err" 2>&1 || true
+fi
+status=$(awk '/HTTP\//{code=$2} END{print code+0}' "$err")
+printf 'STATUS %s\n' "$status"
+cat "$body"
+"""
+        cmd = [
+            "docker",
+            "compose",
+            *self.file_args,
+            "--env-file",
+            self.env_file,
+            "--project-name",
+            self.project,
+            "exec",
+            "-T",
+            "bifrost",
+            "/bin/sh",
+            "-c",
+            script,
+        ]
+        proc = subprocess.run(cmd, input=f"{provider}\n{url}\n".encode(), capture_output=True)
+        text = proc.stdout.decode(errors="replace")
+        if not text.startswith("STATUS "):
+            return 0, ""
+        line, _, rest = text.partition("\n")
+        try:
+            status = int(line.split()[1])
+        except (IndexError, ValueError):
+            return 0, ""
+        return status, rest
 
     def _redact(self, text: str) -> str:
         secrets_values = [
@@ -528,16 +626,36 @@ class Client:
         print(f"token_reset_duration: {TOKEN_WINDOW}")
         print(f"key: {value}")
         host = (self.settings.get("traefik_host") or "").strip() or "BIFROST_TRAEFIK_HOST"
-        model = "your-model" if allowed == ["*"] else allowed[0]
-        body = json.dumps(
-            {"model": model, "messages": [{"role": "user", "content": "Hello"}]},
-            separators=(",", ":"),
-        )
+        discovered, errors = self.discover_models()
+        for line in errors:
+            print(line, file=sys.stderr)
+        if allowed == ["*"]:
+            example_model = discovered[0] if discovered else ""
+            usable = discovered
+        else:
+            example_model = allowed[0]
+            usable = allowed
         print()
-        print(f"curl -sS {shlex.quote('https://' + host + '/v1/chat/completions')} \\")
-        print(f"  -H {shlex.quote('Authorization: Bearer ' + value)} \\")
-        print(f"  -H {shlex.quote('Content-Type: application/json')} \\")
-        print(f"  -d {shlex.quote(body)}")
+        if example_model:
+            body = json.dumps(
+                {"model": example_model, "messages": [{"role": "user", "content": "Hello"}]},
+                separators=(",", ":"),
+            )
+            print(f"curl -sS {shlex.quote('https://' + host + '/v1/chat/completions')} \\")
+            print(f"  -H {shlex.quote('Authorization: Bearer ' + value)} \\")
+            print(f"  -H {shlex.quote('Content-Type: application/json')} \\")
+            print(f"  -d {shlex.quote(body)}")
+        else:
+            print("No routable model name was discovered, so no curl example was printed.")
+        print("models this key can use:")
+        if usable:
+            for name in usable:
+                print(f"  {name}")
+        elif allowed == ["*"]:
+            print("  all")
+        else:
+            for name in allowed:
+                print(f"  {name}")
 
     def _load_keys(self) -> list[dict]:
         _, payload = self.call(
@@ -568,25 +686,75 @@ class Client:
             return
         print(format_key_table(rows))
 
+    def _query_backend(self, provider: str, url: str) -> tuple[int, str]:
+        fetcher = getattr(self, "backend_fetch", None)
+        if fetcher is not None:
+            return fetcher(provider, url)
+        fetch = getattr(self.transport, "fetch_backend", None)
+        if fetch is None:
+            return 0, ""
+        return fetch(provider, url)
+
+    def discover_models(self) -> tuple[list[str], list[str]]:
+        """Prefixed model names clients send, and one error line per failed backend.
+
+        Bifrost's own GET /v1/models needs a virtual key once inference auth is
+        on, and a custom provider's list is often empty. Ask each configured
+        backend directly. v2.9.0 routes `vllm/<id>` to the built-in provider
+        and `llama/<id>` to the custom provider of that name.
+        """
+        names: list[str] = []
+        errors: list[str] = []
+        backends = (
+            ("llama", (self.settings.get("llama_url") or "").strip(), ""),
+            ("vllm", (self.settings.get("vllm_url") or "").strip(), (self.settings.get("vllm_model") or "").strip()),
+        )
+        for provider, url, configured in backends:
+            if not url and not configured:
+                continue
+            if url:
+                status, body = self._query_backend(provider, url)
+                if status == 200:
+                    ids = openai_model_ids(body)
+                    if not ids:
+                        errors.append(f"{provider}: no model ids from {models_url(url)}")
+                    for model_id in ids:
+                        routed = routable_model(provider, model_id)
+                        if routed not in names:
+                            names.append(routed)
+                else:
+                    errors.append(discovery_failure(provider, url, status))
+            if configured:
+                routed = routable_model(provider, configured)
+                if routed not in names:
+                    names.append(routed)
+        return names, errors
+
+    def print_models(self) -> None:
+        names, errors = self.discover_models()
+        grouped: dict[str, list[str]] = {"llama": [], "vllm": []}
+        for name in names:
+            provider = name.split("/", 1)[0]
+            grouped.setdefault(provider, []).append(name)
+        for provider in ("llama", "vllm"):
+            url = (self.settings.get(f"{provider}_url") or "").strip()
+            configured = provider == "vllm" and (self.settings.get("vllm_model") or "").strip()
+            if not url and not configured:
+                print(f"{provider}: not configured")
+                continue
+            print(f"{provider}:")
+            rows = grouped.get(provider) or []
+            if rows:
+                for name in rows:
+                    print(f"  {name}")
+                continue
+            reason = next((line for line in errors if line.startswith(provider + ":")), "")
+            print(f"  {reason or '(none)'}")
+
     def listed_models(self) -> list[str]:
-        """Model ids this gateway can name. Failure leaves the list empty."""
-        found: list[str] = []
-        configured = (self.settings.get("vllm_model") or "").strip()
-        if configured:
-            found.append(configured)
-        try:
-            _, payload = self.call("GET", "/v1/models", None, "none")
-        except AdminError:
-            payload = None
-        data = payload.get("data") if isinstance(payload, dict) else None
-        for row in data or []:
-            if isinstance(row, dict) and row.get("id"):
-                found.append(str(row["id"]))
-        unique: list[str] = []
-        for name in found:
-            if name not in unique:
-                unique.append(name)
-        return unique
+        names, errors = self.discover_models()
+        self._discover_errors = errors
+        return names
 
     def info_key(self, name_or_id: str) -> None:
         print(format_key_table([self.find_key(name_or_id)]))
@@ -851,8 +1019,10 @@ def _prompt_models(client: Client, current: str = "") -> str:
     if current.strip():
         return current.strip()
     known = client.listed_models()
+    for line in getattr(client, "_discover_errors", []):
+        print(line, file=sys.stderr)
     options = ["all", *known]
-    if not known:
+    if not known and not getattr(client, "_discover_errors", []):
         print("No model names were listed by the providers. The default allows every model.")
     selected = wizard_select("Which models can this key use?", options)
     chosen = [item for item in selected if item and item != "all"]
@@ -882,6 +1052,7 @@ def _run_keys(command: str, client: Client) -> None:
             print(
                 "\n".join([
                     "Virtual keys:",
+                    "  make models",
                     f"  {CREATE_EXAMPLE}",
                     "  make key-list",
                     f"  {INFO_EXAMPLE}",
@@ -975,6 +1146,8 @@ def main(argv: list[str]) -> int:
     client = Client(DockerTransport(), load_settings(env_file))
     if command == "provision":
         client.provision()
+    elif command == "models":
+        client.print_models()
     elif command in {"keys", "key-create", "key-list", "key-info", "key-extend", "key-topup", "key-revoke"}:
         _run_keys(command, client)
     else:

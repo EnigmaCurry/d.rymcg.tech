@@ -96,8 +96,9 @@ BIFROST_VLLM_MODEL=your-model
 ```
 
 `BIFROST_VLLM_MODEL` is required when the vLLM URL is set. Use the
-name vLLM is serving. For llama.cpp, clients send the model name that
-server is serving (often `llama/<gguf name>`).
+name vLLM is serving. Clients send that name to Bifrost as
+`vllm/<id>`, and a llama.cpp model as `llama/<id>`. `make models`
+prints the names.
 
 ## Install
 
@@ -119,6 +120,15 @@ backend URL, model, or token. It creates the Bifrost admin account on
 first run and registers whichever backends have a URL.
 
 ## Keys
+
+```
+make models
+make keys
+```
+
+`make models` asks each configured backend for `/v1/models` and prints
+the names you send to Bifrost, prefixed with the provider (`llama/...`,
+`vllm/...`).
 
 ```
 make keys
@@ -145,10 +155,12 @@ YES=true make key-revoke NAME=bob
 `make key-create` asks for the name, then a lifetime (`1h`, `12h`,
 `1d`, `7d`, `30d`, or a custom value such as `30m` or `4w`; the
 default is `7d`), then the token budget (default `1000000`; `500k` and
-`1M` are accepted), then the models. The model list is the names the
-providers expose, plus `all`, which is the default. It prints a
-summary, creates the key, prints the key once, and prints a curl
-command for `BIFROST_TRAEFIK_HOST`.
+`1M` are accepted), then the models. The model list is every routable
+name (`llama/<id>`, `vllm/<id>`), plus `all`, which is the default.
+It prints a summary, creates the key, and prints the key once. The
+curl example uses the first model this key may call, or the first
+discovered model when the key allows every model, and the models that
+key can use are listed under it.
 
 `TTL` is added to the current time. The maximum is 365 days. `TOKENS`
 is the key's token budget for its life, counting prompt and completion
