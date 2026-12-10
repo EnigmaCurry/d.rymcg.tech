@@ -9,6 +9,7 @@ URL for llama.cpp and a single URL for vLLM.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -67,13 +68,18 @@ def route_is_public(value: str) -> bool:
     return value.strip() not in PRIVATE_ROUTES
 
 
+# Editor and dotenv backups. `.env_<context>_<instance>~` is an emacs backup
+# and has no dot, so a suffix check has to catch it on its own.
+_JUNK_SUFFIXES = (".bak", ".orig", ".swp", ".swo", ".tmp", ".old", "~")
+
+
 def instance_from_filename(name: str, context: str) -> str | None:
-    """`.env_<context>_<instance>` -> instance. Skip dist files and dotenv backups."""
+    """`.env_<context>_<instance>` -> instance. Skip dist files and editor backups."""
     prefix = f".env_{context}_"
-    if not name.startswith(prefix) or name.endswith(".bak"):
+    if not name.startswith(prefix) or name.endswith(_JUNK_SUFFIXES):
         return None
     instance = name[len(prefix):]
-    if not instance or "." in instance:
+    if not instance or "." in instance or "~" in instance:
         return None
     return instance
 
@@ -179,21 +185,72 @@ def join_commands(backend: Backend, network: str, alias: str) -> list[str]:
     ]
 
 
-def mark_running(backends: list[Backend], projects: set[str] | None) -> None:
-    """projects is None when Docker could not be asked."""
+def _labels(record: dict) -> dict[str, str]:
+    raw = record.get("Labels", record.get("labels"))
+    if isinstance(raw, dict):
+        return {str(key): str(value) for key, value in raw.items()}
+    if not isinstance(raw, str) or not raw.strip():
+        return {}
+    labels: dict[str, str] = {}
+    for part in raw.split(","):
+        if "=" not in part:
+            continue
+        key, value = part.split("=", 1)
+        labels[key] = value
+    return labels
+
+
+def parse_running_ps(lines: list[str]) -> set[tuple[str, str]]:
+    """`(compose project, env-file basename)` for each running container.
+
+    `docker ps` without `-a` is only containers in the running state.
+    d.ry names the compose project `<directory>` for the default instance
+    and `<directory>_<instance>` otherwise (`vllm`, `vllm_inkling`). The
+    env-file label is the `--env-file` path compose recorded.
+    """
+    found: set[tuple[str, str]] = set()
+    for line in lines:
+        text = line.strip()
+        if not text:
+            continue
+        try:
+            record = json.loads(text)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        labels = _labels(record)
+        project = labels.get("com.docker.compose.project", "").strip()
+        env_file = Path(labels.get("com.docker.compose.project.environment_file", "")).name
+        if project or env_file:
+            found.add((project, env_file))
+    return found
+
+
+def container_is_running(backend: Backend, running: set[tuple[str, str]], context: str) -> bool:
+    expected_env = f".env_{context}_{backend.instance}"
+    expected_project = backend.compose_project()
+    for project, env_file in running:
+        if project == expected_project or env_file == expected_env:
+            return True
+    return False
+
+
+def mark_running(backends: list[Backend], running: set[tuple[str, str]] | None, context: str) -> None:
+    """running is None when Docker could not be asked."""
     for backend in backends:
-        if projects is None:
+        if running is None:
             backend.running = "unknown"
-        elif backend.compose_project() in projects:
+        elif container_is_running(backend, running, context):
             backend.running = "yes"
         else:
             backend.running = "no"
 
 
-def running_projects() -> set[str] | None:
+def running_containers() -> set[tuple[str, str]] | None:
     try:
         proc = subprocess.run(
-            ["docker", "ps", "--format", '{{.Label "com.docker.compose.project"}}'],
+            ["docker", "ps", "--format", "{{json .}}"],
             capture_output=True,
             text=True,
             timeout=15,
@@ -202,7 +259,7 @@ def running_projects() -> set[str] | None:
         return None
     if proc.returncode != 0:
         return None
-    return {line.strip() for line in proc.stdout.splitlines() if line.strip()}
+    return parse_running_ps(proc.stdout.splitlines())
 
 
 def _choose(prompt: str, options: list[str]) -> str | None:
@@ -262,17 +319,33 @@ def _ensure_reachable(backend: Backend, bifrost_network: str, https_port: str) -
 
 def _select(kind: str, backends: list[Backend]) -> Backend | None:
     label = "llama.cpp" if kind == "llama" else "vLLM"
-    choices = [backend for backend in backends if backend.kind == kind]
-    if not choices:
+    configured = [backend for backend in backends if backend.kind == kind]
+    if not configured:
         return None
-    print(f"Detected {label} instances on this Docker context:", file=sys.stderr)
-    for backend in choices:
+    running = [backend for backend in configured if backend.running == "yes"]
+    skipped = len(configured) - len(running)
+    if not running:
+        if any(backend.running == "unknown" for backend in configured):
+            print(
+                f"Could not check which {label} containers are running, so none were offered.",
+                file=sys.stderr,
+            )
+        elif skipped:
+            print(
+                f"No running {label} instances found. {skipped} configured but not running, skipped.",
+                file=sys.stderr,
+            )
+        return None
+    if skipped:
+        print(f"{skipped} configured but not running, skipped.", file=sys.stderr)
+    print(f"Running {label} instances:", file=sys.stderr)
+    for backend in running:
         print(f"  {backend.summary()}", file=sys.stderr)
-    options = ["enter by hand", *[backend.instance for backend in choices]]
+    options = ["enter by hand", *[backend.instance for backend in running]]
     answer = _choose(f"Register one {label} instance with Bifrost", options)
     if not answer or answer == "enter by hand":
         return None
-    for backend in choices:
+    for backend in running:
         if backend.instance == answer:
             return backend
     return None
@@ -340,7 +413,7 @@ def configure() -> int:
     status = {"llama": "skip", "vllm": "skip"}
     try:
         backends = discover(repo, context, Path(env_dir) if env_dir else None)
-        mark_running(backends, running_projects())
+        mark_running(backends, running_containers(), context)
         bifrost_network = dotenv_get(Path(env_file), "BIFROST_BACKEND_NETWORK")
         for kind in ("llama", "vllm"):
             backend = _select(kind, backends)

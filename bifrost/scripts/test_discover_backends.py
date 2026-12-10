@@ -2,6 +2,7 @@
 """Fixture tests for llama.cpp and vLLM instance discovery."""
 
 import io
+import json
 import os
 import subprocess
 import sys
@@ -27,9 +28,11 @@ class DiscoverTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.addCleanup(self.tmp.cleanup)
         self._confirm = discover._confirm
+        self._choose = discover._choose
 
     def tearDown(self):
         discover._confirm = self._confirm
+        discover._choose = self._choose
 
     def _fixtures(self):
         write_env(
@@ -114,16 +117,84 @@ class DiscoverTests(unittest.TestCase):
         self.assertEqual(found[0].host, "from-env-dir.example.com")
         self.assertIsNone(discover.instance_from_filename(".env-dist", "lab"))
         self.assertIsNone(discover.instance_from_filename(".env_lab_default.bak", "lab"))
+        self.assertIsNone(discover.instance_from_filename(".env_lab_inkling_comfyui~", "lab"))
+        self.assertIsNone(discover.instance_from_filename(".env_lab_default.orig", "lab"))
+        self.assertIsNone(discover.instance_from_filename(".env_lab_default.swp", "lab"))
         self.assertEqual(discover.instance_from_filename(".env_my_server_my_gpu", "my_server"), "my_gpu")
 
-    def test_running_marks(self):
+    def test_discover_skips_editor_backups(self):
+        write_env(self.root / "vllm" / ".env_lab_inkling", "VLLM_PUBLIC_ROUTE=true\nVLLM_TRAEFIK_HOST=inkling.example.com\n")
+        write_env(self.root / "vllm" / ".env_lab_inkling_comfyui~", "VLLM_TRAEFIK_HOST=backup.example.com\n")
+        write_env(self.root / "vllm" / ".env_lab_inkling.bak", "VLLM_TRAEFIK_HOST=bak.example.com\n")
+        write_env(self.root / "vllm" / ".env_lab_default.orig", "VLLM_TRAEFIK_HOST=orig.example.com\n")
+        write_env(self.root / "vllm" / ".env_lab_default.swp", "VLLM_TRAEFIK_HOST=swp.example.com\n")
+        found = discover.discover(self.root, "lab")
+        self.assertEqual([item.instance for item in found], ["inkling"])
+
+    def test_running_marks_match_project_or_env_file(self):
         self._fixtures()
         found = discover.discover(self.root, "lab")
-        discover.mark_running(found, {"llama-cpp"})
+        discover.mark_running(found, {("llama-cpp", "")}, "lab")
         by_instance = {item.instance: item.running for item in found if item.kind == "llama"}
         self.assertEqual(by_instance, {"default": "yes", "my_gpu": "no"})
-        discover.mark_running(found, None)
+        discover.mark_running(found, {("other-name", ".env_lab_my_gpu")}, "lab")
+        by_instance = {item.instance: item.running for item in found if item.kind == "llama"}
+        self.assertEqual(by_instance, {"default": "no", "my_gpu": "yes"})
+        discover.mark_running(found, None, "lab")
         self.assertTrue(all(item.running == "unknown" for item in found))
+
+    def test_ps_json_reads_compose_labels(self):
+        line = json.dumps({
+            "Names": "vllm_inkling-vllm-1",
+            "State": "running",
+            "Labels": ",".join([
+                "com.docker.compose.project=vllm_inkling",
+                "com.docker.compose.project.environment_file=/home/ryan/vllm/.env_mrfusion-docker-nvidia_inkling",
+                "com.docker.compose.service=vllm",
+            ]),
+        })
+        parsed = discover.parse_running_ps([line, "not-json", ""])
+        self.assertEqual(parsed, {("vllm_inkling", ".env_mrfusion-docker-nvidia_inkling")})
+
+    def test_picker_offers_only_running_instances(self):
+        self._fixtures()
+        write_env(self.root / "vllm" / ".env_lab_inkling", "VLLM_PUBLIC_ROUTE=true\nVLLM_TRAEFIK_HOST=inkling.example.com\n")
+        write_env(self.root / "vllm" / ".env_lab_inkling_comfyui~", "VLLM_TRAEFIK_HOST=nope.example.com\n")
+        found = discover.discover(self.root, "lab")
+        discover.mark_running(found, {("vllm_inkling", ".env_lab_inkling")}, "lab")
+        chosen: list[list[str]] = []
+
+        def fake_choose(prompt, options):
+            chosen.append(options)
+            return "inkling"
+
+        discover._choose = fake_choose
+        err = io.StringIO()
+        with redirect_stderr(err):
+            picked = discover._select("vllm", found)
+        self.assertIsNotNone(picked)
+        self.assertEqual(picked.instance, "inkling")
+        self.assertEqual(chosen, [["enter by hand", "inkling"]])
+        text = err.getvalue()
+        self.assertIn("1 configured but not running, skipped.", text)
+        self.assertNotIn("instance=default", text)
+        self.assertNotIn("comfyui", text)
+        self.assertNotIn(TOKEN, text)
+
+    def test_picker_skips_when_nothing_is_running(self):
+        self._fixtures()
+        found = discover.discover(self.root, "lab")
+        discover.mark_running(found, set(), "lab")
+        called = []
+        discover._choose = lambda prompt, options: called.append(options) or "default"
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self.assertIsNone(discover._select("vllm", found))
+        self.assertEqual(called, [])
+        text = err.getvalue()
+        self.assertIn("No running vLLM instances found. 1 configured but not running, skipped.", text)
+        self.assertNotIn("instance=", text)
+        self.assertNotIn(TOKEN, text)
 
     def test_apply_copies_token_without_printing_it(self):
         self._fixtures()
