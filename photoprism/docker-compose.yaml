@@ -22,6 +22,7 @@
 volumes:
   photoprism-infra:
   photoprism-mariadb:
+  photoprism-mariadb-dump:
 
 services:
   photoprism:
@@ -125,6 +126,7 @@ services:
     ## Never store database files on an unreliable device such as a USB flash drive, an SD card, or a shared network folder:
     volumes:
       - photoprism-mariadb:/var/lib/mysql # DO NOT REMOVE
+      - photoprism-mariadb-dump:/dumps
     environment:
       - MARIADB_AUTO_UPGRADE=1
       - MARIADB_INITDB_SKIP_TZINFO=1
@@ -134,3 +136,7 @@ services:
       - MARIADB_ROOT_PASSWORD=${PHOTOPRISM_DATABASE_PASSWORD}
     labels:
       - "backup-volume.stop-during-backup=true"
+      ## Dump the database before the archive so backup-volume never has to
+      ## tar live InnoDB files. Back up photoprism_photoprism-mariadb-dump
+      ## instead of the raw photoprism_photoprism-mariadb volume.
+      - "backup-volume.archive-pre=/bin/sh -c 'MYSQL_PWD=\"$$MARIADB_ROOT_PASSWORD\" mariadb-dump -u root --single-transaction --routines --events --databases \"$$MARIADB_DATABASE\" > /dumps/photoprism.sql.tmp && gzip -f /dumps/photoprism.sql.tmp && mv /dumps/photoprism.sql.tmp.gz /dumps/photoprism.sql.gz'"

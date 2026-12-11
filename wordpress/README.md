@@ -56,6 +56,18 @@ setting the site title, and creating the admin account and password.
 Try to login (you might need to wait a minute). You should then be
 granted into the wordpress dashboard.
 
+## Backups
+
+`backup-volume` runs a `backup-volume.archive-pre` command in the `db`
+container that writes `wordpress.sql.gz` to the `db_dump` volume (named
+`<project>_db_dump` by Docker, for example
+`wordpress_barskey_net_db_dump`). Include that volume in `BACKUP_VOLUMES`
+and do **not** include the raw `<project>_db_data` volume. Restore with:
+
+```
+gunzip -c wordpress.sql.gz | mariadb -u root -p
+```
+
 ## Testing / Destroying
 
 - `make destroy` will delete everything in the instance

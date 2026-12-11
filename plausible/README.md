@@ -35,7 +35,19 @@ Then follow the instructions for a new website and insert the snippet into your 
 `backup-volume` runs a `backup-volume.archive-pre` command in the `db`
 container that writes `plausible.dump` and `globals.sql` to the
 `plausible_db_dump` volume. Include `plausible_db_dump` in `BACKUP_VOLUMES`
-and do **not** include the raw `plausible_db` volume. The ClickHouse event
-data lives in the separate `events_db` and `events_logs` volumes. Restore the
+and do **not** include the raw `plausible_db` volume. Restore the Postgres
 database with `psql -f globals.sql` followed by
 `pg_restore -Fc -d plausible plausible.dump`.
+
+The ClickHouse event data is dumped by the `events_db` container into
+`plausible_events_dump/plausible_events_db.zip` (server-side `BACKUP` to the
+`backups` disk defined in `clickhouse/backups.xml`). Include
+`plausible_events_dump` in `BACKUP_VOLUMES` and do **not** include the raw
+`events_db` volume. `events_logs` is only logs. Restore ClickHouse with:
+
+```
+clickhouse-client --query "RESTORE DATABASE plausible_events_db FROM Disk('backups', 'plausible_events_db.zip')"
+```
+
+The dump volume must be mounted at `/dumps` and the same ClickHouse image is
+required, because the `backups` disk is part of its configuration.

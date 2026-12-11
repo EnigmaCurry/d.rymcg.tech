@@ -41,10 +41,16 @@ services:
       retries: 5
     volumes:
       - mysql_data:/var/lib/mysql
+      - mysql_dump:/dumps
     labels:
       - "backup-volume.stop-during-backup=true"
+      ## Dump the database before the archive so backup-volume never has to
+      ## tar live InnoDB files. Back up yourls_mysql_dump instead of the raw
+      ## yourls_mysql_data volume.
+      - "backup-volume.archive-pre=/bin/sh -c 'MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysqldump -u root --single-transaction --routines --events --databases \"$$MYSQL_DATABASE\" > /dumps/yourls.sql.tmp && gzip -f /dumps/yourls.sql.tmp && mv /dumps/yourls.sql.tmp.gz /dumps/yourls.sql.gz'"
 
       
 volumes:
   yourls:
   mysql_data:
+  mysql_dump:

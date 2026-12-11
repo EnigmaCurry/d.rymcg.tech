@@ -161,15 +161,14 @@ local volume:
 
 Projects in this repository that use a database create a consistent logical
 dump before the archive is taken, and put it in a separate named volume. A
-container label, `backup-volume.archive-pre`, runs `pg_dump`/`pg_dumpall` into
-that volume (for example `/dumps/postgres.sql`), so the live database files
-never need to be tarred.
+container label, `backup-volume.archive-pre`, runs the dump into that volume,
+so live database files never need to be tarred.
 
 When selecting volumes, include the project's dump volume in
 `BACKUP_VOLUMES` and do **not** include its raw database data volume. Raw
 database files are not safe to copy while the database is running.
 
-The Postgres projects and their dump volumes are:
+### Postgres
 
 | Project | Dump volume |
 |---|---|
@@ -187,9 +186,56 @@ The Postgres projects and their dump volumes are:
 | postgresql | `postgresql_data_dump` |
 | redmine | `redmine_database_dump` |
 
-Other database backends (MySQL, MariaDB, SQLite) will follow the same
-pattern. Each project's README documents its dump file names and restore
-command.
+### MariaDB / MySQL
+
+| Project | Dump volume |
+|---|---|
+| wordpress | `wordpress_barskey_net_db_dump` (per-instance `<project>_db_dump`) |
+| yourls | `yourls_mysql_dump` |
+| piwigo | `piwigo_mariadb_dump` |
+| photoprism | `photoprism_photoprism-mariadb-dump` |
+
+The dump file is `<project>.sql.gz`. The raw `<project>_db_data` /
+`<project>_mysql_data` / `<project>_mariadb` volume must not be included.
+
+### ClickHouse
+
+`plausible` writes a native ClickHouse archive of the events database to
+`plausible_events_dump/plausible_events_db.zip`. Include
+`plausible_events_dump` and do **not** include the raw `events_db` volume.
+`events_logs` contains only logs.
+
+### SQLite
+
+SQLite apps do not use dump volumes. A cleanly stopped SQLite app has a
+static database file, so keep `backup-volume.stop-during-backup=true` on the
+app and include its raw data volume in `BACKUP_VOLUMES`. Most app images do
+not contain the `sqlite3` CLI, so a portable hot backup is not possible.
+
+Current SQLite apps: `actual`, `archivebox`, `audiobookshelf`, `baikal`,
+`forgejo`, `freshrss`, `grimoire`, `homelable`, `nostr-rs-relay`, `ntfy-sh`,
+`open-webui`, `speedtest-tracker`, `trilium`, `uptime-kuma`, `vaultwarden`,
+plus the repo-only `acme-dns`, `bifrost`, `calibre`, `grocy`, `maubot`,
+`soju`, and `thelounge`.
+
+> **Note:** `nostr-rs-relay` currently has no `backup-volume.stop-during-backup`
+> label in this tree because its base compose file is absent. Add the label
+> when its compose is restored.
+
+### Redis / Valkey
+
+Redis and Valkey volumes are caches and are excluded (`peertube`, `searxng`,
+and `nginx`; `nextcloud` and `immich` have no persistent Redis volume). If a
+specific cache must survive, snapshot it with `redis-cli --rdb` and treat that
+as the dump.
+
+### Non-SQL stores
+
+`filebrowser` (bbolt), `syncthing` (LevelDB), `openbao` (Raft), `nats`
+(JetStream), `prometheus` (TSDB), `minio` (object storage), `pl-mail` Mercure
+(bbolt), `smokeping` (RRD), `photostructure` (host bind), and `cryptpad`
+(files) are out of scope for dump volumes. Stop them and copy the files, or
+use the application's native snapshot.
 
 The dump volume is created when the project is installed. If you add it to
 `BACKUP_VOLUMES` before installing that project, create it first
@@ -203,7 +249,7 @@ external and refuses to start when one is missing.
 > add a matching `backup-volume.exec-label` label to the containers.
 
 Restoring a dump volume only restores the files; follow the project's README
-for the database restore command (for example `pg_restore`).
+for the database restore command (for example `pg_restore` or `mariadb`).
 
 ## Notifications
 
