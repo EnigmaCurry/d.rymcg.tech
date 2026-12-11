@@ -61,11 +61,22 @@ than perhaps the IP whitelist, which you can also do on your firewall anyway. So
 instead, this project maps the port directly on the external docker host network
 port.)
 
-## This does not do backups (yet)
+## Backups
 
-This will probably eventually incorporate
-[EnigmaCurry/postgresql-backup-s3](https://github.com/EnigmaCurry/postgresql-backup-s3)
-to automatically backup and upload to S3. But its not been done yet!
+This project does not ship a backup container, but it works with
+`backup-volume`: a `backup-volume.archive-pre` label runs `pg_dumpall` and
+writes a gzipped SQL dump of **every** database, plus roles and globals, to the
+`postgresql_data_dump` volume. Include `postgresql_data_dump` in
+`BACKUP_VOLUMES` and do **not** include the raw `postgresql_data` volume.
+
+Restore with:
+
+```
+gunzip -c postgresql.sql.gz | psql -U root -d postgres
+```
+
+The dump includes `CREATE EXTENSION pg_rational`; restoring requires this
+project's custom image.
 
 ## Configure
 
