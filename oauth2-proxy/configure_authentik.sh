@@ -73,7 +73,8 @@ apply_authentik() {
         OAUTH2_PROXY_CLIENT_ID="${client_id}" \
         OAUTH2_PROXY_BACKEND_LOGOUT_URL=
     ## dotenv prints the value it writes. Keep the client secret off the terminal.
-    ${BIN}/dotenv -f "${ENV_FILE}" set OAUTH2_PROXY_CLIENT_SECRET "${client_secret}" >/dev/null
+    ## One KEY=VALUE argument: a bare key deletes that line, and a second argument is ignored.
+    ${BIN}/dotenv -f "${ENV_FILE}" set "OAUTH2_PROXY_CLIENT_SECRET=${client_secret}" >/dev/null
     echo "oauth2-proxy will use Authentik issuer ${issuer}"
     echo "Logout ends the oauth2-proxy cookie and the Authentik session."
     echo "Logout URL (after install):"
