@@ -30,5 +30,12 @@ Just navigate to the url and create your account.
 
 Then follow the instructions for a new website and insert the snippet into your site.
 
-## Todo
- - readme about database volumes, backup
+## Backup
+
+`backup-volume` runs a `backup-volume.archive-pre` command in the `db`
+container that writes `plausible.dump` and `globals.sql` to the
+`plausible_db_dump` volume. Include `plausible_db_dump` in `BACKUP_VOLUMES`
+and do **not** include the raw `plausible_db` volume. The ClickHouse event
+data lives in the separate `events_db` and `events_logs` volumes. Restore the
+database with `psql -f globals.sql` followed by
+`pg_restore -Fc -d plausible plausible.dump`.

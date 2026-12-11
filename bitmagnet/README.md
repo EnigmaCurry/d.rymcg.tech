@@ -73,6 +73,18 @@ This will automatically open the page in your web browser, and will
 prefill the HTTP Basic Authentication password if you enabled it
 (and chose to store it in `passwords.json`).
 
+## Backups
+
+`backup-volume` runs a `backup-volume.archive-pre` command in the `postgres`
+container that writes `bitmagnet.dump` and `globals.sql` to the
+`bitmagnet_postgres_dump` volume. This works whether
+`BITMAGNET_USE_EXTERNAL_VOLUME` is false (named `bitmagnet_postgres` volume)
+or true (host bind mount at `BITMAGNET_EXTERNAL_VOLUME`), which backup-volume
+cannot mount. Include `bitmagnet_postgres_dump` in `BACKUP_VOLUMES` and do
+**not** include the raw `bitmagnet_postgres` volume. Restore with
+`psql -f globals.sql` followed by
+`pg_restore -Fc -d bitmagnet bitmagnet.dump`.
+
 ## Destroy
 
 ```

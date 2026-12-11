@@ -80,3 +80,12 @@ comentario-comments .comentario-root * {
 </style>
 
 ```
+
+## Backups
+
+`backup-volume` runs a `backup-volume.archive-pre` command in the `postgres`
+container that writes `commentario.dump` and `globals.sql` to the
+`commentario_database_dump` volume. Include `commentario_database_dump` in
+`BACKUP_VOLUMES` and do **not** include the raw `commentario_database` volume.
+Restore with `psql -f globals.sql` followed by
+`pg_restore -Fc -d <db> commentario.dump`.

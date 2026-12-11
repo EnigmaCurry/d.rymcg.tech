@@ -71,3 +71,13 @@ also cause failures without low memory condition, see
 https://github.com/jemalloc/jemalloc/issues/1328. 
 ```
 
+## Backups
+
+The `postgres` service (enabled by the `postgres` profile) now keeps its data
+in the named `nginx_postgres` volume, so it survives container recreation.
+`backup-volume` runs a `backup-volume.archive-pre` command in that container
+that writes `nginx.dump` and `globals.sql` to the `nginx_postgres_dump` volume.
+Include `nginx_postgres_dump` in `BACKUP_VOLUMES` and do **not** include the
+raw `nginx_postgres` volume. Restore with `psql -f globals.sql` followed by
+`pg_restore -Fc -d <db> nginx.dump`.
+

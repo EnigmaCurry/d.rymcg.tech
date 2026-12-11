@@ -1,5 +1,6 @@
 volumes:
   config:
+  postgres_dump:
 
 networks:
   default:
@@ -66,6 +67,14 @@ services:
       test: ["CMD-SHELL", "pg_isready"]
       interval: 10s
       start_period: 20s
+    labels:
+      ## Dump the database before the archive so backup-volume never has to
+      ## tar a live PGDATA directory. This works whether PGDATA is the named
+      ## postgres volume or an external host bind mount. Run the dump as root
+      ## because the external-volume case runs postgres as BITMAGNET_UID:GID,
+      ## which cannot write a fresh root-owned dump volume.
+      - "backup-volume.archive-pre.user=root"
+      - "backup-volume.archive-pre=/bin/sh -c 'pg_dump -U postgres -d bitmagnet -Fc -f /dumps/bitmagnet.dump.tmp && mv /dumps/bitmagnet.dump.tmp /dumps/bitmagnet.dump && pg_dumpall -U postgres --globals-only -f /dumps/globals.sql.tmp && mv /dumps/globals.sql.tmp /dumps/globals.sql'"
 
   # For examples of incorporating observability services (e.g., grafana, prometheus), see:
   # https://github.com/bitmagnet-io/bitmagnet/blob/e31b30d7351c269dc801876f92ebc59d31fee545/docker-compose.yml#L82-L193
