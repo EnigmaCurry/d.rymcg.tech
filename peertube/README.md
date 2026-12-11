@@ -79,6 +79,15 @@ This will automatically open the page in your web browser, and will
 prefill the HTTP Basic Authentication password if you enabled it
 (and chose to store it in `passwords.json`).
 
+## Backups
+
+`backup-volume` runs a `backup-volume.archive-pre` command in the
+`postgres` container that writes `peertube.dump` and `globals.sql` to the
+`peertube_postgres_dump` volume. Include `peertube_postgres_dump` in
+`BACKUP_VOLUMES` and do **not** include the raw `peertube_postgres`
+volume. Restore with `psql -f globals.sql` followed by
+`pg_restore -Fc -d peertube peertube.dump`.
+
 ## Destroy
 
 ```
