@@ -42,6 +42,21 @@ This will automatically open the page in your web browser, and will
 prefill the HTTP Basic Authentication password if you enabled it (and chose
 to store it in `passwords.json`).
 
+## Backups
+
+`backup-volume` runs a `backup-volume.archive-pre` command inside the
+`postgres` container that writes a logical database dump to the
+`lemmy-postgres-dump` volume (`lemmy.dump` and `globals.sql`). Add
+`lemmy_lemmy-postgres-dump` to `BACKUP_VOLUMES` in `backup-volume`, and
+do **not** add `lemmy_lemmy-postgres` (`PGDATA` cannot be copied safely
+while Postgres is running).
+
+To restore, load the roles and then the dump:
+```
+psql -U lemmy -d postgres -f globals.sql
+pg_restore -U lemmy -d lemmy --no-owner --no-privileges lemmy.dump
+```
+
 ## Destroy
 
 ```
