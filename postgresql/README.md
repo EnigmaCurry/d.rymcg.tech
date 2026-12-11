@@ -72,11 +72,21 @@ writes a gzipped SQL dump of **every** database, plus roles and globals, to the
 Restore with:
 
 ```
-gunzip -c postgresql.sql.gz | psql -U root -d postgres
+gunzip -c postgresql.sql.gz | psql -U <admin user> -d postgres
 ```
+
+The admin user is `POSTGRES_ADMIN_USER` (default `root`). If you restore into
+a freshly installed instance, the admin role and the configured database
+already exist, so `pg_dumpall`'s `CREATE ROLE` and `CREATE DATABASE`
+statements report errors. That is expected: leave `psql`'s default
+`ON_ERROR_STOP=off` so it continues and loads the data.
 
 The dump includes `CREATE EXTENSION pg_rational`; restoring requires this
 project's custom image.
+
+Back up the `postgresql_config` volume as well if you need the generated CA,
+server/client certificates and `pg_hba.conf`. Without it, a restore
+regenerates the PKI and any client certificates already in use stop working.
 
 ## Configure
 

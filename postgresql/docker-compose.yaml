@@ -54,5 +54,5 @@ services:
       ## example the chinook target or manually created ones) are covered.
       ## Back up postgresql_data_dump instead of the raw postgresql_data
       ## volume. Restore with:
-      ##   gunzip -c postgresql.sql.gz | psql -U root -d postgres
-      - "backup-volume.archive-pre=/bin/sh -c 'pg_dumpall -U \"$$POSTGRES_USER\" | gzip > /dumps/postgresql.sql.gz.tmp && mv /dumps/postgresql.sql.gz.tmp /dumps/postgresql.sql.gz'"
+      ##   gunzip -c postgresql.sql.gz | psql -U <admin user> -d postgres
+      - "backup-volume.archive-pre=/bin/sh -c 'pg_dumpall -U \"$$POSTGRES_USER\" -f /dumps/postgresql.sql.tmp && gzip -f /dumps/postgresql.sql.tmp && mv /dumps/postgresql.sql.tmp.gz /dumps/postgresql.sql.gz'"

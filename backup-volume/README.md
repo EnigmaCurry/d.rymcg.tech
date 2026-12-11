@@ -157,6 +157,54 @@ local volume:
 > Do you want to keep a local backup in addition to the remote one? No
 ```
 
+## Database volumes
+
+Projects in this repository that use a database create a consistent logical
+dump before the archive is taken, and put it in a separate named volume. A
+container label, `backup-volume.archive-pre`, runs `pg_dump`/`pg_dumpall` into
+that volume (for example `/dumps/postgres.sql`), so the live database files
+never need to be tarred.
+
+When selecting volumes, include the project's dump volume in
+`BACKUP_VOLUMES` and do **not** include its raw database data volume. Raw
+database files are not safe to copy while the database is running.
+
+The Postgres projects and their dump volumes are:
+
+| Project | Dump volume |
+|---|---|
+| authentik | `authentik_database_dump` |
+| bitmagnet | `bitmagnet_postgres_dump` |
+| commentario | `commentario_database_dump` |
+| immich | `immich_database_dump` |
+| invidious | `invidious_database_dump` |
+| lemmy | `lemmy_lemmy-postgres-dump` |
+| nextcloud | `nextcloud_postgres_dump` |
+| nginx | `nginx_postgres_dump` |
+| peertube | `peertube_postgres_dump` |
+| pl-mail | `pl-mail_database_dump` |
+| plausible | `plausible_db_dump` |
+| postgresql | `postgresql_data_dump` |
+| redmine | `redmine_database_dump` |
+
+Other database backends (MySQL, MariaDB, SQLite) will follow the same
+pattern. Each project's README documents its dump file names and restore
+command.
+
+The dump volume is created when the project is installed. If you add it to
+`BACKUP_VOLUMES` before installing that project, create it first
+(`docker volume create <name>`), because backup-volume mounts its volumes as
+external and refuses to start when one is missing.
+
+> **Note:** `archive-pre` commands are not scoped by `BACKUP_VOLUMES`.
+> Every backup run executes every `archive-pre` label on the host, even if
+> that project's dump volume is not in the current backup set. To limit
+> commands to a particular backup instance, set `BACKUP_EXEC_LABEL` here and
+> add a matching `backup-volume.exec-label` label to the containers.
+
+Restoring a dump volume only restores the files; follow the project's README
+for the database restore command (for example `pg_restore`).
+
 ## Notifications
 
 `make config` can send notifications when a backup run finishes, by

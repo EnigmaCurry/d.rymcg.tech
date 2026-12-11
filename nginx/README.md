@@ -81,3 +81,16 @@ Include `nginx_postgres_dump` in `BACKUP_VOLUMES` and do **not** include the
 raw `nginx_postgres` volume. Restore with `psql -f globals.sql` followed by
 `pg_restore -Fc -d <db> nginx.dump`.
 
+**Upgrade note:** previously `postgres` had no volume declaration, so its data
+lived in an anonymous volume. That data is not moved automatically: after the
+upgrade the service starts with a new empty `nginx_postgres` volume. If you
+already run the `postgres` profile, copy the old data before running
+`make install`:
+
+```
+old=$(docker inspect nginx-postgres-1 --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}')
+docker run --rm -v "$old":/from -v nginx_postgres:/to postgres:16-alpine sh -c 'cp -a /from/. /to/'
+```
+
+If you have no existing Postgres data for nginx, ignore this note.
+
