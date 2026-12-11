@@ -83,7 +83,9 @@ or true (host bind mount at `BITMAGNET_EXTERNAL_VOLUME`), which backup-volume
 cannot mount. Include `bitmagnet_postgres_dump` in `BACKUP_VOLUMES` and do
 **not** include the raw `bitmagnet_postgres` volume. Restore with
 `psql -f globals.sql` followed by
-`pg_restore -Fc -d bitmagnet bitmagnet.dump`.
+`pg_restore -Fc -d bitmagnet bitmagnet.dump`. Restore into a new, empty
+database: `pg_restore` into an existing one reports duplicate-object errors
+(add `--clean --if-exists` to overwrite).
 
 ## Destroy
 

@@ -69,7 +69,9 @@ plMail refuses push endpoints on private addresses otherwise.
 `pl-mail_database_dump` volume. Include `pl-mail_database_dump` in
 `BACKUP_VOLUMES` and do **not** include the raw `pl-mail_database_data`
 volume. Restore with `psql -f globals.sql` followed by
-`pg_restore -Fc -d app pl-mail.dump`.
+`pg_restore -Fc -d app pl-mail.dump`. Restore into a new, empty database:
+`pg_restore` into an existing one reports duplicate-object errors (add
+`--clean --if-exists` to overwrite).
 
 The `app_secrets` volume holds `APP_ENCRYPTION_KEY`, the key behind
 every stored mailbox password and OAuth token. Losing it makes those

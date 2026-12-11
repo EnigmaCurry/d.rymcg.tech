@@ -56,6 +56,8 @@ To restore, load the roles and then the dump:
 psql -U lemmy -d postgres -f globals.sql
 pg_restore -U lemmy -d lemmy --no-owner --no-privileges lemmy.dump
 ```
+Restore into a new, empty database: `pg_restore` into an existing one reports
+duplicate-object errors (add `--clean --if-exists` to overwrite).
 
 ## Destroy
 

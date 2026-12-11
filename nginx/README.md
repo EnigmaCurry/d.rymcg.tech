@@ -82,15 +82,22 @@ raw `nginx_postgres` volume. Restore with `psql -f globals.sql` followed by
 `pg_restore -Fc -d <db> nginx.dump`.
 
 **Upgrade note:** previously `postgres` had no volume declaration, so its data
-lived in an anonymous volume. That data is not moved automatically: after the
-upgrade the service starts with a new empty `nginx_postgres` volume. If you
-already run the `postgres` profile, copy the old data before running
-`make install`:
+lived in an anonymous volume. That data is not moved automatically: when you
+next run `make install`, the service starts with a new empty
+`nginx_postgres` volume and the old data is left behind (detached, not
+deleted). If you already run the `postgres` profile, copy the old data
+**before** running `make install`:
 
 ```
+## nginx-postgres-1 is the default instance; use <compose project>-postgres-1
+## otherwise.
 old=$(docker inspect nginx-postgres-1 --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}')
 docker run --rm -v "$old":/from -v nginx_postgres:/to postgres:16-alpine sh -c 'cp -a /from/. /to/'
 ```
 
-If you have no existing Postgres data for nginx, ignore this note.
+The container and target volume names above assume the default instance: use
+`<compose project>-postgres-1` and `<compose project>_postgres` otherwise. If
+you already ran `make install` before reading this, the old anonymous volume
+still exists; find it with `docker volume ls` and use it as `old` above. If
+you have no existing Postgres data for nginx, ignore this note.
 

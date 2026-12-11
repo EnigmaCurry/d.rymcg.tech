@@ -22,8 +22,8 @@ services:
     labels:
       - "backup-volume.stop-during-backup=true"
       ## Dump the database before the archive so backup-volume never has to
-      ## tar live InnoDB files. Back up wordpress_barskey_net_db_dump instead
-      ## of the raw wordpress_barskey_net_db_data volume.
+      ## tar live InnoDB files. Back up the `db_dump` volume (for example
+      ## wordpress_db_dump) instead of the raw `db_data` volume.
       - "backup-volume.archive-pre=/bin/sh -c 'MYSQL_PWD=\"$$MARIADB_ROOT_PASSWORD\" mariadb-dump -u root --single-transaction --routines --events --databases \"$$MARIADB_DATABASE\" > /dumps/wordpress.sql.tmp && gzip -f /dumps/wordpress.sql.tmp && mv /dumps/wordpress.sql.tmp.gz /dumps/wordpress.sql.gz'"
 
   wp:

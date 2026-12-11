@@ -168,6 +168,16 @@ When selecting volumes, include the project's dump volume in
 `BACKUP_VOLUMES` and do **not** include its raw database data volume. Raw
 database files are not safe to copy while the database is running.
 
+Volume names in the tables below are for the default instance. A non-default
+instance inserts `_<instance>` after the project name. For example, the
+wordpress `db_dump` volume is `wordpress_db_dump` for `default` and
+`wordpress_<instance>_db_dump` otherwise.
+
+`archive-pre` runs the command as the container's default user. Some services
+run as a non-root UID (for example `bitmagnet` with an external volume), which
+cannot write a freshly created, root-owned dump volume; set
+`backup-volume.archive-pre.user=root` on those containers.
+
 ### Postgres
 
 | Project | Dump volume |
@@ -190,13 +200,13 @@ database files are not safe to copy while the database is running.
 
 | Project | Dump volume |
 |---|---|
-| wordpress | `wordpress_barskey_net_db_dump` (per-instance `<project>_db_dump`) |
+| wordpress | `wordpress_db_dump` |
 | yourls | `yourls_mysql_dump` |
 | piwigo | `piwigo_mariadb_dump` |
 | photoprism | `photoprism_photoprism-mariadb-dump` |
 
-The dump file is `<project>.sql.gz`. The raw `<project>_db_data` /
-`<project>_mysql_data` / `<project>_mariadb` volume must not be included.
+The dump file is `<project>.sql.gz`. Never include the raw data volume
+(`db_data`, `mysql_data`, or `mariadb` in the project's compose file).
 
 ### ClickHouse
 
@@ -243,6 +253,13 @@ external and refuses to start when one is missing.
 > that project's dump volume is not in the current backup set. To limit
 > commands to a particular backup instance, set `BACKUP_EXEC_LABEL` here and
 > add a matching `backup-volume.exec-label` label to the containers.
+
+> **Note:** `archive-pre` can only run inside a running container. If the
+> database container is down when the backup runs, no new dump is written and
+> the previous dump (or an empty volume) is archived.
+
+The dumps are plaintext. Postgres dumps include role password hashes; use
+`BACKUP_GPG_*` if backups leave your control.
 
 Restoring a dump volume only restores the files; follow the project's README
 for the database restore command (for example `pg_restore` or `mariadb`).

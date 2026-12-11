@@ -86,7 +86,9 @@ prefill the HTTP Basic Authentication password if you enabled it
 `peertube_postgres_dump` volume. Include `peertube_postgres_dump` in
 `BACKUP_VOLUMES` and do **not** include the raw `peertube_postgres`
 volume. Restore with `psql -f globals.sql` followed by
-`pg_restore -Fc -d peertube peertube.dump`.
+`pg_restore -Fc -d peertube peertube.dump`. Restore into a new, empty
+database: `pg_restore` into an existing one reports duplicate-object errors
+(add `--clean --if-exists` to overwrite).
 
 ## Destroy
 

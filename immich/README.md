@@ -58,7 +58,9 @@ container that writes `immich.dump` and `globals.sql` to the
 `BACKUP_VOLUMES` and do **not** include the raw `immich_database` volume.
 Restoring requires the same Immich PostgreSQL image because of the vector
 extensions: `psql -f globals.sql` followed by
-`pg_restore -Fc -d immich immich.dump`.
+`pg_restore -Fc -d immich immich.dump`. Restore into a new, empty database:
+`pg_restore` into an existing one reports duplicate-object errors (add
+`--clean --if-exists` to overwrite).
 
 ## Destroy
 

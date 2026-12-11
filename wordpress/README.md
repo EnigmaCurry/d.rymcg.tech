@@ -59,10 +59,11 @@ granted into the wordpress dashboard.
 ## Backups
 
 `backup-volume` runs a `backup-volume.archive-pre` command in the `db`
-container that writes `wordpress.sql.gz` to the `db_dump` volume (named
-`<project>_db_dump` by Docker, for example
-`wordpress_barskey_net_db_dump`). Include that volume in `BACKUP_VOLUMES`
-and do **not** include the raw `<project>_db_data` volume. Restore with:
+container that writes `wordpress.sql.gz` to the `db_dump` volume. Docker
+names it `<compose project>_db_dump`: `wordpress_db_dump` for the `default`
+instance, or `wordpress_<instance>_db_dump` otherwise. Include that volume in
+`BACKUP_VOLUMES` and do **not** include the raw `db_data` volume. Restore
+with:
 
 ```
 gunzip -c wordpress.sql.gz | mariadb -u root -p
