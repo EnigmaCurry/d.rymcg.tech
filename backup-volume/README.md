@@ -213,14 +213,10 @@ app and include its raw data volume in `BACKUP_VOLUMES`. Most app images do
 not contain the `sqlite3` CLI, so a portable hot backup is not possible.
 
 Current SQLite apps: `actual`, `archivebox`, `audiobookshelf`, `baikal`,
-`forgejo`, `freshrss`, `grimoire`, `homelable`, `nostr-rs-relay`, `ntfy-sh`,
-`open-webui`, `speedtest-tracker`, `trilium`, `uptime-kuma`, `vaultwarden`,
-plus the repo-only `acme-dns`, `bifrost`, `calibre`, `grocy`, `maubot`,
-`soju`, and `thelounge`.
-
-> **Note:** `nostr-rs-relay` currently has no `backup-volume.stop-during-backup`
-> label in this tree because its base compose file is absent. Add the label
-> when its compose is restored.
+`forgejo`, `freshrss`, `grimoire`, `homelable`, `ntfy-sh`, `open-webui`,
+`speedtest-tracker`, `trilium`, `uptime-kuma`, `vaultwarden`, plus the
+repo-only `acme-dns`, `bifrost`, `calibre`, `grocy`, `maubot`, `soju`, and
+`thelounge`.
 
 ### Redis / Valkey
 
