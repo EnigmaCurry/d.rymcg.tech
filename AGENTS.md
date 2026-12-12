@@ -199,8 +199,39 @@ command -v d.rymcg.tech
 
 Success: `command -v` prints `<repo>/_scripts/user/d.rymcg.tech`.
 
-`make -C <repo> install-cli` prints the same `PATH` line for
-`~/.bashrc`. Add it there so a new shell still finds the command.
+That export is for this shell. The optional step below is for the
+user's own terminal.
+
+### Optional. The user's Bash
+
+Do this only when the user will run the CLI from their own terminal.
+Ask before you change `~/.bashrc`. Append a line only when `grep -F`
+shows it is not already there. Close the terminal and open a new one;
+[WORKSTATION_LINUX.md](WORKSTATION_LINUX.md) says the block takes
+effect then.
+
+These are the lines [WORKSTATION_LINUX.md](WORKSTATION_LINUX.md) puts
+in `~/.bashrc`. Use the real checkout path in place of the path in
+that guide:
+
+```bash
+export PATH=${PATH}:<repo>/_scripts/user
+eval "$(d.rymcg.tech completion bash)"
+__d.rymcg.tech_cli_alias d
+```
+
+`__d.rymcg.tech_cli_alias d` is the `d` alias. The `eval` line loads
+tab completion for `d.rymcg.tech` and for that alias.
+
+If this setup uses `DRT_ENV_DIR`, put the same `export DRT_ENV_DIR=...`
+in `~/.bashrc`. `make` reads that variable from the environment, so a
+new shell that does not export it uses the files inside the clone.
+
+`docker context use` is stored by Docker, so a new shell keeps the
+current context. For an alias that always targets one context,
+`d.rymcg.tech aliases` prints a
+`__d.rymcg.tech_context_alias <name>` line. Add one only if the user
+wants it.
 
 ### 4. script-wizard
 
