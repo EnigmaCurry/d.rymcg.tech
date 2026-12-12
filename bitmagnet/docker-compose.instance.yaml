@@ -162,6 +162,7 @@ services:
     #@ else:
       - postgres:/var/lib/postgresql/data
     #@ end
+      - postgres_dump:/dumps
 
 #@yaml/text-templated-strings
 #@ if len(wireguard_instance):

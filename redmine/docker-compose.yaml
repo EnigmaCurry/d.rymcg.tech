@@ -28,11 +28,17 @@ services:
       - no-new-privileges:true
     volumes:
       - database:/var/lib/postgresql/data
+      - database_dump:/dumps
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
     labels:
       - "backup-volume.stop-during-backup=true"
+      ## Dump the database before the archive so backup-volume never has to
+      ## tar a live PGDATA directory. Back up redmine_database_dump instead
+      ## of the raw redmine_database volume.
+      - "backup-volume.archive-pre=/bin/sh -c 'pg_dump -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\" -Fc -f /dumps/redmine.dump.tmp && mv /dumps/redmine.dump.tmp /dumps/redmine.dump && pg_dumpall -U \"$$POSTGRES_USER\" --globals-only -f /dumps/globals.sql.tmp && mv /dumps/globals.sql.tmp /dumps/globals.sql'"
 
 volumes:
   data:
   database:
+  database_dump:

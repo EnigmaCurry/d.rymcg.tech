@@ -35,6 +35,17 @@ watch make status
 make open
 ```
 
+## Backups
+
+`backup-volume` runs a `backup-volume.archive-pre` command in the
+`postgres` container that writes `invidious.dump` and `globals.sql` to the
+`invidious_database_dump` volume. Include `invidious_database_dump` in
+`BACKUP_VOLUMES` and do **not** include the raw `invidious_database`
+volume. Restore with `psql -f globals.sql` followed by
+`pg_restore -Fc -d invidious invidious.dump`. Restore into a new, empty
+database: `pg_restore` into an existing one reports duplicate-object errors
+(add `--clean --if-exists` to overwrite).
+
 ## Notes on invidious
 
 The default setting is for clients to stream videos directly from Google. If

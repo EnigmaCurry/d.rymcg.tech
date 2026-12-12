@@ -61,13 +61,19 @@ services:
       - no-new-privileges:true
     volumes:
       - database:/var/lib/postgresql/data
+      - database_dump:/dumps
     labels:
       - "backup-volume.stop-during-backup=true"
+      ## Dump the database before the archive so backup-volume never has to
+      ## tar a live PGDATA directory. Back up commentario_database_dump
+      ## instead of the raw commentario_database volume.
+      - "backup-volume.archive-pre=/bin/sh -c 'pg_dump -U postgres -d \"$$POSTGRES_DB\" -Fc -f /dumps/commentario.dump.tmp && mv /dumps/commentario.dump.tmp /dumps/commentario.dump && pg_dumpall -U postgres --globals-only -f /dumps/globals.sql.tmp && mv /dumps/globals.sql.tmp /dumps/globals.sql'"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d $$POSTGRES_DB"]
 
 volumes:
   database:
+  database_dump:
   config:
 
 

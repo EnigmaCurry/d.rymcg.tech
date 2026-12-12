@@ -7,6 +7,7 @@ services:
       - no-new-privileges:true
     volumes:
       - postgres:/var/lib/postgresql/data
+      - postgres_dump:/dumps
     environment:
       - POSTGRES_DB=nextcloud
       - POSTGRES_USER=nextcloud
@@ -15,6 +16,10 @@ services:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
     labels:
       - "backup-volume.stop-during-backup=true"
+      ## Dump the database before the archive so backup-volume never has to
+      ## tar a live PGDATA directory. Back up nextcloud_postgres_dump instead
+      ## of the raw nextcloud_postgres volume.
+      - "backup-volume.archive-pre=/bin/sh -c 'pg_dump -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\" -Fc -f /dumps/nextcloud.dump.tmp && mv /dumps/nextcloud.dump.tmp /dumps/nextcloud.dump && pg_dumpall -U \"$$POSTGRES_USER\" --globals-only -f /dumps/globals.sql.tmp && mv /dumps/globals.sql.tmp /dumps/globals.sql'"
 
   postgres_backup:
     volumes:
@@ -111,5 +116,6 @@ services:
 
 volumes:
   postgres:
+  postgres_dump:
   data:
   #photos:

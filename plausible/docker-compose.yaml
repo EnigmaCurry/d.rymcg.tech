@@ -10,6 +10,7 @@ services:
     restart: unless-stopped
     volumes:
       - db:/var/lib/postgresql/data
+      - db_dump:/dumps
     environment:
       - POSTGRES_DB=plausible
       - POSTGRES_PASSWORD=${PLAUSIBLE_POSTGRES_PASSWORD}
@@ -20,6 +21,10 @@ services:
       start_period: 1m
     labels:
       - "backup-volume.stop-during-backup=true"
+      ## Dump the database before the archive so backup-volume never has to
+      ## tar a live PGDATA directory. Back up plausible_db_dump instead of
+      ## the raw plausible_db volume.
+      - "backup-volume.archive-pre=/bin/sh -c 'pg_dump -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\" -Fc -f /dumps/plausible.dump.tmp && mv /dumps/plausible.dump.tmp /dumps/plausible.dump && pg_dumpall -U \"$$POSTGRES_USER\" --globals-only -f /dumps/globals.sql.tmp && mv /dumps/globals.sql.tmp /dumps/globals.sql'"
 
   events_db:
     environment:
@@ -33,6 +38,7 @@ services:
     volumes:
       - events_db:/var/lib/clickhouse
       - events_logs:/var/log/clickhouse-server
+      - events_dump:/dumps
     ulimits:
       nofile:
         soft: 262144
@@ -43,6 +49,10 @@ services:
       start_period: 1m
     labels:
       - "backup-volume.stop-during-backup=true"
+      ## Back up a ClickHouse native archive of the events database instead
+      ## of the raw events_db volume. The script writes to the backups disk
+      ## defined in clickhouse/backups.xml, mounted at /dumps.
+      - "backup-volume.archive-pre=/usr/local/bin/backup-clickhouse.sh"
 
   app:
     image: ${PLAUSIBLE_IMAGE}
@@ -84,6 +94,8 @@ services:
 
 volumes:
   db:
+  db_dump:
   events_db:
   events_logs:
+  events_dump:
   data:

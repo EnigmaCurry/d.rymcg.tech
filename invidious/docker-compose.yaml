@@ -1,5 +1,6 @@
 volumes:
   database:
+  database_dump:
   companioncache:
 
 services:
@@ -11,6 +12,7 @@ services:
       - no-new-privileges:true
     volumes:
       - database:/var/lib/postgresql/data   
+      - database_dump:/dumps
       #- ./config/sql:/config/sql
       #- ./docker/init-invidious-db.sh:/docker-entrypoint-initdb.d/init-invidious-db.sh
     environment:
@@ -24,6 +26,10 @@ services:
       retries: 10
     labels:
       - "backup-volume.stop-during-backup=true"
+      ## Dump the database before the archive so backup-volume never has to
+      ## tar a live PGDATA directory. Back up invidious_database_dump instead
+      ## of the raw invidious_database volume.
+      - "backup-volume.archive-pre=/bin/sh -c 'pg_dump -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\" -Fc -f /dumps/invidious.dump.tmp && mv /dumps/invidious.dump.tmp /dumps/invidious.dump && pg_dumpall -U \"$$POSTGRES_USER\" --globals-only -f /dumps/globals.sql.tmp && mv /dumps/globals.sql.tmp /dumps/globals.sql'"
       
   invidious:
     image: ${INVIDIOUS_IMAGE}

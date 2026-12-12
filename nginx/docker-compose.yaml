@@ -2,6 +2,8 @@
 volumes:
   files:
   redis:
+  postgres:
+  postgres_dump:
 
 services:
   nginx:
@@ -68,6 +70,14 @@ services:
     environment:
       POSTGRES_PASSWORD: ${NGINX_POSTGRES_PASSWORD}
       POSTGRES_DB: ${NGINX_POSTGRES_DB}
+    volumes:
+      ## Postgres data gets a named volume so it survives container recreation.
+      - postgres:/var/lib/postgresql/data
+      - postgres_dump:/dumps
     labels:
       - "backup-volume.stop-during-backup=true"
+      ## Dump the database before the archive so backup-volume never has to
+      ## tar a live PGDATA directory. Back up nginx_postgres_dump instead of
+      ## the raw nginx_postgres volume.
+      - "backup-volume.archive-pre=/bin/sh -c 'pg_dump -U postgres -d \"$$POSTGRES_DB\" -Fc -f /dumps/nginx.dump.tmp && mv /dumps/nginx.dump.tmp /dumps/nginx.dump && pg_dumpall -U postgres --globals-only -f /dumps/globals.sql.tmp && mv /dumps/globals.sql.tmp /dumps/globals.sql'"
       

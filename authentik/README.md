@@ -175,3 +175,14 @@ Post-logout redirect URIs (`redirect_uri_type: logout`, Authentik
 2026.5+) are still unset. End-session opens the invalidation flow;
 that flow's User Logout stage is what ends the session. User import
 and the group migration are later work.
+
+## Backups
+
+`backup-volume` runs a `backup-volume.archive-pre` command in the `postgres`
+container that writes `authentik.dump` and `globals.sql` to the
+`authentik_database_dump` volume. Include `authentik_database_dump` in
+`BACKUP_VOLUMES` and do **not** include the raw `authentik_database` volume.
+Restore with `psql -f globals.sql` followed by
+`pg_restore -Fc -d <db> authentik.dump`. Restore into a new, empty database:
+`pg_restore` into an existing one reports duplicate-object errors (add
+`--clean --if-exists` to overwrite).

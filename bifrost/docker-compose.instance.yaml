@@ -130,6 +130,9 @@ services:
       - (@= item @)
       #@ end
       #@ end
+      #! Bifrost keeps its config and logs in SQLite under /app/data, so stop
+      #! it during the backup to get a static file:
+      - "backup-volume.stop-during-backup=true"
 
 #@ if len(backend_network.strip()) > 0:
 #@yaml/text-templated-strings

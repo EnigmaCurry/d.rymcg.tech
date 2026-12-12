@@ -63,6 +63,7 @@ services:
       - POSTGRES_INITDB_ARGS=--data-checksums
     volumes:
       - database:/var/lib/postgresql/data
+      - database_dump:/dumps
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres"]
       interval: 10s
@@ -72,3 +73,11 @@ services:
     restart: unless-stopped
     labels:
       - "backup-volume.stop-during-backup=true"
+      ## Dump the database before the archive so backup-volume never has to
+      ## tar a live PGDATA directory. Back up immich_database_dump instead of
+      ## the raw immich_database volume. The dump needs the same Immich
+      ## postgres image (vector extensions) to restore.
+      - "backup-volume.archive-pre=/bin/sh -c 'pg_dump -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\" -Fc -f /dumps/immich.dump.tmp && mv /dumps/immich.dump.tmp /dumps/immich.dump && pg_dumpall -U \"$$POSTGRES_USER\" --globals-only -f /dumps/globals.sql.tmp && mv /dumps/globals.sql.tmp /dumps/globals.sql'"
+
+volumes:
+  database_dump:
