@@ -10,6 +10,12 @@
   pictrs: {
     url: "http://pictrs:8080/"
     api_key: "${POSTGRES_PW}"
+    # None, StoreLinkPreviews or ProxyAllImages:
+    image_mode: "${PICTRS_IMAGE_MODE}"
+    # Hosts that are never proxied. This list replaces Lemmy's built-in default
+    # (i.imgur.com), so it is always written out explicitly. It is rendered as
+    # an HJSON array by setup.sh from the comma-separated env var.
+    proxy_bypass_domains: ${PROXY_BYPASS_DOMAINS_JSON}
   }
   email: {
     smtp_server: "postfix:25"

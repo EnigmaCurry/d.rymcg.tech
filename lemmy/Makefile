@@ -13,6 +13,16 @@ config-hook:
 	@echo ""
 	@${BIN}/reconfigure_password ${ENV_FILE} LEMMY_POSTGRES_PW 32
 	@${BIN}/confirm no "Would you like to reconfigure authentication? (NOTE: this will make your Lemmy instance fully private with no federation features, so don't do this if you want to read from other lemmy instances!)" "" && ${BIN}/reconfigure_auth ${ENV_FILE} LEMMY || true
+	@echo ""
+	@OPTIONS=("StoreLinkPreviews" "ProxyAllImages" "None"); \
+		DEFAULT=$$(${BIN}/dotenv -f ${ENV_FILE} get LEMMY_PICTRS_IMAGE_MODE 2>/dev/null || true); \
+		DEFAULT=$${DEFAULT:-StoreLinkPreviews}; \
+		PROMPT="How should Lemmy handle images from remote servers? (ProxyAllImages keeps viewers' browsers away from remote servers, but uses more local bandwidth and storage)"; \
+		MODE=$$(eval ${BIN}/script-wizard choose $${PROMPT@Q} $${OPTIONS[@]@Q} --default $${DEFAULT@Q}) && \
+		${BIN}/reconfigure ${ENV_FILE} LEMMY_PICTRS_IMAGE_MODE=$$MODE
+	@ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} LEMMY_PICTRS_PROXY_BYPASS_DOMAINS "Enter comma-separated image hosts to load directly instead of proxying (blank = proxy every host, including imgur)" "i.imgur.com"
+	@${BIN}/reconfigure_ask ${ENV_FILE} LEMMY_PICTRS_RETENTION_PROXY "Enter how long pictrs keeps cached proxied images after last access (eg. 31d; units m/h/d/y)" "31d"
+	@${BIN}/reconfigure_ask ${ENV_FILE} LEMMY_PICTRS_RETENTION_VARIANTS "Enter how long pictrs keeps generated image variants after last access (eg. 7d; units m/h/d/y)" "7d"
 
 .PHONY: override-hook
 override-hook:
