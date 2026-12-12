@@ -109,7 +109,10 @@ services:
       - TZ=${DEFAULT_TIMEZONE:-Etc/UTC}
       # No need to whatever this is:
       #- PICTRS_OPENTELEMETRY_URL=http://otel:4137
-      - PICTRS__API_KEY=${LEMMY_POSTGRES_PW}
+      # pict-rs 0.5 reads the key from the nested `server.api_key` config key;
+      # `PICTRS__API_KEY` (flat) is silently ignored and leaves /internal/*
+      # endpoints disabled (and Lemmy's deletes failing with 401).
+      - PICTRS__SERVER__API_KEY=${LEMMY_POSTGRES_PW}
       - RUST_LOG=${LEMMY_PICTRS_RUST_LOG:-debug}
       - RUST_BACKTRACE=full
       - PICTRS__MEDIA__VIDEO_CODEC=vp9
