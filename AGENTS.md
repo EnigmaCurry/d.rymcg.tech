@@ -1,11 +1,17 @@
 # AGENTS.md
 
-Guidance for AI agents (Claude Code, etc.) working with d.rymcg.tech.
+Guidance for an AI agent working with d.rymcg.tech on its own workstation.
 
-d.rymcg.tech is a collection of Docker Compose projects plus a CLI
-for managing remote Docker servers from a workstation. Everything is
-run on the workstation; the server only runs containers, reached
+d.rymcg.tech is a collection of Docker Compose projects plus a CLI.
+You run it on the workstation. The server only runs containers, reached
 through an SSH Docker context.
+
+This is the self-managed workstation. The checkout and the `.env` files
+stay on that machine. A server that keeps the checkout on the host is a
+different flow: [DRTCTL_AGENT.md](DRTCTL_AGENT.md).
+
+The `drt` workstation container has been removed. If the only copy of a
+config is inside an old drt session, stop and tell the user.
 
 ## Repository conventions
 
@@ -13,25 +19,27 @@ through an SSH Docker context.
   `forgejo`, ...). `d.rymcg.tech list` shows them all.
 - `<project>/.env-dist` is the config template. Its comments document
   every variable. Read it before you configure a project.
-- A configured instance lives in `<project>/.env_<CONTEXT>_<INSTANCE>`
-  (`INSTANCE` is `default` unless `instance=` is given). If
-  `DRT_ENV_DIR` is set, the file is at
-  `$DRT_ENV_DIR/<project>/.env_<CONTEXT>_<INSTANCE>` instead.
+- A configured instance is `<project>/.env_<CONTEXT>_<INSTANCE>`
+  (`INSTANCE` is `default` unless `instance=` is given). With
+  `DRT_ENV_DIR` set, that file is
+  `$DRT_ENV_DIR/<project>/.env_<CONTEXT>_<INSTANCE>`.
 - The root `.env_<CONTEXT>` holds context-wide settings such as
-  `ROOT_DOMAIN`, `PUBLIC_HTTPS_PORT` and `DEFAULT_TIMEZONE`.
-- `<project>/docker-compose.instance.yaml` is a ytt template. Each
-  project's `override-hook` (in its `Makefile`) maps `.env` variables
-  into it, and it renders to
-  `docker-compose.override_<CONTEXT>_<INSTANCE>.yaml`. Traefik labels,
-  auth middleware and optional features are mostly here.
+  `ROOT_DOMAIN`, `PUBLIC_HTTPS_PORT`, and `DEFAULT_TIMEZONE`. With
+  `DRT_ENV_DIR` set, it is `$DRT_ENV_DIR/.env_<CONTEXT>`.
+- `<project>/docker-compose.instance.yaml` is a ytt template. `make
+  install` runs the project's `override-hook` and writes
+  `docker-compose.override_<CONTEXT>_<INSTANCE>.yaml` (under
+  `$DRT_ENV_DIR/<project>/` when `DRT_ENV_DIR` is set). Traefik labels,
+  auth middleware, and optional features are mostly there.
 - The `.env` files and `passwords.json` hold secrets. Never commit
-  them and don't print secret values back to the user without a reason.
+  them, and don't print secret values back to the user without a reason.
 - Per-project docs are in `<project>/README.md`. Link to or follow
-  them; don't restate them here.
+  them. Don't restate them here.
 
 `d.rymcg.tech make <project> <target>` runs a project's make target
-from any directory. Use `make <target>` inside a project directory to
-do the same thing.
+from any directory. `d.rymcg.tech make - <target>` runs the root
+Makefile. Inside a project directory, `make <target>` does the same
+thing.
 
 ## Inspect before acting
 
@@ -40,12 +48,15 @@ anything:
 
 ```bash
 docker context ls                          # contexts; * marks the current one
+docker context show
 d.rymcg.tech status                        # running projects on the current context
-ls <project>/.env_*                        # existing configs for a project
 d.rymcg.tech make <project> status         # containers for one project
 d.rymcg.tech make <project> dotenv_get var=VAR_NAME
-d.rymcg.tech dotenv_get var=ROOT_DOMAIN    # root .env_<CONTEXT> values
+d.rymcg.tech dotenv_get var=ROOT_DOMAIN    # root .env_<CONTEXT>
 ```
+
+With `DRT_ENV_DIR` set, list configs with
+`ls "$DRT_ENV_DIR/<project>/.env_"*`. Otherwise use `ls <project>/.env_*`.
 
 If the context is reachable and Traefik is running, the server is
 already set up. Go straight to the task.
@@ -53,29 +64,30 @@ already set up. Go straight to the task.
 ## Safety rules
 
 - **Never overwrite an existing instance config.** `config-dist`
-  copies `.env-dist` over `.env_<CONTEXT>_<INSTANCE>` without asking.
-  Check whether that file exists first. If it does, change it with
-  `reconfigure` instead, or ask the user.
+  copies `.env-dist` over the instance file without asking. Check
+  whether that file exists first. If it does, change it with
+  `reconfigure`, or ask the user.
 - **Ask before anything destructive or disruptive:** `destroy`
   (removes volumes), `uninstall`, `reinstall` of a service other people
   depend on, deleting contexts, or changing an existing instance's
   routing, TLS, or auth settings.
-- **Things only the user can do:** DNS records, web-UI setup wizards,
-  and creating OAuth2 apps at an identity provider. Show them the exact
-  values to enter and wait for confirmation.
+- **Things only the user can do:** DNS records, putting an SSH public
+  key on the server, web-UI setup wizards, and creating OAuth2 apps at
+  an identity provider. Show the exact values to enter and wait for
+  confirmation.
 - **Don't guess domains or IPs.** Read them from the existing config
   or ask.
 - Instances with `<PREFIX>_INSTANCE_PROTECTION=true` refuse
-  `uninstall`/`destroy`. Don't turn that off to get around it.
+  `uninstall` and `destroy`. Don't turn that off to get around it.
 
 ## Configuring and installing a service
 
-`make config` runs an interactive wizard that agents can't drive. Use
-the non-interactive targets:
+`make config` is an interactive wizard. Use the non-interactive
+targets:
 
 ```bash
-d.rymcg.tech make <project> config-dist                       # only if no .env_<CONTEXT>_<INSTANCE> exists
-d.rymcg.tech make <project> reconfigure var=VAR_NAME=value    # one variable per call
+d.rymcg.tech make <project> config-dist                    # only if no instance env file exists
+d.rymcg.tech make <project> reconfigure var=VAR_NAME=value # one variable per call
 d.rymcg.tech make <project> install
 ```
 
@@ -88,20 +100,20 @@ d.rymcg.tech make <project> install
   install may be incomplete.
 - Optional components are compose profiles, set by
   `<PREFIX>_DOCKER_COMPOSE_PROFILES`. Change it with `reconfigure`.
-- Use `install` to apply config changes; it recreates changed
-  containers. Use `reinstall` when you need a clean teardown first,
-  for example after changing profiles.
+- Use `install` to apply config changes. It recreates changed
+  containers and writes the compose override. Use `reinstall` when you
+  need a clean teardown first, for example after changing profiles.
 - Add `instance=<name>` to any target to work on a non-default
   instance.
 
 Other per-project targets:
 
 ```bash
-d.rymcg.tech make <project> logs-out [service=<name>]   # non-interactive logs
+d.rymcg.tech make <project> logs-out [service=<name>]  # non-interactive logs
 d.rymcg.tech make <project> restart service=<name>
-d.rymcg.tech make <project> config-render              # render the full compose config
-d.rymcg.tech make <project> uninstall                   # remove containers, keep volumes
-d.rymcg.tech make <project> destroy                     # remove containers AND volumes
+d.rymcg.tech make <project> config-render             # render the full compose config
+d.rymcg.tech make <project> uninstall                  # remove containers, keep volumes
+d.rymcg.tech make <project> destroy                    # remove containers AND volumes
 ```
 
 ## Verifying
@@ -122,8 +134,8 @@ d.rymcg.tech make <project> destroy                     # remove containers AND 
 ## Changing a project (contributors)
 
 1. Edit `.env-dist`, `docker-compose.yaml`,
-   `docker-compose.instance.yaml` and the project `Makefile` together:
-   a new variable usually needs all of them (the `override-hook` passes
+   `docker-compose.instance.yaml`, and the project `Makefile` together.
+   A new variable usually needs all of them (the `override-hook` passes
    it to ytt). Document the variable in `.env-dist`.
    Every service sets `TZ=${DEFAULT_TIMEZONE:-Etc/UTC}` (the root
    `DEFAULT_TIMEZONE`, exported by `make`), except database and cache
@@ -134,8 +146,8 @@ d.rymcg.tech make <project> destroy                     # remove containers AND 
    `${HOST_ZONEINFO:-/usr/share/zoneinfo}:/usr/share/zoneinfo:ro`
    (`HOST_ZONEINFO` is set per context; NixOS hosts use `/etc/zoneinfo`).
 2. Render the config for each option combination you touched (auth on
-   and off, each profile, etc.). Use `reconfigure` to flip options and
-   `config-render` to check the result:
+   and off, each profile, and so on). Use `reconfigure` to flip options
+   and `config-render` to check the result:
 
    ```bash
    d.rymcg.tech make <project> reconfigure var=WHOAMI_OAUTH2=true
@@ -148,61 +160,274 @@ d.rymcg.tech make <project> destroy                     # remove containers AND 
    DigitalOcean. See [_e2e/README.md](_e2e/README.md). It costs money
    and creates DNS records, so only run it when asked.
 
-## Working through a drt device
+## Workstation setup
 
-If the user runs a [drt device](DRT_DEVICE.md) (`drt --serve CONTEXT`),
-do everything through it instead of a local shell. If a `drt-CONTEXT`
-MCP server is connected, use its tools. Otherwise use request verbs:
+Do these in order on the machine that will run `make`. Stop at the
+first failure. `<repo>` is the checkout. Export `DRT_ENV_DIR` in the
+same shell for every later `make` and `d.rymcg.tech` command, and put
+that export in the shell rc so it survives a new terminal.
 
-```bash
-drt --status CONTEXT                                       # unlocked? lease left?
-drt --exec CONTEXT -- request status whoami                # typed verbs, JSON out
-drt --exec CONTEXT -- request reconfigure whoami VAR=value
-drt --exec CONTEXT -- request install whoami
-drt --save CONTEXT                                         # persist config changes
-drt --exec CONTEXT -- bash -c 'docker ps | grep x'         # raw command, last resort
-```
+### 1. Workstation packages
 
-`request config-dist` refuses to overwrite an existing config, and
-`request reconfigure` refuses unknown variables. Exit code 64 means the
-request was refused before anything ran; read `error` in the JSON.
-
-- Exit code 3 means no device is running. Only the user can unlock
-  one. Ask them to run `drt --serve CONTEXT` at their workstation.
-  Never ask for their passphrase.
-- Config changes (`config-dist`, `reconfigure`, generated passwords)
-  live only in the device until you run `drt --save CONTEXT`. Save
-  after each change you want kept. Locking also saves.
-- The safety rules above still apply. Ask in conversation before
-  anything destructive. The user may be on their phone and can't
-  touch a hardware key.
-- Don't print secret values. `--save` and `drt-device diff` show key
-  names only.
-
-## Setting up a new server or workstation
-
-For a workstation or server that isn't set up yet, use the readiness
-checker. It checks workstation packages, SSH, the Docker context and
-Traefik, and prints the next steps for whatever is missing:
+Check, from the checkout:
 
 ```bash
-make python-deps                                   # once, installs the Python deps (needs uv)
-_scripts/agent_readiness.py check --context NAME   # discovers what it can from ~/.ssh/config
-_scripts/agent_readiness.py --help                 # all options
+make -C <repo> check-deps
 ```
 
-Ask the user only for what it can't discover (usually the root
-domain and whether the server is `public` or `private`), pass them as
-flags, and re-run it until it exits 0. Then install Traefik by
-following [traefik/README.md](traefik/README.md), and `whoami` to
-check TLS.
+Success: exit 0, and each line says `found`.
+
+If it fails, install the packages in
+[WORKSTATION_LINUX.md](WORKSTATION_LINUX.md) (or
+[WORKSTATION_WSL.md](WORKSTATION_WSL.md) on WSL) and run `check-deps`
+again. Those guides also install `keychain`, `sshfs`, WireGuard tools,
+`w3m`, and `age`, which `check-deps` does not list.
+
+### 2. Clone
+
+```bash
+git clone https://github.com/EnigmaCurry/d.rymcg.tech.git <repo>
+```
+
+Any directory is fine. The CLI finds the checkout from its own path.
+
+Success: `<repo>/Makefile`, `<repo>/_scripts`, and `<repo>/traefik` exist.
+
+### 3. `d.rymcg.tech` on `PATH`
+
+```bash
+export PATH="<repo>/_scripts/user:${PATH}"
+command -v d.rymcg.tech
+```
+
+Success: `command -v` prints `<repo>/_scripts/user/d.rymcg.tech`.
+
+`make -C <repo> install-cli` prints the same `PATH` line for
+`~/.bashrc`. Add it there so a new shell still finds the command.
+
+### 4. script-wizard
+
+```bash
+test -x <repo>/_scripts/script-wizard && echo installed
+```
+
+Success: it prints `installed`.
+
+If not:
+
+```bash
+d.rymcg.tech script install_script-wizard --yes
+```
+
+That downloads the version pinned in `.tools.lock.json`. Success is
+exit 0 and the same `test -x` afterwards.
+
+### 5. `DRT_ENV_DIR`
+
+Keep every generated env file outside the clone:
+
+```bash
+export DRT_ENV_DIR="${HOME}/.local/share/d.rymcg.tech/env"
+mkdir -p "${DRT_ENV_DIR}"
+```
+
+`DRT_ENV_DIR` is an ordinary environment variable.
+`_scripts/Makefile.globals` reads it. The directory can be anywhere
+outside the checkout. `mkdir` is required: root `config-dist` does not
+create it.
+
+| What | With `DRT_ENV_DIR` | Without it |
+| --- | --- | --- |
+| Root context config | `$DRT_ENV_DIR/.env_<CONTEXT>` | `<repo>/.env_<CONTEXT>` |
+| Project instance config | `$DRT_ENV_DIR/<project>/.env_<CONTEXT>_<INSTANCE>` | `<project>/.env_<CONTEXT>_<INSTANCE>` |
+| Compose override | `$DRT_ENV_DIR/<project>/docker-compose.override_<CONTEXT>_<INSTANCE>.yaml` | `<project>/docker-compose.override_<CONTEXT>_<INSTANCE>.yaml` |
+| Saved passwords | `$DRT_ENV_DIR/<project>/passwords.json` | `<project>/passwords.json` |
+
+`<CONTEXT>` is the name `docker context show` prints. `<INSTANCE>` is
+`default` unless you pass `instance=`. `make install` writes the
+override (it passes `instance=` through). A bare `make override`
+without `instance=` writes a file whose name omits `_default`, and
+compose will not pick that file up.
+
+Project Makefiles `include` the root env file and stop if it is
+missing. Create the root file (step 8) before any project target.
+Project `config-dist` creates `$DRT_ENV_DIR/<project>/` itself.
+
+### 6. SSH key
+
+Check:
+
+```bash
+test -f "${HOME}/.ssh/id_ed25519.pub" && echo key
+```
+
+Success: it prints `key`. If not, create one the way
+[WORKSTATION_LINUX.md](WORKSTATION_LINUX.md) does:
+
+```bash
+ssh-keygen -t ed25519 -f "${HOME}/.ssh/id_ed25519"
+```
+
+Load it for this shell, as that guide does:
+
+```bash
+eval "$(keychain --quiet --eval --agents ssh id_ed25519)"
+```
+
+Success: `ssh-add -L` prints a public key. The server account has to
+authorize that public key. That is the user's step unless they are
+using `d droplet quick`, which installs a key itself
+([DIGITALOCEAN.md](DIGITALOCEAN.md)).
+
+### 7. SSH host and Docker context
+
+`d.rymcg.tech new-context` is interactive. Don't drive it. It writes
+this SSH config and then runs the `docker context` commands below.
+`<name>` is the short context name (not `default`). `<host>` is the
+server's DNS name or IP. The wizard sets `User root`; if the Docker
+account is not root, use that account instead.
+
+```
+Host <name>
+     Hostname <host>
+     User root
+     ControlMaster auto
+     ControlPersist yes
+     ControlPath /tmp/ssh-%u-%r@%h:%p
+```
+
+Check the host block:
+
+```bash
+grep -q "^Host <name>$" "${HOME}/.ssh/config" && echo ssh-host
+```
+
+Success: it prints `ssh-host`.
+
+Create and select the context with the same commands the wizard runs:
+
+```bash
+docker context create <name> --description "Created by 'd.rymcg.tech context new'" --docker "host=ssh://<name>"
+docker context use <name>
+docker context show
+```
+
+Success: `docker context show` prints `<name>`, not `default`.
+
+`d.rymcg.tech context use <name>` does the same `docker context use`.
+`d.rymcg.tech context` with no arguments is the interactive picker.
+
+Reachability:
+
+```bash
+make -C <repo> check-docker
+```
+
+Success: `Docker is running.`
+
+If this fails, the SSH login or the remote daemon is the problem.
+`d.rymcg.tech install-docker` is interactive. Follow
+[DOCKER.md](DOCKER.md) with the user when the server does not have
+Docker yet.
+
+### 8. Root `.env_<CONTEXT>`
+
+`<context>` below is `docker context show`.
+
+```bash
+test -f "${DRT_ENV_DIR}/.env_<context>" && echo root-env
+```
+
+If it is missing:
+
+```bash
+d.rymcg.tech make - config-dist
+d.rymcg.tech make - reconfigure var=ROOT_DOMAIN=<domain>
+```
+
+Use the domain the user gave you. `config-dist` overwrites, so only
+run it when the file is absent. `reconfigure` only changes a variable
+that is already in the file. Read `.env-dist` for the other root
+settings (`DEFAULT_TIMEZONE`, `PUBLIC_HTTPS_PORT`, proxy protocol,
+cleartext passwords). Set one variable per `reconfigure` call when the
+default is wrong.
+
+Success:
+
+```bash
+d.rymcg.tech dotenv_get var=ROOT_DOMAIN
+```
+
+prints the real domain, not `d.example.com`.
+
+### 9. Traefik, then whoami
+
+Read [traefik/README.md](traefik/README.md) and `traefik/.env-dist`
+before choosing a TLS method. Certificate settings come from those
+files.
+
+```bash
+test -f "${DRT_ENV_DIR}/traefik/.env_<context>_default" || d.rymcg.tech make traefik config-dist
+d.rymcg.tech make traefik config-domain
+d.rymcg.tech make traefik traefik-user
+```
+
+`config-domain` sets `TRAEFIK_ROOT_DOMAIN` from `ROOT_DOMAIN`.
+`traefik-user` creates the `traefik` user on the server over SSH and
+writes `TRAEFIK_UID`, `TRAEFIK_GID`, and `TRAEFIK_DOCKER_GID`. When
+stdin is not a terminal it creates the user without a prompt. Then set
+whatever else `traefik/.env-dist` and the README require for the TLS
+method you and the user chose, with `reconfigure`, and install:
+
+```bash
+d.rymcg.tech make traefik install
+```
+
+Check:
+
+```bash
+docker ps --filter name=traefik-traefik --format '{{.Status}}'
+```
+
+Success: a status that starts with `Up`. The `traefik` service has no
+healthcheck, so the status will not say `healthy`.
+
+Then whoami. `config-dist` leaves HTTP auth empty, which turns basic
+auth off. Set the hostname from `ROOT_DOMAIN`.
+
+```bash
+test -f "${DRT_ENV_DIR}/whoami/.env_<context>_default" || d.rymcg.tech make whoami config-dist
+d.rymcg.tech make whoami reconfigure var=WHOAMI_TRAEFIK_HOST=whoami.<ROOT_DOMAIN>
+d.rymcg.tech make whoami reconfigure var=WHOAMI_INSTANCE=default
+d.rymcg.tech make whoami install
+```
+
+Check TLS from the workstation with the `curl` command under
+[Verifying](#verifying). With auth left off, success is an HTTP
+response from whoami. A certificate for the hostname needs the TLS
+method from the Traefik README and DNS records the user creates.
+Until DNS exists, a name that does not resolve is not a Traefik
+failure.
+
+Self-hosted acme-dns is only for the TLS method that uses it. Follow
+[acme-dns/README.md](acme-dns/README.md) with `config-dist`,
+`reconfigure`, and `install`. [traefik/README.md](traefik/README.md)
+says a self-hosted acme-dns used by acme.sh belongs on a different
+machine. On the host where it runs:
+
+```bash
+docker ps --filter name=acme-dns-acmedns --format '{{.Status}}'
+```
+
+Success: a status that starts with `Up`. That service has no
+healthcheck either.
 
 ## Further documentation
 
 - [README.md](README.md): project overview and service list
-- [WORKSTATION_LINUX.md](WORKSTATION_LINUX.md): workstation setup
+- [WORKSTATION_LINUX.md](WORKSTATION_LINUX.md), [WORKSTATION_WSL.md](WORKSTATION_WSL.md): workstation setup
 - [DOCKER.md](DOCKER.md): Docker server setup
 - [TOUR.md](TOUR.md): guided first install
 - [traefik/README.md](traefik/README.md), [acme-dns/README.md](acme-dns/README.md),
   [forgejo/README.md](forgejo/README.md), [oauth2-proxy/README.md](oauth2-proxy/README.md)
-- [_scripts/drtctl/README.md](_scripts/drtctl/README.md): non-interactive sworkstation helper (`drtctl`). DigitalOcean is the first provider. Assistant instructions: [DRTCTL_AGENT.md](DRTCTL_AGENT.md).
+- [_scripts/drtctl/README.md](_scripts/drtctl/README.md): non-interactive helper for a server that keeps the repo and `.env` files on the host. DigitalOcean is the first provider. Assistant instructions: [DRTCTL_AGENT.md](DRTCTL_AGENT.md).
