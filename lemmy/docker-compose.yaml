@@ -56,7 +56,7 @@ services:
     logging: *default-logging
     environment:
       - TZ=${DEFAULT_TIMEZONE:-Etc/UTC}
-      - RUST_LOG="warn"
+      - RUST_LOG=${LEMMY_RUST_LOG:-warn}
     volumes:
       - lemmy-config:/config
     ## Lemmy exits if the database isn't accepting connections yet:
@@ -110,7 +110,7 @@ services:
       # No need to whatever this is:
       #- PICTRS_OPENTELEMETRY_URL=http://otel:4137
       - PICTRS__API_KEY=${LEMMY_POSTGRES_PW}
-      - RUST_LOG=debug
+      - RUST_LOG=${LEMMY_PICTRS_RUST_LOG:-debug}
       - RUST_BACKTRACE=full
       - PICTRS__MEDIA__VIDEO_CODEC=vp9
       - PICTRS__MEDIA__GIF__MAX_WIDTH=256
