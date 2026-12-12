@@ -51,6 +51,17 @@ Enter the Database configuration:
  * Password: Use the `MARIADB_PASSWORD` from your `.env_${DOCKER_CONTEXT}_default` file.
  * Database name: `piwigo`
 
+## Backups
+
+`backup-volume` runs a `backup-volume.archive-pre` command in the `db`
+container that writes `piwigo.sql.gz` to the `piwigo_mariadb_dump` volume.
+Include that volume in `BACKUP_VOLUMES` and do **not** include the raw
+`piwigo_mariadb` volume. Restore with:
+
+```
+gunzip -c piwigo.sql.gz | mariadb -u root -p
+```
+
 ## Upgrade
 
 Upgrading piwigo requires two steps:

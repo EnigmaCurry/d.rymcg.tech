@@ -14,8 +14,13 @@ services:
       MARIADB_PASSWORD: ${PIWIGO_MARIADB_PASSWORD}
     volumes:
       - mariadb:/var/lib/mysql
+      - mariadb_dump:/dumps
     labels:
       - "backup-volume.stop-during-backup=true"
+      ## Dump the database before the archive so backup-volume never has to
+      ## tar live InnoDB files. Back up piwigo_mariadb_dump instead of the raw
+      ## piwigo_mariadb volume.
+      - "backup-volume.archive-pre=/bin/sh -c 'MYSQL_PWD=\"$$MARIADB_ROOT_PASSWORD\" mariadb-dump -u root --single-transaction --routines --events --databases \"$$MARIADB_DATABASE\" > /dumps/piwigo.sql.tmp && gzip -f /dumps/piwigo.sql.tmp && mv /dumps/piwigo.sql.tmp.gz /dumps/piwigo.sql.gz'"
 
   piwigo:
     image: linuxserver/piwigo:${PIWIGO_VERSION}
@@ -41,3 +46,4 @@ volumes:
   config:
   gallery:
   mariadb:
+  mariadb_dump:

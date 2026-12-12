@@ -2,6 +2,7 @@
 volumes:
   config:
   data:
+  data_dump:
 
 services:
   config:
@@ -31,6 +32,7 @@ services:
       - no-new-privileges:true
     volumes:
       - data:/var/lib/postgresql/data
+      - data_dump:/dumps
       - config:/etc/postgresql
     environment:
       - POSTGRES_DB
@@ -46,3 +48,11 @@ services:
     command: postgres -c 'config_file=/etc/postgresql/postgresql.conf'
     labels:
       - "backup-volume.stop-during-backup=true"
+      ## Dump every database in this server before the archive so
+      ## backup-volume never has to tar a live PGDATA directory. pg_dumpall
+      ## includes all databases plus roles/globals, so extra databases (for
+      ## example the chinook target or manually created ones) are covered.
+      ## Back up postgresql_data_dump instead of the raw postgresql_data
+      ## volume. Restore with:
+      ##   gunzip -c postgresql.sql.gz | psql -U <admin user> -d postgres
+      - "backup-volume.archive-pre=/bin/sh -c 'pg_dumpall -U \"$$POSTGRES_USER\" -f /dumps/postgresql.sql.tmp && gzip -f /dumps/postgresql.sql.tmp && mv /dumps/postgresql.sql.tmp.gz /dumps/postgresql.sql.gz'"

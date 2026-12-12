@@ -11,6 +11,10 @@ volumes:
   lemmy-pictrs:
   lemmy-pictrs-config:
   lemmy-postgres:
+  ## A consistent logical dump of the database, written by the
+  ## backup-volume.archive-pre label on the postgres service. Back this
+  ## volume up instead of the raw PGDATA volume (lemmy-postgres).
+  lemmy-postgres-dump:
 
 services:
   proxy:
@@ -132,6 +136,7 @@ services:
       - POSTGRES_DB=lemmy
     volumes:
       - lemmy-postgres:/var/lib/postgresql/data:Z
+      - lemmy-postgres-dump:/dumps
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
@@ -146,6 +151,10 @@ services:
     logging: *default-logging
     labels:
       - "backup-volume.stop-during-backup=true"
+      ## Dump the database before the archive so backup-volume never has to
+      ## tar a live PGDATA directory. The dump is written to the
+      ## lemmy-postgres-dump volume, which is what should be in BACKUP_VOLUMES.
+      - "backup-volume.archive-pre=/bin/sh -c 'pg_dump -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\" -Fc -f /dumps/lemmy.dump.tmp && mv /dumps/lemmy.dump.tmp /dumps/lemmy.dump && pg_dumpall -U \"$$POSTGRES_USER\" --globals-only -f /dumps/globals.sql.tmp && mv /dumps/globals.sql.tmp /dumps/globals.sql'"
 
   postfix:
     image: ${LEMMY_POSTFIX_IMAGE}

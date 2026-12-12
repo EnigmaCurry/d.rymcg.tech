@@ -143,6 +143,7 @@ services:
       start_period: 60s
     volumes:
       - database_data:/var/lib/postgresql
+      - database_dump:/dumps
       - app_secrets:/run/plmail:ro
     command:
       - "postgres"
@@ -155,6 +156,10 @@ services:
         condition: service_completed_successfully
     labels:
       - "backup-volume.stop-during-backup=true"
+      ## Dump the database before the archive so backup-volume never has to
+      ## tar a live PGDATA directory. Back up pl-mail_database_dump instead
+      ## of the raw pl-mail_database_data volume.
+      - "backup-volume.archive-pre=/bin/sh -c 'pg_dump -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\" -Fc -f /dumps/pl-mail.dump.tmp && mv /dumps/pl-mail.dump.tmp /dumps/pl-mail.dump && pg_dumpall -U \"$$POSTGRES_USER\" --globals-only -f /dumps/globals.sql.tmp && mv /dumps/globals.sql.tmp /dumps/globals.sql'"
 
 volumes:
   app_secrets:
@@ -164,5 +169,6 @@ volumes:
   caddy_data:
   caddy_config:
   database_data:
+  database_dump:
   mercure_data:
   mercure_config:

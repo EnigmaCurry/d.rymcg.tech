@@ -10,6 +10,7 @@ services:
     command: '--default-authentication-plugin=mysql_native_password'
     volumes:
       - db_data:/var/lib/mysql
+      - db_dump:/dumps
     restart: unless-stopped
     environment:
       MARIADB_ROOT_PASSWORD: ${WORDPRESS_DB_ROOT_PASSWORD}
@@ -20,6 +21,10 @@ services:
       MARIADB_PASSWORD: ${WORDPRESS_DB_PASSWORD}
     labels:
       - "backup-volume.stop-during-backup=true"
+      ## Dump the database before the archive so backup-volume never has to
+      ## tar live InnoDB files. Back up the `db_dump` volume (for example
+      ## wordpress_db_dump) instead of the raw `db_data` volume.
+      - "backup-volume.archive-pre=/bin/sh -c 'MYSQL_PWD=\"$$MARIADB_ROOT_PASSWORD\" mariadb-dump -u root --single-transaction --routines --events --databases \"$$MARIADB_DATABASE\" > /dumps/wordpress.sql.tmp && gzip -f /dumps/wordpress.sql.tmp && mv /dumps/wordpress.sql.tmp.gz /dumps/wordpress.sql.gz'"
 
   wp:
     build:
@@ -44,5 +49,6 @@ services:
 
 volumes:
   db_data:
+  db_dump:
   wp_data:
   wp_wp2static:

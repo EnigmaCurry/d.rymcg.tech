@@ -64,6 +64,17 @@ users by running `make add-admin-user`. You can also delete admin users by
 running `make delete-admin-user`, and you can list the existing admin users
 by running `make list-admin-users`.
 
+## Backups
+
+`backup-volume` runs a `backup-volume.archive-pre` command in the `mysql`
+container that writes `yourls.sql.gz` to the `yourls_mysql_dump` volume.
+Include that volume in `BACKUP_VOLUMES` and do **not** include the raw
+`yourls_mysql_data` volume. Restore with:
+
+```
+gunzip -c yourls.sql.gz | mysql -u root -p
+```
+
 ## Destroy
 
 ```

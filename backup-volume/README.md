@@ -157,6 +157,113 @@ local volume:
 > Do you want to keep a local backup in addition to the remote one? No
 ```
 
+## Database volumes
+
+Projects in this repository that use a database create a consistent logical
+dump before the archive is taken, and put it in a separate named volume. A
+container label, `backup-volume.archive-pre`, runs the dump into that volume,
+so live database files never need to be tarred.
+
+When selecting volumes, include the project's dump volume in
+`BACKUP_VOLUMES` and do **not** include its raw database data volume. Raw
+database files are not safe to copy while the database is running.
+
+Volume names in the tables below are for the default instance. A non-default
+instance inserts `_<instance>` after the project name. For example, the
+wordpress `db_dump` volume is `wordpress_db_dump` for `default` and
+`wordpress_<instance>_db_dump` otherwise.
+
+`archive-pre` runs the command as the container's default user. Some services
+run as a non-root UID (for example `bitmagnet` with an external volume), which
+cannot write a freshly created, root-owned dump volume; set
+`backup-volume.archive-pre.user=root` on those containers.
+
+### Postgres
+
+| Project | Dump volume |
+|---|---|
+| authentik | `authentik_database_dump` |
+| bitmagnet | `bitmagnet_postgres_dump` |
+| commentario | `commentario_database_dump` |
+| immich | `immich_database_dump` |
+| invidious | `invidious_database_dump` |
+| lemmy | `lemmy_lemmy-postgres-dump` |
+| nextcloud | `nextcloud_postgres_dump` |
+| nginx | `nginx_postgres_dump` |
+| peertube | `peertube_postgres_dump` |
+| pl-mail | `pl-mail_database_dump` |
+| plausible | `plausible_db_dump` |
+| postgresql | `postgresql_data_dump` |
+| redmine | `redmine_database_dump` |
+
+### MariaDB / MySQL
+
+| Project | Dump volume |
+|---|---|
+| wordpress | `wordpress_db_dump` |
+| yourls | `yourls_mysql_dump` |
+| piwigo | `piwigo_mariadb_dump` |
+| photoprism | `photoprism_photoprism-mariadb-dump` |
+
+The dump file is `<project>.sql.gz`. Never include the raw data volume
+(`db_data`, `mysql_data`, or `mariadb` in the project's compose file).
+
+### ClickHouse
+
+`plausible` writes a native ClickHouse archive of the events database to
+`plausible_events_dump/plausible_events_db.zip`. Include
+`plausible_events_dump` and do **not** include the raw `events_db` volume.
+`events_logs` contains only logs.
+
+### SQLite
+
+SQLite apps do not use dump volumes. A cleanly stopped SQLite app has a
+static database file, so keep `backup-volume.stop-during-backup=true` on the
+app and include its raw data volume in `BACKUP_VOLUMES`. Most app images do
+not contain the `sqlite3` CLI, so a portable hot backup is not possible.
+
+Current SQLite apps: `actual`, `archivebox`, `audiobookshelf`, `baikal`,
+`forgejo`, `freshrss`, `grimoire`, `homelable`, `ntfy-sh`, `open-webui`,
+`speedtest-tracker`, `trilium`, `uptime-kuma`, `vaultwarden`, plus the
+repo-only `acme-dns`, `bifrost`, `calibre`, `grocy`, `maubot`, `soju`, and
+`thelounge`.
+
+### Redis / Valkey
+
+Redis and Valkey volumes are caches and are excluded (`peertube`, `searxng`,
+and `nginx`; `nextcloud` and `immich` have no persistent Redis volume). If a
+specific cache must survive, snapshot it with `redis-cli --rdb` and treat that
+as the dump.
+
+### Non-SQL stores
+
+`filebrowser` (bbolt), `syncthing` (LevelDB), `openbao` (Raft), `nats`
+(JetStream), `prometheus` (TSDB), `minio` (object storage), `pl-mail` Mercure
+(bbolt), `smokeping` (RRD), `photostructure` (host bind), and `cryptpad`
+(files) are out of scope for dump volumes. Stop them and copy the files, or
+use the application's native snapshot.
+
+The dump volume is created when the project is installed. If you add it to
+`BACKUP_VOLUMES` before installing that project, create it first
+(`docker volume create <name>`), because backup-volume mounts its volumes as
+external and refuses to start when one is missing.
+
+> **Note:** `archive-pre` commands are not scoped by `BACKUP_VOLUMES`.
+> Every backup run executes every `archive-pre` label on the host, even if
+> that project's dump volume is not in the current backup set. To limit
+> commands to a particular backup instance, set `BACKUP_EXEC_LABEL` here and
+> add a matching `backup-volume.exec-label` label to the containers.
+
+> **Note:** `archive-pre` can only run inside a running container. If the
+> database container is down when the backup runs, no new dump is written and
+> the previous dump (or an empty volume) is archived.
+
+The dumps are plaintext. Postgres dumps include role password hashes; use
+`BACKUP_GPG_*` if backups leave your control.
+
+Restoring a dump volume only restores the files; follow the project's README
+for the database restore command (for example `pg_restore` or `mariadb`).
+
 ## Notifications
 
 `make config` can send notifications when a backup run finishes, by
