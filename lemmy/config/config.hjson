@@ -9,7 +9,7 @@
   hostname: "${TRAEFIK_HOST}"
   pictrs: {
     url: "http://pictrs:8080/"
-    api_key: "${POSTGRES_PW}"
+    api_key: "${PICTRS_API_KEY}"
     # None, StoreLinkPreviews or ProxyAllImages:
     image_mode: "${PICTRS_IMAGE_MODE}"
     # Hosts that are never proxied. This list replaces Lemmy's built-in default

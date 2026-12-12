@@ -41,6 +41,7 @@ services:
       - PICTRS_PROXY_BYPASS_DOMAINS=${LEMMY_PICTRS_PROXY_BYPASS_DOMAINS-i.imgur.com}
       - PICTRS_RETENTION_PROXY=${LEMMY_PICTRS_RETENTION_PROXY:-31d}
       - PICTRS_RETENTION_VARIANTS=${LEMMY_PICTRS_RETENTION_VARIANTS:-7d}
+      - PICTRS_API_KEY=${LEMMY_PICTRS_API_KEY}
     volumes:
       - lemmy-config:/config
       - lemmy-pictrs-config:/pictrs-config
@@ -111,8 +112,9 @@ services:
       #- PICTRS_OPENTELEMETRY_URL=http://otel:4137
       # pict-rs 0.5 reads the key from the nested `server.api_key` config key;
       # `PICTRS__API_KEY` (flat) is silently ignored and leaves /internal/*
-      # endpoints disabled (and Lemmy's deletes failing with 401).
-      - PICTRS__SERVER__API_KEY=${LEMMY_POSTGRES_PW}
+      # endpoints disabled (and Lemmy's deletes failing with 401). This must
+      # stay in sync with the `pictrs.api_key` in config.hjson.
+      - PICTRS__SERVER__API_KEY=${LEMMY_PICTRS_API_KEY}
       - RUST_LOG=${LEMMY_PICTRS_RUST_LOG:-debug}
       - RUST_BACKTRACE=full
       - PICTRS__MEDIA__VIDEO_CODEC=vp9

@@ -12,6 +12,7 @@ config-hook:
 	@${BIN}/reconfigure ${ENV_FILE} LEMMY_INSTANCE=$${instance:-default}
 	@echo ""
 	@${BIN}/reconfigure_password ${ENV_FILE} LEMMY_POSTGRES_PW 32
+	@${BIN}/reconfigure_password ${ENV_FILE} LEMMY_PICTRS_API_KEY 32
 	@${BIN}/confirm no "Would you like to reconfigure authentication? (NOTE: this will make your Lemmy instance fully private with no federation features, so don't do this if you want to read from other lemmy instances!)" "" && ${BIN}/reconfigure_auth ${ENV_FILE} LEMMY || true
 	@echo ""
 	@OPTIONS=("StoreLinkPreviews" "ProxyAllImages" "None"); \
@@ -48,12 +49,13 @@ shell:
 
 .PHONY: install-hook
 install-hook:
-#### pict-rs parses /etc/pictrs/config.toml once, when the process starts.
-#### The `config` service regenerates that file on every install, but the file
-#### is not part of the compose config, so Compose does not restart pictrs for
-#### it. Without this restart a changed setting (image mode, cache retention)
-#### would silently keep running with its old value.
+#### The `config` service regenerates /etc/pictrs/config.toml and Lemmy's
+#### config.hjson on every start, but pict-rs and Lemmy only read those files
+#### when their processes start, and Compose does not restart them for a
+#### changed file inside a volume. Restart both so changed settings (retention,
+#### pictrs API key, etc.) take effect without a manual restart.
 	@make --no-print-directory restart service=pictrs
+	@make --no-print-directory restart service=lemmy
 
 .PHONY: install-hook-pre
 install-hook-pre:
