@@ -10,9 +10,6 @@ This is the self-managed workstation. The checkout and the `.env` files
 stay on that machine. A server that keeps the checkout on the host is a
 different flow: [DRTCTL_AGENT.md](DRTCTL_AGENT.md).
 
-The `drt` workstation container has been removed. If the only copy of a
-config is inside an old drt session, stop and tell the user.
-
 ## Repository conventions
 
 - Each top-level directory is a project (`traefik`, `whoami`,

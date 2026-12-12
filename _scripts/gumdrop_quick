@@ -100,22 +100,8 @@ gumdrop_quick() {
     echo "## Answer every question now; after you confirm, the rest runs unattended."
     echo ""
 
-    ## The d.rymcg.tech context this droplet becomes. Inside drt it's the
-    ## context you started (drt names an unconnected session 'local', so read
-    ## the real name from the SOPS config's file name):
-    local in_drt=false
+    ## The Docker context this droplet becomes. It takes the droplet's name.
     GQ_CONTEXT=""
-    if [[ -n "${DRT_CONTEXT:-}" ]]; then
-        in_drt=true
-        if [[ "${DOCKER:-}" == "true" ]]; then
-            fault "This drt context (${DRT_CONTEXT}) already has a Docker host (SSH_HOST=${SSH_HOST:-?}). Quick start sets up a new context: on your host, run 'drt --init NEW_NAME', then 'drt NEW_NAME' and run this again."
-        fi
-        if [[ -n "${_SOPS_BIND_PATH:-}" ]]; then
-            GQ_CONTEXT=$(basename "${_SOPS_BIND_PATH}" .sops.env)
-        else
-            fault "Can't tell which drt context this is, or save the result (was drt started with --no-save?). Start it with 'drt CONTEXT' and run this again."
-        fi
-    fi
 
     ## Droplet name (an existing one can be resumed after a failed run):
     local GQ_REUSE=false
@@ -134,13 +120,11 @@ gumdrop_quick() {
                 continue
             fi
         fi
-        if [[ "${in_drt}" == false ]]; then
-            if docker context inspect "${DROPLET_NAME}" >/dev/null 2>&1 && [[ "${GQ_REUSE}" == false ]]; then
-                error "A Docker context named '${DROPLET_NAME}' already exists on this machine. Choose another name, or remove it with: docker context rm ${DROPLET_NAME}"
-                continue
-            fi
-            GQ_CONTEXT="${DROPLET_NAME}"
+        if docker context inspect "${DROPLET_NAME}" >/dev/null 2>&1 && [[ "${GQ_REUSE}" == false ]]; then
+            error "A Docker context named '${DROPLET_NAME}' already exists on this machine. Choose another name, or remove it with: docker context rm ${DROPLET_NAME}"
+            continue
         fi
+        GQ_CONTEXT="${DROPLET_NAME}"
         break
     done
 
@@ -355,7 +339,7 @@ gumdrop_quick() {
     ## Summary:
     echo ""
     echo "## Summary:"
-    echo "  Context:        ${GQ_CONTEXT}$([[ "${in_drt}" == true ]] && echo " (this drt session)")"
+    echo "  Context:        ${GQ_CONTEXT}"
     if [[ "${GQ_REUSE}" == true ]]; then
         echo "  Droplet:        ${DROPLET_NAME} (existing - resume setup)"
     else
@@ -498,10 +482,7 @@ gumdrop_quick() {
     _gq_ssh "ufw disable >/dev/null 2>&1; systemctl mask ufw >/dev/null 2>&1; true"
 
     _gq_step "Connecting Docker context '${GQ_CONTEXT}'"
-    ## drt rewrites ~/.ssh/config-drt from the saved SSH_HOST at every start,
-    ## so inside drt the block goes there; elsewhere it goes in ~/.ssh/config:
     local ssh_config="${HOME}/.ssh/config"
-    [[ "${in_drt}" == true ]] && ssh_config="${HOME}/.ssh/config-drt"
     mkdir -p "${HOME}/.ssh"
     touch "${ssh_config}"
     chmod 600 "${ssh_config}"
@@ -681,14 +662,7 @@ gumdrop_quick() {
     if [[ "${GQ_TLS}" == "tls" ]]; then
         echo "## Each new app's name must be added to Traefik's certificates: d make traefik config -> TLS certificates, then reinstall Traefik."
     fi
-    if [[ "${in_drt}" == true ]]; then
-        echo ""
-        echo "## IMPORTANT: none of this is saved yet. When you exit this drt shell, answer Y"
-        echo "## to 'Save changes', so the next 'drt ${GQ_CONTEXT}' connects to the droplet."
-        echo "## (Until then the prompt still shows the old context name.)"
-    else
-        echo "## Docker context '${GQ_CONTEXT}' is now active."
-    fi
+    echo "## Docker context '${GQ_CONTEXT}' is now active."
     if [[ "${GQ_TLS}" == "dns" ]]; then
         echo ""
         echo "## Note: Traefik's DigitalOcean token is stored in $(_gq_env_file traefik)."

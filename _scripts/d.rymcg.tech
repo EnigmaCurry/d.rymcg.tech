@@ -1041,14 +1041,13 @@ __export_env() {
         plaintext+="__ssh_config__=${ssh_data}"$'\n'
     fi
 
-    # Serialize user SSH keys from ~/.ssh (excludes config, known_hosts, auto-generated)
+    # Serialize user SSH keys from ~/.ssh (excludes config and known_hosts)
     local ssh_key_found=false
     for kf in "${HOME}"/.ssh/*; do
         [[ -r "${kf}" ]] || continue
         local kf_name="${kf##*/}"
-        # Skip config, known_hosts, and config-drt (written by the removed workstation container).
         case "${kf_name}" in
-            config|config-drt|known_hosts|authorized_keys|*.swp) continue ;;
+            config|known_hosts|authorized_keys|*.swp) continue ;;
         esac
         if [[ "${ssh_key_found}" == false ]]; then
             plaintext+=$'\n'"## ssh keys"$'\n'
@@ -1306,7 +1305,7 @@ __restore_env() {
             continue
         fi
 
-        # Files under ~/.config/d.rymcg.tech. The __drt_config__ key is the historical name.
+        # Files under ~/.config/d.rymcg.tech, stored as __drt_config__.
         if [[ "${key}" == __drt_config__* ]]; then
             local dcf_rel="${key#__drt_config__}"
             drt_config_files["${dcf_rel}"]="${val}"
@@ -1584,7 +1583,7 @@ __restore_env() {
         done
     fi
 
-    # Restore ~/.config/d.rymcg.tech files if present (__drt_config__ is the historical key)
+    # Restore ~/.config/d.rymcg.tech files if present
     if [[ ${#drt_config_files[@]} -gt 0 ]]; then
         local drt_config_dir="${HOME}/.config/d.rymcg.tech"
         for dcf_rel in "${!drt_config_files[@]}"; do
