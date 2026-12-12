@@ -14,7 +14,7 @@ workstation or by an agent.
    * A public server in the cloud (DigitalOcean droplet, AWS EC2, etc.).
      `d droplet quick` builds a DigitalOcean droplet with DNS, Traefik
      and a wildcard TLS certificate in one step
-     ([DIGITALOCEAN_DRT.md](DIGITALOCEAN_DRT.md)).
+     ([DIGITALOCEAN.md](DIGITALOCEAN.md)).
    * A public server running at home via direct port forwarding from your
      internet router.
    * A private server (at home or in the cloud) that requires a VPN to connect
@@ -34,15 +34,14 @@ workstation or by an agent.
      control several servers.
    * The server's only job is to build and run the Docker containers
      that your workstation tells it how to.
-   * The workstation can itself be an ephemeral container
-     ([drt](WORKSTATION_CONTAINER.md)): each context's configuration
-     is a single encrypted file, decrypted only for the session and
-     saved back when you exit.
 
  * All configuration is sourced from environment variables written in
    `.env` files on your workstation. Each service deployment has a
    separate `.env_{CONTEXT}_{INSTANCE}` file (per project directory,
-   per docker context, per instance).
+   per docker context, per instance). Set `DRT_ENV_DIR` to keep the
+   root `.env_{CONTEXT}` file, the per-project env files, and the
+   generated compose overrides in that directory instead of in the
+   clone. See [AGENTS.md](AGENTS.md).
 
  * Every sub-project has a `Makefile`, with common targets, to wrap
    all Docker commands and administrative functions for that project,
@@ -116,7 +115,6 @@ Follow these topical guides to get started:
  
    * [WORKSTATION_LINUX.md](WORKSTATION_LINUX.md) - setup your workstation on Linux.
    * [WORKSTATION_WSL.md](WORKSTATION_WSL.md) - setup your workstation on Windows (WSL).
-   * [WORKSTATION_CONTAINER.md](WORKSTATION_CONTAINER.md) - setup your workstation in an ephemeral container encrypted at rest (Also see [DIGITALOCEAN_DRT.md](DIGITALOCEAN_DRT.md) for quick start).
  
 * Create a Docker server and configure the firewall:
  
@@ -141,7 +139,11 @@ Follow these topical guides to get started:
  * [_scripts/drtctl/README.md](_scripts/drtctl/README.md) - non-interactive helper for a server that keeps the repo and `.env` files on the host (the same sworkstation model as `_e2e`). DigitalOcean is the first provider. Assistant instructions: [DRTCTL_AGENT.md](DRTCTL_AGENT.md). A shell-capable assistant can set up a new server from this prompt:
 
    > Read https://raw.githubusercontent.com/EnigmaCurry/d.rymcg.tech/master/DRTCTL_AGENT.md and set up a new d.rymcg.tech server for you to manage as my agent.
-   
+
+ * [AGENTS.md](AGENTS.md) - an assistant's own workstation: clone the repo, keep `.env` files outside the clone with `DRT_ENV_DIR`, and install Traefik and whoami. A shell-capable assistant can start from this prompt:
+
+   > Read https://raw.githubusercontent.com/EnigmaCurry/d.rymcg.tech/master/AGENTS.md and set up d.rymcg.tech on your own workstation, with your own SSH Docker context, keeping the `.env` files outside the clone.
+
  * [LICENSE.txt](LICENSE.txt) - the license for this project.
  * [Portable Docker: Build and Deploy Anywhere with WireGuard Tunneling](https://book.rymcg.tech/portable-docker/index.html) - a book about running a public Docker server at home, or while roaming, behind restrictive NAT routers, with the help from a public wireguard sentry server running in the cloud.
 

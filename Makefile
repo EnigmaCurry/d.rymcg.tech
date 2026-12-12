@@ -103,10 +103,6 @@ python-deps:
 readme:
 	xdg-open "https://github.com/EnigmaCurry/d.rymcg.tech/tree/master#readme"
 
-.PHONY: agent-readiness # Run agent readiness tool
-agent-readiness:
-	@_scripts/agent_readiness.py
-
 .PHONY: install-cli # Install CLI
 install-cli:
 	@echo "## Add this to the bottom of your ~/.bashrc or ~/.profile ::"

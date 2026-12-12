@@ -169,12 +169,6 @@ The path structure is `sops/<deployment-repo>/<context>`, where
 AppRole policy to grant access only to its own keys
 (`sops/d2-admin/*`).
 
-In your Woodpecker pipeline, set `BAO_AGE_KEY_PATH` to the path
-used above (e.g., `sops/d2-admin/myserver-production`).
-
-The d.rymcg.tech container entrypoint will retrieve this key
-automatically when `BAO_ADDR` is set.
-
 ## AppRole Authentication and Woodpecker CI Secrets
 
 Each deployment repo gets its own policy, AppRole, and credentials.
@@ -210,6 +204,3 @@ d.rymcg.tech make openbao create-approle repo=d2-admin
 d.rymcg.tech make openbao get-role-id repo=d2-admin
 d.rymcg.tech make openbao generate-secret-id repo=d2-admin
 ```
-
-See the [Woodpecker templates](../woodpecker/templates/) for example
-pipeline configurations.
