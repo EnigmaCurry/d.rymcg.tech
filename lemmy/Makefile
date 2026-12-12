@@ -48,7 +48,12 @@ shell:
 
 .PHONY: install-hook
 install-hook:
-	@echo
+#### pict-rs parses /etc/pictrs/config.toml once, when the process starts.
+#### The `config` service regenerates that file on every install, but the file
+#### is not part of the compose config, so Compose does not restart pictrs for
+#### it. Without this restart a changed setting (image mode, cache retention)
+#### would silently keep running with its old value.
+	@make --no-print-directory restart service=pictrs
 
 .PHONY: install-hook-pre
 install-hook-pre:
