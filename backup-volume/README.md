@@ -290,6 +290,28 @@ receive one after every successful run, set `BACKUP_NOTIFICATION_LEVEL`:
 make reconfigure var=BACKUP_NOTIFICATION_LEVEL=info
 ```
 
+## Interrupted backups
+
+When a backup stops labeled containers (`backup-volume.stop-during-backup`),
+it records them in a state file before stopping them. If the backup is
+interrupted hard (OOM kill, host reboot, Docker daemon restart) before it can
+restart them, the next start of the backup container reads that record and
+restarts anything that is still stopped. This always runs; there is no
+setting to enable it. A graceful `docker stop` of the backup container does
+not need it: the running backup restarts the containers before exiting.
+
+The record lives in the `state` volume mounted at `/var/lib/backup-volume`,
+so it survives recreation of the backup container (`make install`,
+`docker compose up -d`). Each instance has its own state volume.
+
+If the backup container itself is stopped and never started again, nothing
+can restart the labeled containers from inside it. Start them manually:
+
+```
+docker ps -a --filter label=backup-volume.stop-during-backup=true --filter status=exited
+docker start <id>
+```
+
 ## Install
 
 ```

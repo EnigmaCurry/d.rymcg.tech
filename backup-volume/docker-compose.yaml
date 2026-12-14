@@ -18,4 +18,13 @@ services:
       # The image does not ship tzdata, so mount the host's zoneinfo database
       # for TZ to take effect (and for the cron schedule to honor it):
       - ${HOST_ZONEINFO:-/usr/share/zoneinfo}:/usr/share/zoneinfo:ro
+      # Crash-safety record of containers stopped during a backup. If a run is
+      # interrupted, the next container start restarts what was left stopped.
+      # A named volume so the record survives container recreation. The
+      # compose project name includes the instance suffix, so each instance
+      # gets its own state volume.
+      - state:/var/lib/backup-volume
       # All other volumes are defined in the template: docker-compose.instance.yaml
+
+volumes:
+  state:
