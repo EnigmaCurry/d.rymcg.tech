@@ -1,4 +1,7 @@
-[pruning]
-enabled = ${PICTRS_ENABLED}
-interval = "${PICTRS_INTERVAL}"
-max_cache_age = "${PICTRS_MAX_AGE}"
+# pict-rs 0.5+ configuration, read because the pictrs service passes
+# `-c /etc/pictrs/config.toml`. Retention is measured after the LAST access:
+# cached proxied images and generated variants can be re-fetched or regenerated,
+# so these values only bound the disk usage of the cache.
+[media.retention]
+variants = "${PICTRS_RETENTION_VARIANTS}"
+proxy = "${PICTRS_RETENTION_PROXY}"

@@ -39,9 +39,13 @@ services:
       - POSTGRES_PW=${LEMMY_POSTGRES_PW}
       - TRAEFIK_HOST=${LEMMY_TRAEFIK_HOST}
       - PRINT_CONFIG=${LEMMY_PRINT_CONFIG}
-      - PICTRS_ENABLED=${LEMMY_PICTRS_ENABLED}
-      - PICTRS_INTERVAL=${LEMMY_PICTRS_INTERVAL}
-      - PICTRS_MAX_AGE=${LEMMY_PICTRS_MAX_AGE}
+      - PICTRS_IMAGE_MODE=${LEMMY_PICTRS_IMAGE_MODE:-StoreLinkPreviews}
+      # A blank value is meaningful here (proxy every host), so only fall back
+      # when the variable is unset, not when it is empty:
+      - PICTRS_PROXY_BYPASS_DOMAINS=${LEMMY_PICTRS_PROXY_BYPASS_DOMAINS-i.imgur.com}
+      - PICTRS_RETENTION_PROXY=${LEMMY_PICTRS_RETENTION_PROXY:-31d}
+      - PICTRS_RETENTION_VARIANTS=${LEMMY_PICTRS_RETENTION_VARIANTS:-7d}
+      - PICTRS_API_KEY=${LEMMY_PICTRS_API_KEY}
     volumes:
       - lemmy-config:/config
       - lemmy-pictrs-config:/pictrs-config
@@ -57,7 +61,7 @@ services:
     logging: *default-logging
     environment:
       - TZ=${DEFAULT_TIMEZONE:-Etc/UTC}
-      - RUST_LOG="warn"
+      - RUST_LOG=${LEMMY_RUST_LOG:-warn}
     volumes:
       - lemmy-config:/config
     ## Lemmy exits if the database isn't accepting connections yet:
@@ -97,14 +101,25 @@ services:
     image: asonix/pictrs:${LEMMY_ASONIX_PICTRS_VERSION}
     # this needs to match the pictrs url in lemmy.hjson
     hostname: pictrs
+    # pict-rs does not read a config file unless it is passed with -c, so point
+    # it at the file that the `config` service generates into this volume. Wait
+    # for that one-shot container, or pict-rs starts before its config exists.
+    command: ["/usr/local/bin/pict-rs", "-c", "/etc/pictrs/config.toml", "run"]
+    depends_on:
+      config:
+        condition: service_completed_successfully
     # we can set options to pictrs like this, here we set max. image size and forced format for conversion
     # entrypoint: /sbin/tini -- /usr/local/bin/pict-rs -p /mnt -m 4 --image-format webp
     environment:
       - TZ=${DEFAULT_TIMEZONE:-Etc/UTC}
       # No need to whatever this is:
       #- PICTRS_OPENTELEMETRY_URL=http://otel:4137
-      - PICTRS__API_KEY=${LEMMY_POSTGRES_PW}
-      - RUST_LOG=debug
+      # pict-rs 0.5 reads the key from the nested `server.api_key` config key;
+      # `PICTRS__API_KEY` (flat) is silently ignored and leaves /internal/*
+      # endpoints disabled (and Lemmy's deletes failing with 401). This must
+      # stay in sync with the `pictrs.api_key` in config.hjson.
+      - PICTRS__SERVER__API_KEY=${LEMMY_PICTRS_API_KEY}
+      - RUST_LOG=${LEMMY_PICTRS_RUST_LOG:-debug}
       - RUST_BACKTRACE=full
       - PICTRS__MEDIA__VIDEO_CODEC=vp9
       - PICTRS__MEDIA__GIF__MAX_WIDTH=256
