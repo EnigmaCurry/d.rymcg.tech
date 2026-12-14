@@ -290,6 +290,21 @@ receive one after every successful run, set `BACKUP_NOTIFICATION_LEVEL`:
 make reconfigure var=BACKUP_NOTIFICATION_LEVEL=info
 ```
 
+## Logging
+
+`BACKUP_LOG_LEVEL` sets the verbosity of the backup container: `debug`,
+`info`, `warn` or `error` (default `info`). At `info` the container logs
+when each phase starts (collecting files, creating the archive,
+encrypting, uploading to each storage backend, pruning, and cleanup), and
+logs archive progress every 10 seconds with the completed and total file
+counts, so a long backup does not look hung. There are no per-file logs.
+
+To make the log quieter, or to keep only warnings and errors:
+
+```
+make reconfigure var=BACKUP_LOG_LEVEL=warn
+```
+
 ## Install
 
 ```
