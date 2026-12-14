@@ -54,7 +54,6 @@ services:
       - postgres_dump:/dumps
     restart: "unless-stopped"
     labels:
-      - "backup-volume.stop-during-backup=true"
       ## Dump the database before the archive so backup-volume never has to
       ## tar a live PGDATA directory. Back up peertube_postgres_dump instead
       ## of the raw peertube_postgres volume.
@@ -65,8 +64,7 @@ services:
     volumes:
       - redis:/data
     restart: "unless-stopped"
-    labels:
-      - "backup-volume.stop-during-backup=true"
+    labels: []
 
   postfix:
     image: ${PEERTUBE_POSTFIX_IMAGE}

@@ -15,7 +15,6 @@ services:
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
     labels:
-      - "backup-volume.stop-during-backup=true"
       ## Dump the database before the archive so backup-volume never has to
       ## tar a live PGDATA directory. Back up nextcloud_postgres_dump instead
       ## of the raw nextcloud_postgres volume.
@@ -49,8 +48,7 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    labels:
-      - "backup-volume.stop-during-backup=true"
+    labels: []
 
   app:
     build:

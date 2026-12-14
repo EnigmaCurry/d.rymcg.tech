@@ -58,8 +58,7 @@ services:
       ALLOW_EMPTY_PASSWORD: "yes"
     volumes:
       - "redis:/data"
-    labels:
-      - "backup-volume.stop-during-backup=true"
+    labels: []
 
       
   postgres:
@@ -75,7 +74,6 @@ services:
       - postgres:/var/lib/postgresql/data
       - postgres_dump:/dumps
     labels:
-      - "backup-volume.stop-during-backup=true"
       ## Dump the database before the archive so backup-volume never has to
       ## tar a live PGDATA directory. Back up nginx_postgres_dump instead of
       ## the raw nginx_postgres volume.

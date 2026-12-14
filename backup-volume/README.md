@@ -168,6 +168,11 @@ When selecting volumes, include the project's dump volume in
 `BACKUP_VOLUMES` and do **not** include its raw database data volume. Raw
 database files are not safe to copy while the database is running.
 
+The database containers are not labeled `backup-volume.stop-during-backup`:
+the dump is taken while they keep running, so a backup no longer bounces
+them. Containers whose raw file data still needs a quiescent copy (application
+volumes, and the SQLite apps below) are still stopped during a backup.
+
 Volume names in the tables below are for the default instance. A non-default
 instance inserts `_<instance>` after the project name. For example, the
 wordpress `db_dump` volume is `wordpress_db_dump` for `default` and

@@ -135,7 +135,6 @@ services:
       - MARIADB_PASSWORD=${PHOTOPRISM_DATABASE_PASSWORD}
       - MARIADB_ROOT_PASSWORD=${PHOTOPRISM_DATABASE_PASSWORD}
     labels:
-      - "backup-volume.stop-during-backup=true"
       ## Dump the database before the archive so backup-volume never has to
       ## tar live InnoDB files. Back up photoprism_photoprism-mariadb-dump
       ## instead of the raw photoprism_photoprism-mariadb volume.

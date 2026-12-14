@@ -20,7 +20,6 @@ services:
       interval: 10s
       start_period: 1m
     labels:
-      - "backup-volume.stop-during-backup=true"
       ## Dump the database before the archive so backup-volume never has to
       ## tar a live PGDATA directory. Back up plausible_db_dump instead of
       ## the raw plausible_db volume.
@@ -48,7 +47,6 @@ services:
       interval: 10s
       start_period: 1m
     labels:
-      - "backup-volume.stop-during-backup=true"
       ## Back up a ClickHouse native archive of the events database instead
       ## of the raw events_db volume. The script writes to the backups disk
       ## defined in clickhouse/backups.xml, mounted at /dumps.

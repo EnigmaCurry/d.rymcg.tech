@@ -43,7 +43,6 @@ services:
       - mysql_data:/var/lib/mysql
       - mysql_dump:/dumps
     labels:
-      - "backup-volume.stop-during-backup=true"
       ## Dump the database before the archive so backup-volume never has to
       ## tar live InnoDB files. Back up yourls_mysql_dump instead of the raw
       ## yourls_mysql_data volume.

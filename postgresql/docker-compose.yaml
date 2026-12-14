@@ -47,7 +47,6 @@ services:
       - ${POSTGRES_EXTERNAL_TCP_PORT}:5432
     command: postgres -c 'config_file=/etc/postgresql/postgresql.conf'
     labels:
-      - "backup-volume.stop-during-backup=true"
       ## Dump every database in this server before the archive so
       ## backup-volume never has to tar a live PGDATA directory. pg_dumpall
       ## includes all databases plus roles/globals, so extra databases (for
