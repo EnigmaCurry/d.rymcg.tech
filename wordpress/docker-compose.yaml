@@ -20,7 +20,6 @@ services:
       MARIADB_USER: ${WORDPRESS_DB_USER}
       MARIADB_PASSWORD: ${WORDPRESS_DB_PASSWORD}
     labels:
-      - "backup-volume.stop-during-backup=true"
       ## Dump the database before the archive so backup-volume never has to
       ## tar live InnoDB files. Back up the `db_dump` volume (for example
       ## wordpress_db_dump) instead of the raw `db_data` volume.

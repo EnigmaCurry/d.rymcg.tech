@@ -155,7 +155,6 @@ services:
       secrets-init:
         condition: service_completed_successfully
     labels:
-      - "backup-volume.stop-during-backup=true"
       ## Dump the database before the archive so backup-volume never has to
       ## tar a live PGDATA directory. Back up pl-mail_database_dump instead
       ## of the raw pl-mail_database_data volume.

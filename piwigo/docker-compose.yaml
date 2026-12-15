@@ -16,7 +16,6 @@ services:
       - mariadb:/var/lib/mysql
       - mariadb_dump:/dumps
     labels:
-      - "backup-volume.stop-during-backup=true"
       ## Dump the database before the archive so backup-volume never has to
       ## tar live InnoDB files. Back up piwigo_mariadb_dump instead of the raw
       ## piwigo_mariadb volume.

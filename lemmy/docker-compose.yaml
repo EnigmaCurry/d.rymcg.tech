@@ -165,7 +165,6 @@ services:
     restart: unless-stopped
     logging: *default-logging
     labels:
-      - "backup-volume.stop-during-backup=true"
       ## Dump the database before the archive so backup-volume never has to
       ## tar a live PGDATA directory. The dump is written to the
       ## lemmy-postgres-dump volume, which is what should be in BACKUP_VOLUMES.
