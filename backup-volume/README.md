@@ -317,6 +317,25 @@ docker ps -a --filter label=backup-volume.stop-during-backup=true --filter statu
 docker start <id>
 ```
 
+## Waiting for restarted containers
+
+When a backup stops labeled containers, it restarts them before copying the
+archive to storage. Some services need time after starting before they can
+serve requests. If a labeled container defines a Docker healthcheck,
+`backup-volume` waits for it to report `healthy` before starting the copy
+phase, up to `BACKUP_RESTART_READY_TIMEOUT` (default `2m`; set `0s` to
+disable the wait). On timeout it logs which containers are not ready and
+continues, so an unrelated unhealthy service does not discard the archive.
+
+Containers without a healthcheck are only waited on until Docker reports them
+running. Give a local service that is also a backup destination a readiness
+healthcheck. The `minio` service uses `/minio/health/ready`, so a backup that
+stops and restarts MinIO waits for it to become ready before uploading.
+
+```
+make reconfigure var=BACKUP_RESTART_READY_TIMEOUT=2m
+```
+
 ## Logging
 
 `BACKUP_LOG_LEVEL` sets the verbosity of the backup container: `debug`,
