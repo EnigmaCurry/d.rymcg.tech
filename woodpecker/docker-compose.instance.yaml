@@ -6,6 +6,7 @@
 
 #! ### Standard project vars:
 #@ load("@ytt:data", "data")
+#@ traefik_plugins = getattr(data.values, "traefik_plugins", "true") == "true"
 #@ project = data.values.project
 #@ instance = data.values.instance
 #@ context = data.values.context
@@ -35,6 +36,9 @@ services:
       - "traefik.http.services.(@= router @).loadbalancer.server.port=8000"
       - "traefik.http.routers.(@= router @).service=(@= router @)"
       #! Apply all middlewares (do this at the end!)
+      #@ if traefik_plugins and "forward-auth@docker" not in server_enabled_middlewares and "strip-oauth2-cookie@file" not in server_enabled_middlewares:
+      #@   server_enabled_middlewares.append("strip-oauth2-cookie@file")
+      #@ end
       - "traefik.http.routers.(@= router @).middlewares=(@= ','.join(server_enabled_middlewares) @)"
 
       #! 'grpc_router'
@@ -47,4 +51,7 @@ services:
       - "traefik.http.services.(@= grpc_router @).loadbalancer.server.scheme=h2c"
       - "traefik.http.routers.(@= grpc_router @).service=(@= grpc_router @)"
       #! Apply all middlewares (do this at the end!)
+      #@ if traefik_plugins and "forward-auth@docker" not in grpc_enabled_middlewares and "strip-oauth2-cookie@file" not in grpc_enabled_middlewares:
+      #@   grpc_enabled_middlewares.append("strip-oauth2-cookie@file")
+      #@ end
       - "traefik.http.routers.(@= grpc_router @).middlewares=(@= ','.join(grpc_enabled_middlewares) @)"

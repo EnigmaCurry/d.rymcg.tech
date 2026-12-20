@@ -6,6 +6,7 @@
 
 #! ### Standard project vars:
 #@ load("@ytt:data", "data")
+#@ traefik_plugins = getattr(data.values, "traefik_plugins", "true") == "true"
 #@ project = data.values.project
 #@ instance = data.values.instance
 #@ context = data.values.context
@@ -48,6 +49,9 @@ services:
 
       - "traefik.http.services.(@= router @).loadbalancer.server.port=9000"
 
+      #@ if traefik_plugins and "strip-oauth2-cookie@file" not in enabled_middlewares:
+      #@   enabled_middlewares.append("strip-oauth2-cookie@file")
+      #@ end
       - "traefik.http.routers.(@= router @).middlewares=(@= ','.join(enabled_middlewares) @)"
 
       #! Admin UI and the small /api/v3/admin surface (version, system,
@@ -59,7 +63,11 @@ services:
       - "traefik.http.routers.(@= admin_router @).priority=200"
       - "traefik.http.routers.(@= admin_router @).service=(@= router @)"
       - "traefik.http.middlewares.(@= admin_router @)-ipallowlist.ipallowlist.sourcerange=(@= admin_ip_sourcerange @)"
-      - "traefik.http.routers.(@= admin_router @).middlewares=(@= router @)-ipallowlist,(@= admin_router @)-ipallowlist"
+      #@ admin_middlewares = "{}-ipallowlist,{}-ipallowlist".format(router, admin_router)
+      #@ if traefik_plugins:
+      #@   admin_middlewares = admin_middlewares + ",strip-oauth2-cookie@file"
+      #@ end
+      - "traefik.http.routers.(@= admin_router @).middlewares=(@= admin_middlewares @)"
 
       #@ if homepage_labels_enable:
       - homepage.group=(@= homepage_group_authentik @)

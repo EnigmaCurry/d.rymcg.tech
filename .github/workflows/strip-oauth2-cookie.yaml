@@ -23,5 +23,19 @@ jobs:
         with:
           go-version: "1.22"
 
+      - name: Install ytt
+        run: |
+          set -euo pipefail
+          version="$(jq -r '.dependencies.ytt.version' .tools.lock.json)"
+          ytt_sha256="c047bd7084beea2b4a585b13148d7c1084ee6c4aee8a68592fc8ed7d75ecebc5"
+          dest="${RUNNER_TEMP}/ytt-linux-amd64"
+          mkdir -p "${RUNNER_TEMP}/bin"
+          curl -fsSL -o "${dest}" \
+            "https://github.com/vmware-tanzu/carvel-ytt/releases/download/v${version}/ytt-linux-amd64"
+          printf '%s  %s\n' "${ytt_sha256}" "${dest}" | sha256sum -c -
+          install -m 0755 "${dest}" "${RUNNER_TEMP}/bin/ytt"
+          echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
+          "${RUNNER_TEMP}/bin/ytt" version
+
       - name: Unit-test cookie stripping and compose wiring
         run: oauth2-proxy/forward-auth-cookie-strip_test.sh

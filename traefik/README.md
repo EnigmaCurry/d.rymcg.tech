@@ -362,10 +362,14 @@ This configuration has builtin support for the following plugins:
    (`traefik/plugins/strip-oauth2-cookie`). After
    [oauth2-proxy](../oauth2-proxy) forward-auth accepts a request, it
    removes the `_oauth2_proxy` session cookie and `_oauth2_proxy_*`
-   split cookies before Traefik forwards the request to the app. It
-   loads whenever `TRAEFIK_PLUGINS=true`. Reinstall Traefik before
-   reinstalling oauth2-proxy so the plugin is present when
-   `forward-auth` becomes a chain that uses it.
+   split cookies before Traefik forwards the request to the app. When
+   `TRAEFIK_PLUGINS=true`, Traefik also defines
+   `strip-oauth2-cookie@file` so non-OAuth2 app routers can strip the
+   same cookies. The middleware uses
+   `TRAEFIK_STRIP_OAUTH2_COOKIE_NAME` (default `_oauth2_proxy`); set
+   that to match a custom `OAUTH2_PROXY_COOKIE_NAME`. Reinstall
+   Traefik before reinstalling oauth2-proxy or any non-OAuth2 app
+   whose router will name the new middleware.
  
 You can add third party plugins by modifying the
 [Dockerfile](Dockerfile), and follow the example of blockpath. You
@@ -812,6 +816,7 @@ Traefik [.env](.env-dist) file :
 | `TRAEFIK_MPD_ENTRYPOINT_PORT`              | Host TCP port to bind mpd entrypoint                                             | `6600`                                                   |
 | `TRAEFIK_NETWORK_MODE`                     | Bind Traefik to host or serivce container networking                             | `host`,`wireguard`,`wireguard-client`                    |
 | `TRAEFIK_PLUGINS`                          | (bool) Enable Traefik plugins                                                    | `true`,`false`                                           |
+| `TRAEFIK_STRIP_OAUTH2_COOKIE_NAME`         | Cookie name stripped by `strip-oauth2-cookie@file`; must match `OAUTH2_PROXY_COOKIE_NAME` | `_oauth2_proxy`                                  |
 | `TRAEFIK_PLUGIN_BLOCKPATH`                 | (bool) Enable BlockPath plugin                                                   | `true`,`false`                                           |
 | `TRAEFIK_PLUGIN_MAXMIND_GEOIP`             | (bool) Enable GeoIP plugin                                                       | `false`, `true`                                          |
 | `TRAEFIK_REDIS_ENTRYPOINT_ENABLED`         | (bool) Enable redis  entrypoint                                                  |                                                          |

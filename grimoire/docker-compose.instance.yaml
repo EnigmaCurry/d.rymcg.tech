@@ -6,6 +6,7 @@
 
 #! ### Standard project vars:
 #@ load("@ytt:data", "data")
+#@ traefik_plugins = getattr(data.values, "traefik_plugins", "true") == "true"
 #@ project = data.values.project
 #@ instance = data.values.instance
 #@ context = data.values.context
@@ -91,6 +92,9 @@ services:
       - "traefik.http.services.(@= router @).loadbalancer.server.port=3210"
 
       #! Apply all middlewares (do this at the end!)
+      #@ if traefik_plugins and "forward-auth@docker" not in enabled_middlewares and "strip-oauth2-cookie@file" not in enabled_middlewares:
+      #@   enabled_middlewares.append("strip-oauth2-cookie@file")
+      #@ end
       - "traefik.http.routers.(@= router @).middlewares=(@= ','.join(enabled_middlewares) @)"
       #@ if enable_oauth2:
       #@ browser_router = "{}-browser".format(router)
@@ -149,7 +153,11 @@ services:
       - "traefik.http.routers.(@= mcp_router @).priority=1000"
       - "traefik.http.routers.(@= mcp_router @).entrypoints=(@= traefik_entrypoint @)"
       - "traefik.http.routers.(@= mcp_router @).service=(@= router @)"
-      - "traefik.http.routers.(@= mcp_router @).middlewares=(@= router @)-ipallowlist"
+      #@ mcp_middlewares = "{}-ipallowlist".format(router)
+      #@ if traefik_plugins:
+      #@   mcp_middlewares = mcp_middlewares + ",strip-oauth2-cookie@file"
+      #@ end
+      - "traefik.http.routers.(@= mcp_router @).middlewares=(@= mcp_middlewares @)"
       #@ if enable_mtls_auth:
       - "traefik.http.routers.(@= mcp_router @).tls.options=step_ca_mTLS@file"
       #@ end

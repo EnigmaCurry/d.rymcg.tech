@@ -6,6 +6,7 @@
 
 #! ### Standard project vars:
 #@ load("@ytt:data", "data")
+#@ traefik_plugins = getattr(data.values, "traefik_plugins", "true") == "true"
 #@ project = data.values.project
 #@ instance = data.values.instance
 #@ context = data.values.context
@@ -76,6 +77,9 @@ services:
       - "traefik.http.routers.(@= router @).service=(@= router @)"
 
       #! Apply all middlewares (do this at the end!)
+      #@ if traefik_plugins and "forward-auth@docker" not in enabled_middlewares and "strip-oauth2-cookie@file" not in enabled_middlewares:
+      #@   enabled_middlewares.append("strip-oauth2-cookie@file")
+      #@ end
       - "traefik.http.routers.(@= router @).middlewares=(@= ','.join(enabled_middlewares) @)"
 
       #@ if enable_public:
@@ -85,7 +89,11 @@ services:
       - "traefik.http.routers.(@= router_public @).priority=100"
       - "traefik.http.routers.(@= router_public @).entrypoints=websecure"
       - "traefik.http.routers.(@= router_public @).service=(@= router @)"
-      - "traefik.http.routers.(@= router_public @).middlewares=(@= router @)-ipallowlist"
+      #@ public_middlewares = "{}-ipallowlist".format(router)
+      #@ if traefik_plugins:
+      #@   public_middlewares = public_middlewares + ",strip-oauth2-cookie@file"
+      #@ end
+      - "traefik.http.routers.(@= router_public @).middlewares=(@= public_middlewares @)"
       #@ end
 
       #@ if enable_pull_auth and not enable_public:
@@ -121,6 +129,9 @@ services:
         #@ pull_middlewares.append("mtls-header@file")
       #@ end
 
+      #@ if traefik_plugins and "strip-oauth2-cookie@file" not in pull_middlewares:
+      #@   pull_middlewares.append("strip-oauth2-cookie@file")
+      #@ end
       - "traefik.http.routers.(@= router_pull @).middlewares=(@= ','.join(pull_middlewares) @)"
       #@ end
 

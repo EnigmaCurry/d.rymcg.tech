@@ -32,8 +32,13 @@ grep -q 'plugins/strip-oauth2-cookie' "${ROOT}/traefik/traefik/Dockerfile" \
     || fail "Traefik image must copy the vendored cookie-strip plugin"
 grep -q 'check-traefik-stripoauth2cookie.sh' Makefile \
     || fail "install-hook-pre must check Traefik for stripoauth2cookie"
+test -f "${ROOT}/traefik/config/config-template/strip-oauth2-cookie.yml" \
+    || fail "Traefik file provider must define strip-oauth2-cookie"
+grep -q 'TRAEFIK_STRIP_OAUTH2_COOKIE_NAME' "${ROOT}/traefik/.env-dist" \
+    || fail "Traefik .env-dist must document the cookie name used by @file stripping"
 
 bash "${ROOT}/traefik/traefik/plugins/strip-oauth2-cookie/plugin_test.sh"
 bash ./check-traefik-stripoauth2cookie_test.sh
+bash ./strip-oauth2-cookie-routers_test.sh
 
 echo "ok"
