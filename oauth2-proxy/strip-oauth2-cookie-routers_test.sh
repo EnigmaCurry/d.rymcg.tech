@@ -73,6 +73,16 @@ file_on=$(ytt -f "${ROOT}/traefik/config/config-template/strip-oauth2-cookie.yml
     --data-value plugins=true --data-value strip_oauth2_cookie_name=_oauth2_proxy)
 printf '%s\n' "${file_on}" | grep -q 'cookieName: _oauth2_proxy' \
     || fail "Traefik file provider should define the strip plugin when plugins are enabled"
+printf '%s\n' "${file_on}" | grep -q 'strip-oauth2-cookie-probe:' \
+    || fail "file provider should define the cookie-strip probe router"
+printf '%s\n' "${file_on}" | grep -q 'Path(`/strip-oauth2-cookie-probe`)' \
+    || fail "cookie-strip probe should match /strip-oauth2-cookie-probe"
+printf '%s\n' "${file_on}" | grep -q 'ping@internal' \
+    || fail "cookie-strip probe should use ping@internal"
+grep -q 'dashboard_entrypoint_enabled == "true"' "${ROOT}/traefik/config/traefik.yml" \
+    || fail "Traefik API should stay behind the dashboard entrypoint flag"
+grep -A3 'dashboard_entrypoint_enabled == "true"' "${ROOT}/traefik/config/traefik.yml" | grep -q '^api:' \
+    || fail "Traefik API should be enabled only with the dashboard entrypoint"
 file_off=$(ytt -f "${ROOT}/traefik/config/config-template/strip-oauth2-cookie.yml" \
     --data-value plugins=false --data-value strip_oauth2_cookie_name=_oauth2_proxy)
 printf '%s\n' "${file_off}" | grep -q 'strip-oauth2-cookie:' \
@@ -81,6 +91,12 @@ printf '%s\n' "${file_off}" | grep -q 'stripoauth2cookie' \
     && fail "TRAEFIK_PLUGINS=false must not load the strip plugin"
 printf '%s\n' "${file_off}" | grep -q 'headers:' \
     || fail "TRAEFIK_PLUGINS=false should define a no-op headers middleware"
+printf '%s\n' "${file_off}" | grep -q 'X-Drt-Strip-Oauth2-Cookie:' \
+    || fail "TRAEFIK_PLUGINS=false no-op must use a headers field Traefik accepts"
+printf '%s\n' "${file_off}" | grep -q 'customRequestHeaders: {}' \
+    && fail "TRAEFIK_PLUGINS=false must not use an empty customRequestHeaders map"
+printf '%s\n' "${file_off}" | grep -q 'strip-oauth2-cookie-probe:' \
+    || fail "TRAEFIK_PLUGINS=false should still define the cookie-strip probe router"
 
 custom=$(ytt -f "${ROOT}/traefik/config/config-template/strip-oauth2-cookie.yml" \
     --data-value plugins=true --data-value strip_oauth2_cookie_name=custom_session)

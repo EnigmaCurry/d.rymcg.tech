@@ -402,6 +402,14 @@ openssl x509 -req -in "${D}/certs/client.csr" -CA "${D}/certs/ca.crt" -CAkey "${
 ## is what is under test, not a missing plugin.
 cat > "${D}/dynamic/tls.yml" << 'EOF'
 http:
+  routers:
+    strip-oauth2-cookie-probe:
+      entryPoints:
+        - traefik
+      rule: Path(`/strip-oauth2-cookie-probe`)
+      service: ping@internal
+      middlewares:
+        - strip-oauth2-cookie@file
   middlewares:
     mtls-header:
       headers:
@@ -435,6 +443,8 @@ entryPoints:
     address: ":443"
     http:
       tls: {}
+  traefik:
+    address: "127.0.0.1:8080"
 providers:
   docker:
     exposedByDefault: false
@@ -572,6 +582,15 @@ wait_ready() {
 }
 
 wait_ready
+
+probe_code=$(docker compose -p oauth2live exec -T traefik \
+    wget -q -O /dev/null -S "http://127.0.0.1:8080/strip-oauth2-cookie-probe" 2>&1 \
+    | awk '/HTTP\// { print $2; exit }' || true)
+if [[ "${probe_code}" == "200" ]]; then
+    check live-strip-oauth2-cookie-probe 1 "probe returned HTTP 200"
+else
+    check live-strip-oauth2-cookie-probe 0 "probe returned HTTP ${probe_code:-none}"
+fi
 
 auth_challenge() {
     ## 1 when this response is forward-auth or a login redirect

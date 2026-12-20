@@ -266,8 +266,10 @@ itself needs the cookie on the auth subrequest.
 `OAUTH2_PROXY_COOKIE_NAME` and `TRAEFIK_STRIP_OAUTH2_COOKIE_NAME`
 must be the same value. Traefik cannot read oauth2-proxy's env file.
 If you change the cookie name, set both variables and reinstall
-Traefik and oauth2-proxy. `make oauth2-proxy install` refuses a
-mismatch.
+Traefik and oauth2-proxy. `make oauth2-proxy install` reads
+`cookieName` from the running Traefik file-provider config and
+refuses a mismatch, including when the env files on disk were
+changed without reinstalling Traefik.
 
 Stripping cannot cover every host that receives the cookie. TCP and
 TLS-passthrough routers never expose HTTP headers to Traefik, so

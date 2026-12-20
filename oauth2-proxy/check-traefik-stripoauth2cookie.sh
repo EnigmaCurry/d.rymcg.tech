@@ -78,8 +78,21 @@ if [[ -z "${dynamic}" ]] || ! printf '%s\n' "${dynamic}" | grep -q 'strip-oauth2
     fail "Traefik file provider does not define strip-oauth2-cookie"
 fi
 
-# One cookie name: oauth2-proxy and Traefik must agree. Traefik cannot
-# read oauth2-proxy's env file, so a custom name has to be set in both.
+# One cookie name: oauth2-proxy and the running Traefik config must agree.
+# Prefer cookieName from the generated file-provider config so a stale
+# Traefik install is caught even when the env files on disk already match.
+live_cookie=$(printf '%s\n' "${dynamic}" | awk '
+    $1 == "cookieName:" {
+        name=$2
+        gsub(/"/, "", name)
+        print name
+        exit
+    }
+')
+if [[ -z "${live_cookie}" ]]; then
+    fail "Traefik file provider does not set stripoauth2cookie cookieName"
+fi
+
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 DOCKER_CONTEXT=$(docker context show 2>/dev/null || true)
 if [[ -n "${DOCKER_CONTEXT}" ]]; then
@@ -90,13 +103,18 @@ if [[ -n "${DOCKER_CONTEXT}" ]]; then
         oauth_env="${ROOT_DIR}/oauth2-proxy/.env_${DOCKER_CONTEXT}_default"
         traefik_env="${ROOT_DIR}/traefik/.env_${DOCKER_CONTEXT}_default"
     fi
-    if [[ -f "${oauth_env}" && -f "${traefik_env}" ]]; then
-        oauth_name=$("${ROOT_DIR}/_scripts/dotenv" -f "${oauth_env}" get OAUTH2_PROXY_COOKIE_NAME 2>/dev/null || true)
+    if [[ -f "${traefik_env}" ]]; then
         traefik_name=$("${ROOT_DIR}/_scripts/dotenv" -f "${traefik_env}" get TRAEFIK_STRIP_OAUTH2_COOKIE_NAME 2>/dev/null || true)
-        [[ -n "${oauth_name}" ]] || oauth_name=_oauth2_proxy
         [[ -n "${traefik_name}" ]] || traefik_name=_oauth2_proxy
-        if [[ "${oauth_name}" != "${traefik_name}" ]]; then
-            fail "OAUTH2_PROXY_COOKIE_NAME (${oauth_name}) does not match TRAEFIK_STRIP_OAUTH2_COOKIE_NAME (${traefik_name})"
+        if [[ "${traefik_name}" != "${live_cookie}" ]]; then
+            fail "TRAEFIK_STRIP_OAUTH2_COOKIE_NAME (${traefik_name}) does not match the running Traefik cookieName (${live_cookie}). Reinstall Traefik"
+        fi
+    fi
+    if [[ -f "${oauth_env}" ]]; then
+        oauth_name=$("${ROOT_DIR}/_scripts/dotenv" -f "${oauth_env}" get OAUTH2_PROXY_COOKIE_NAME 2>/dev/null || true)
+        [[ -n "${oauth_name}" ]] || oauth_name=_oauth2_proxy
+        if [[ "${oauth_name}" != "${live_cookie}" ]]; then
+            fail "OAUTH2_PROXY_COOKIE_NAME (${oauth_name}) does not match the running Traefik cookieName (${live_cookie})"
         fi
     fi
 fi

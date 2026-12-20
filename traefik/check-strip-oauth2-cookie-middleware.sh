@@ -1,20 +1,25 @@
 #!/bin/bash
-# After Traefik starts, confirm strip-oauth2-cookie@file is enabled.
+# After Traefik starts, confirm strip-oauth2-cookie@file loaded.
 # A plugin load failure disables every plugin, and every HTTP app router
 # names this middleware, so a missing or disabled middleware takes the
 # apps down.
 #
+# The file provider defines strip-oauth2-cookie-probe on the localhost-only
+# traefik entrypoint. That router references the middleware, so Traefik
+# evaluates it even before any app is reinstalled. HTTP 200 from
+# /strip-oauth2-cookie-probe means the middleware loaded. This does not
+# use the Traefik API, api.insecure, or the dashboard.
+#
 # The Traefik image includes curl, the same client the container
-# healthcheck uses for /ping. The API is queried from inside the
-# Traefik container on the localhost-only traefik entrypoint. This does
-# not enable api.insecure or publish the API.
+# healthcheck uses for /ping. The probe is requested from inside the
+# Traefik container at the traefik entrypoint's configured address.
 #
 # Usage: ./check-strip-oauth2-cookie-middleware.sh
 
 set -euo pipefail
 
 CONFIG_FILE="/data/config/traefik.yml"
-API_PATH="/api/http/middlewares/strip-oauth2-cookie@file"
+PROBE_PATH="/strip-oauth2-cookie-probe"
 ATTEMPTS="${TRAEFIK_STRIP_CHECK_ATTEMPTS:-15}"
 SLEEP_SECS="${TRAEFIK_STRIP_CHECK_SLEEP:-2}"
 
@@ -23,6 +28,10 @@ fail() {
     echo "Every HTTP app router references strip-oauth2-cookie@file." >&2
     echo "If a Traefik plugin failed to load, Traefik disables all plugins and those routers break." >&2
     echo "Fix the plugin error, or set TRAEFIK_PLUGINS=false and reinstall Traefik." >&2
+    if [[ -n "${container:-}" ]]; then
+        echo "Recent Traefik logs:" >&2
+        docker logs --tail 40 "${container}" >&2 || true
+    fi
     exit 1
 }
 
@@ -62,77 +71,64 @@ if [[ -z "${static}" ]]; then
     fail "could not read ${CONFIG_FILE} from Traefik container ${container}"
 fi
 
-if ! printf '%s\n' "${static}" | grep -q '^api:'; then
-    fail "Traefik API is not enabled in ${CONFIG_FILE}. Reinstall Traefik so the localhost API can report middleware status"
+if ! printf '%s\n' "${static}" | grep -q '^ping:'; then
+    fail "Traefik ping is not enabled in ${CONFIG_FILE}. The cookie-strip probe uses ping@internal"
 fi
 
-api_port=8080
-port_line=$(printf '%s\n' "${static}" | awk '
+entrypoint_addr=$(printf '%s\n' "${static}" | awk '
     $1 == "traefik:" { in_traefik=1; next }
     in_traefik && $1 == "address:" {
         addr=$2
         gsub(/"/, "", addr)
-        sub(/.*:/, "", addr)
         print addr
         exit
     }
     in_traefik && $1 ~ /^[a-z]/ && $1 != "address:" && $1 != "http:" { exit }
 ')
-if [[ -n "${port_line}" ]]; then
-    api_port="${port_line}"
+if [[ -z "${entrypoint_addr}" ]]; then
+    fail "Traefik entrypoint address is missing from ${CONFIG_FILE}"
 fi
 
-auth_header=""
-if printf '%s\n' "${static}" | grep -q 'dashboard: true'; then
-    pw_json="passwords.json"
-    if [[ -n "${DRT_ENV_DIR:-}" && -f "${DRT_ENV_DIR}/traefik/passwords.json" ]]; then
-        pw_json="${DRT_ENV_DIR}/traefik/passwords.json"
-    fi
-    if [[ -f "${pw_json}" ]] && command -v jq >/dev/null 2>&1; then
-        context=$(docker context show 2>/dev/null || true)
-        user=$(jq -r --arg c "${context}_default" '.[$c][0].username // empty' "${pw_json}" 2>/dev/null || true)
-        pass=$(jq -r --arg c "${context}_default" '.[$c][0].password // empty' "${pw_json}" 2>/dev/null || true)
-        if [[ -n "${user}" && -n "${pass}" ]]; then
-            auth_header="Authorization: Basic $(printf '%s' "${user}:${pass}" | base64 | tr -d '\n')"
-        fi
-    fi
+entrypoint_host=""
+entrypoint_port=""
+if [[ "${entrypoint_addr}" =~ ^\[([^]]+)\]:([0-9]+)$ ]]; then
+    entrypoint_host="${BASH_REMATCH[1]}"
+    entrypoint_port="${BASH_REMATCH[2]}"
+elif [[ "${entrypoint_addr}" =~ ^([^:]+):([0-9]+)$ ]]; then
+    entrypoint_host="${BASH_REMATCH[1]}"
+    entrypoint_port="${BASH_REMATCH[2]}"
+else
+    fail "could not parse Traefik entrypoint address '${entrypoint_addr}'"
 fi
 
-fetch_middleware() {
-    if ! docker exec "${container}" command -v curl >/dev/null 2>&1; then
-        fail "Traefik container ${container} has no curl, so middleware status cannot be read from the localhost API"
-    fi
-    if [[ -n "${auth_header}" ]]; then
-        docker exec "${container}" curl -fsS --max-time 5 -H "${auth_header}" \
-            "http://127.0.0.1:${api_port}${API_PATH}"
-    else
-        docker exec "${container}" curl -fsS --max-time 5 \
-            "http://127.0.0.1:${api_port}${API_PATH}"
-    fi
-}
+if [[ "${entrypoint_host}" == *:* ]]; then
+    probe_url="http://[${entrypoint_host}]:${entrypoint_port}${PROBE_PATH}"
+else
+    probe_url="http://${entrypoint_host}:${entrypoint_port}${PROBE_PATH}"
+fi
 
-body=""
+if ! docker exec "${container}" curl --version >/dev/null 2>&1; then
+    fail "Traefik container ${container} has no curl, so ${PROBE_PATH} cannot be requested"
+fi
+
+errfile=$(mktemp)
+trap 'rm -f "${errfile}"' EXIT
+
+status=""
 last_error=""
 for _ in $(seq 1 "${ATTEMPTS}"); do
-    if body=$(fetch_middleware 2>/tmp/traefik-strip-api.err); then
-        break
+    if status=$(docker exec "${container}" curl -sS --max-time 5 -o /dev/null -w '%{http_code}' \
+        "${probe_url}" 2>"${errfile}"); then
+        if [[ "${status}" == "200" ]]; then
+            echo "Traefik middleware strip-oauth2-cookie@file is enabled"
+            exit 0
+        fi
+        last_error="HTTP ${status}"
+    else
+        last_error=$(tr '\n' ' ' < "${errfile}")
+        status=""
     fi
-    last_error=$(cat /tmp/traefik-strip-api.err 2>/dev/null || true)
-    body=""
     sleep "${SLEEP_SECS}"
 done
-rm -f /tmp/traefik-strip-api.err
 
-if [[ -z "${body}" ]]; then
-    if printf '%s\n' "${static}" | grep -q 'dashboard: true' && [[ -z "${auth_header}" ]]; then
-        fail "Traefik dashboard auth is enabled, and the saved dashboard password is not available, so the API check could not read middleware status. ${last_error}"
-    fi
-    fail "Traefik API did not return strip-oauth2-cookie@file after startup. ${last_error}"
-fi
-
-status=$(printf '%s\n' "${body}" | sed -n 's/.*"status"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
-if [[ "${status}" != "enabled" ]]; then
-    fail "strip-oauth2-cookie@file status is '${status:-missing}': ${body}"
-fi
-
-echo "Traefik middleware strip-oauth2-cookie@file is enabled"
+fail "Traefik probe ${probe_url} did not return HTTP 200 after startup (${last_error:-no response})"

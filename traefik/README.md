@@ -378,10 +378,12 @@ This configuration has builtin support for the following plugins:
    any Traefik plugin load failure disables plugins and breaks those
    HTTP routers until the plugin error is fixed, or
    `TRAEFIK_PLUGINS=false` is set and Traefik is reinstalled.
-   `make traefik install` queries the localhost Traefik API and fails
-   if that middleware is missing or not enabled. The API stays on the
-   localhost-only `traefik` entrypoint; `api.insecure` is not used.
-   The dashboard UI remains optional.
+   `make traefik install` requests `/strip-oauth2-cookie-probe` on the
+   localhost-only `traefik` entrypoint and fails unless that probe
+   returns HTTP 200. The probe router always references
+   `strip-oauth2-cookie@file`, so a plugin load failure is visible on
+   the first Traefik install, before any app router uses the
+   middleware. The dashboard UI and the Traefik API stay optional.
  
 You can add third party plugins by modifying the
 [Dockerfile](Dockerfile), and follow the example of blockpath. You

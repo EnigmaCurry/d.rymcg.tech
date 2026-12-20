@@ -182,6 +182,27 @@ exit 1
 run_check | grep -q 'plugin is enabled' \
     || fail "enabled plugin should pass"
 
+mkdir -p "${tmp}/env/oauth2-proxy" "${tmp}/env/traefik"
+printf 'OAUTH2_PROXY_COOKIE_NAME=custom_session\n' > "${tmp}/env/oauth2-proxy/.env_testctx_default"
+printf 'TRAEFIK_STRIP_OAUTH2_COOKIE_NAME=_oauth2_proxy\n' > "${tmp}/env/traefik/.env_testctx_default"
+if DRT_ENV_DIR="${tmp}/env" run_check >"${tmp}/check-out" 2>"${tmp}/check-err"; then
+    fail "oauth2-proxy cookie name that differs from live Traefik cookieName should fail"
+fi
+grep -q 'does not match the running Traefik cookieName' "${tmp}/check-err" \
+    || fail "cookie mismatch should name the running Traefik cookieName"
+
+printf 'OAUTH2_PROXY_COOKIE_NAME=_oauth2_proxy\n' > "${tmp}/env/oauth2-proxy/.env_testctx_default"
+printf 'TRAEFIK_STRIP_OAUTH2_COOKIE_NAME=stale_name\n' > "${tmp}/env/traefik/.env_testctx_default"
+if DRT_ENV_DIR="${tmp}/env" run_check >"${tmp}/check-out" 2>"${tmp}/check-err"; then
+    fail "Traefik env cookie name that differs from the running config should fail"
+fi
+grep -q 'Reinstall Traefik' "${tmp}/check-err" \
+    || fail "stale Traefik cookie name should tell the operator to reinstall Traefik"
+
+printf 'TRAEFIK_STRIP_OAUTH2_COOKIE_NAME=_oauth2_proxy\n' > "${tmp}/env/traefik/.env_testctx_default"
+DRT_ENV_DIR="${tmp}/env" run_check | grep -q 'plugin is enabled' \
+    || fail "matching live cookieName should pass"
+
 write_docker '
 if [[ "$1" == "info" ]]; then
     exit 0
