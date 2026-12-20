@@ -76,6 +76,53 @@ If a run fails partway, run it again and give the same droplet name:
 it offers to resume on the existing droplet, and skips the droplet
 questions.
 
+### Non-interactive quick start
+
+`d droplet quick --help` lists every flag. `--yes` (or
+`--non-interactive`, or `YES=yes`) skips the prompts. `--name` and
+`--domain` are required. Other values come from flags, then
+`GUMDROP_QUICK_*` environment variables, then the same defaults as
+the wizard.
+
+```
+d droplet quick --yes \
+  --name myserver \
+  --domain example.com \
+  --region nyc2 \
+  --size s5-2vcpu-2gb \
+  --tls acmedns \
+  --whoami yes
+```
+
+Useful flags and env vars:
+
+| Flag | Env var | Default |
+| --- | --- | --- |
+| `--name` | `GUMDROP_QUICK_NAME` | (required with `--yes`) |
+| `--region` | `GUMDROP_QUICK_REGION` | `nyc2` |
+| `--size` | `GUMDROP_QUICK_SIZE` | `s-2vcpu-4gb` if offered in the region, otherwise the cheapest 2 GiB size |
+| `--image` | `GUMDROP_QUICK_IMAGE` | `debian-13-x64` |
+| `--domain` | `GUMDROP_QUICK_DOMAIN` | (required with `--yes`) |
+| `--subdomain` | `GUMDROP_QUICK_SUBDOMAIN` | droplet name |
+| `--tls` | `GUMDROP_QUICK_TLS` | `acmedns` (`dns`, `tls`, or `none`) |
+| `--whoami yes\|no` | `GUMDROP_QUICK_WHOAMI` | `yes` |
+| `--timezone` | `GUMDROP_QUICK_TIMEZONE` | host timezone or `Etc/UTC` |
+| `--ssh-key-id` | `GUMDROP_QUICK_SSH_KEY_ID` | a doctl key that is also in ssh-agent |
+| `--reuse` | `GUMDROP_QUICK_REUSE` | resume an existing droplet of this name |
+| `--dry-run` | `GUMDROP_QUICK_DRY_RUN` | print resolved options and exit |
+
+`--size` accepts any slug DigitalOcean currently offers in the chosen
+region, including `s5-*` names and disk variants such as
+`s5-2vcpu-2gb-30gb`. The interactive picker lists the live catalog
+for that region.
+
+`--tls dns` also needs `--do-token` / `GUMDROP_QUICK_DO_TOKEN`, or
+`--reuse-doctl-token`. Prefer a separate token with `domain:read` and
+`domain:update`.
+
+Without a terminal, interactive `d droplet quick` exits with a
+message on stderr. Pass `--yes` for an unattended run.
+
 ## Create a droplet
 
 ```

@@ -18,11 +18,22 @@ error(){ stderr "Error: $@"; }
 fault(){ test -n "$1" && error $1; stderr "Exiting."; exit 1; }
 cancel(){ stderr "Canceled."; exit 2; }
 exe() { (set -x; "$@"); }
+## Interactive prompts (ask, choose, script-wizard) need a terminal on stdin.
+require_tty() {
+    if [[ ! -t 0 ]]; then
+        error "Interactive prompt requires a terminal, but stdin is not a TTY."
+        error "Re-run in a terminal, or use a non-interactive flag such as --yes where the command supports it."
+        fault
+    fi
+}
 print_array(){ printf '%s\n' "$@"; }
 trim_trailing_whitespace() { sed -e 's/[[:space:]]*$//'; }
 trim_leading_whitespace() { sed -e 's/^[[:space:]]*//'; }
 trim_whitespace() { trim_leading_whitespace | trim_trailing_whitespace; }
-wizard() { if [[ -x "${BIN}/script-wizard" ]]; then ${BIN}/script-wizard "$@"; else script-wizard "$@"; fi; }
+wizard() {
+    require_tty
+    if [[ -x "${BIN}/script-wizard" ]]; then ${BIN}/script-wizard "$@"; else script-wizard "$@"; fi
+}
 check_var(){
     local __missing=false
     local __vars="$@"
@@ -76,6 +87,7 @@ pop_array() {
 
 ask() {
     ## Ask the user a question and set the given variable name with their answer
+    require_tty
     local __prompt="${1}"; local __var="${2}"; local __default="${3}"
     read -e -p "${__prompt}"$'\x0a: ' -i "${__default}" ${__var}
     export ${__var}
@@ -84,6 +96,7 @@ ask() {
 ask_no_blank() {
     ## Ask the user a question and set the given variable name with their answer
     ## If the answer is blank, repeat the question.
+    require_tty
     local __prompt="${1}"; local __var="${2}"; local __default="${3}"
     while true; do
         read -e -p "${__prompt}"$'\x0a: ' -i "${__default}" ${__var}
@@ -114,6 +127,7 @@ ask_echo_blank() {
 require_input() {
     ## require_input {PROMPT} {VAR} {DEFAULT}
     ## Read variable, set default if blank, error if still blank
+    require_tty
     test -z ${3} && dflt="" || dflt=" (${3})"
     read -e -p "$1$dflt: " $2
     eval $2=${!2:-${3}}
