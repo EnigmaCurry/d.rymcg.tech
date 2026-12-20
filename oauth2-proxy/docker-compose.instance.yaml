@@ -1,4 +1,4 @@
-#! Override for forward-auth's authResponseHeaders.
+#! Override for forward-auth-check's authResponseHeaders.
 #! `make override` / `make install` fills auth_response_headers from
 #! forward-auth-headers.sh. That list always includes the identity headers.
 #! It includes Authorization only when oauth2-proxy is configured to set
@@ -11,4 +11,4 @@
 services:
   oauth2-proxy:
     labels:
-      - "traefik.http.middlewares.forward-auth.forwardAuth.authResponseHeaders=(@= data.values.auth_response_headers @)"
+      - "traefik.http.middlewares.forward-auth-check.forwardAuth.authResponseHeaders=(@= data.values.auth_response_headers @)"

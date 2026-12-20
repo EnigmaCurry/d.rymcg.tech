@@ -47,8 +47,8 @@ headers_for() {
 assert_eq "$(bash ./forward-auth-headers.sh)" "${IDENTITY}" "no env file preserves client Authorization"
 assert_eq "$(headers_for /no/such/oauth2-env)" "${IDENTITY}" "missing env file preserves client Authorization"
 
-compose_label=$(grep -o 'forwardAuth.authResponseHeaders=[^"]*' docker-compose.yaml)
-assert_eq "${compose_label#forwardAuth.authResponseHeaders=}" "${IDENTITY}" "docker-compose.yaml default matches forward-auth-headers.sh"
+compose_label=$(grep -o 'forward-auth-check.forwardAuth.authResponseHeaders=[^"]*' docker-compose.yaml)
+assert_eq "${compose_label#forward-auth-check.forwardAuth.authResponseHeaders=}" "${IDENTITY}" "docker-compose.yaml default matches forward-auth-headers.sh"
 
 grep -q 'forward-auth-headers.sh' Makefile || fail "override-hook must call forward-auth-headers.sh"
 grep -F 'OAUTH2_PROXY_SET_AUTHORIZATION_HEADER=${OAUTH2_PROXY_SET_AUTHORIZATION_HEADER:-false}' docker-compose.yaml >/dev/null \

@@ -1,0 +1,9 @@
+displayName: Strip oauth2-proxy Cookie
+type: middleware
+import: github.com/enigmacurry/traefik-plugin-strip-oauth2-cookie
+basePkg: stripoauth2cookie
+
+summary: Remove the oauth2-proxy session cookie from requests forwarded to backends.
+
+testData:
+  cookieName: _oauth2_proxy

@@ -17,7 +17,12 @@ and `other-oidc` for any other issuer. An existing env with
 - Sits behind Traefik on a dedicated auth subdomain (default
   `auth.${ROOT_DOMAIN}`).
 - Registers a Traefik middleware named `forward-auth@docker` that guards
-  any app router it's applied to.
+  any app router it's applied to. That name is a chain: Traefik first
+  calls `/oauth2/auth`, then strips the oauth2-proxy session cookie
+  (`_oauth2_proxy` and `_oauth2_proxy_*`) before the request reaches
+  the app. Other cookies stay on the request. The public auth host
+  (`OAUTH2_PROXY_HOST`, `/oauth2/*`) is not on that chain, so login
+  and callback still receive the cookie.
 - On an unauthenticated browser navigation, redirects the user to the
   upstream OIDC provider to log in. Other clients receive `401`.
 - On success, sets a session cookie scoped to `.${ROOT_DOMAIN}` so a single
@@ -123,9 +128,9 @@ is the old Forgejo behavior: login works, and a set group matches nothing.
 
 Each app's ytt template renders the same routers:
 
-- The main router carries `forward-auth@docker` (the identity check) and,
-  only when a group is set, `<app>-oauth2` (the `headauth` check on
-  `X-Auth-Request-Groups`). An unauthenticated API, MCP, or XHR client
+- The main router carries `forward-auth@docker` (the identity check,
+  then cookie stripping) and, only when a group is set, `<app>-oauth2`
+  (the `headauth` check on `X-Auth-Request-Groups`). An unauthenticated API, MCP, or XHR client
   gets forward-auth's `401`, including any `WWW-Authenticate` header.
   A `401` from the app itself is returned unchanged.
 - A higher-priority **browser** router matches document navigations
@@ -215,17 +220,70 @@ to its own upstream. This deployment answers `/oauth2/auth` with
 Use `OAUTH2_PROXY_SET_AUTHORIZATION_HEADER` when the app should receive
 the ID token in `Authorization`.
 
+## Session cookie stripping
+
+The shared session cookie is scoped to `.${OAUTH2_PROXY_COOKIE_DOMAIN}`,
+so the browser sends it to every app on this server. In forward-auth
+mode oauth2-proxy never proxies the app request, so Traefik would
+otherwise forward that cookie to the backend. A compromised or
+request-echoing app could then replay the session against other
+protected apps.
+
+`forward-auth@docker` is a chain. After `/oauth2/auth` accepts the
+request, Traefik removes `OAUTH2_PROXY_COOKIE_NAME` (default
+`_oauth2_proxy`) and every cookie whose name starts with that value
+plus `_`, including split cookies (`_oauth2_proxy_0`) and
+`_oauth2_proxy_csrf`. App cookies stay on the request. Traefik still
+adds the `X-Auth-Request-*` identity headers.
+
+Apps keep attaching `forward-auth@docker`. Reinstalling an app is not
+required for stripping to start. The Traefik image must include the
+`stripoauth2cookie` local plugin, which `make traefik install` builds
+in. Cookie stripping requires Traefik plugins: leave
+`TRAEFIK_PLUGINS=true` (the default). `make oauth2-proxy install`
+checks a Traefik container on this Docker context and refuses to
+continue when that container is missing the plugin.
+
+The cookie is scoped to `.${OAUTH2_PROXY_COOKIE_DOMAIN}`, so the
+browser still sends it to every host on that domain. Stripping happens
+only on routers that attach `forward-auth@docker`. Unprotected apps,
+HTTP basic-auth apps, and mTLS-only apps on the same domain still
+receive `_oauth2_proxy`, including an unprotected `whoami`. An
+entrypoint-wide strip cannot fix that: `forward-auth` itself needs the
+cookie on the auth subrequest. Keep untrusted or unprotected apps off
+the cookie domain, or narrow `OAUTH2_PROXY_COOKIE_DOMAIN`.
+
 ## Upgrade
 
 Existing installs keep working with `OAUTH2_PROXY_VERSION` and without
 `OAUTH2_PROXY_IMAGE`. Run `make install` so the container is rebuilt
 from the official prebuilt image instead of compiling Go on the host.
 
-Two changes need a reinstall before they take effect on an existing
-server. `make restart` does not rewrite Traefik labels.
+Cookie stripping needs Traefik and oauth2-proxy updated in that order.
+oauth2-proxy now requires Traefik plugins (`TRAEFIK_PLUGINS=true`, the
+default). Update Traefik before oauth2-proxy. `make restart` does not
+rebuild the Traefik image or rewrite labels.
+
+1. In `traefik`, run `make install`. That rebuilds the image with the
+   vendored `stripoauth2cookie` plugin and reloads Traefik. Until this
+   finishes, leave oauth2-proxy on the previous labels: a chain that
+   names a plugin Traefik has not loaded makes every protected app
+   fail.
+2. In this directory, run `make install`. That rewrites `forward-auth`
+   into the chain and regenerates `authResponseHeaders` on
+   `forward-auth-check`. Apps already using `forward-auth@docker` pick
+   up stripping on the next request.
+
+If oauth2-proxy is reinstalled first, protected apps stay down until
+Traefik is rebuilt and oauth2-proxy is installed again. Updating
+Traefik first leaves the old `forward-auth` middleware in place, so
+login keeps working and cookies still reach backends until step 2.
+
+Two earlier changes still need a reinstall before they take effect.
+`make restart` does not rewrite Traefik labels.
 
 - In this directory, run `make install`. That regenerates the
-  `forward-auth` middleware's `authResponseHeaders` label. With
+  `forward-auth-check` middleware's `authResponseHeaders` label. With
   `OAUTH2_PROXY_SET_AUTHORIZATION_HEADER` and
   `OAUTH2_PROXY_SET_BASIC_AUTH` left false, Traefik keeps the client
   `Authorization` header. An install that still has the previous label,

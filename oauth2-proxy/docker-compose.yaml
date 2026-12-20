@@ -32,6 +32,7 @@ services:
       - OAUTH2_PROXY_UPSTREAMS=static://202
       - OAUTH2_PROXY_LOG_LEVEL=${OAUTH2_PROXY_LOG_LEVEL}
       - OAUTH2_PROXY_COOKIE_SECRET=${OAUTH2_PROXY_COOKIE_SECRET}
+      - OAUTH2_PROXY_COOKIE_NAME=${OAUTH2_PROXY_COOKIE_NAME:-_oauth2_proxy}
       - OAUTH2_PROXY_COOKIE_DOMAINS=.${OAUTH2_PROXY_COOKIE_DOMAIN}
       - OAUTH2_PROXY_COOKIE_EXPIRE=${OAUTH2_PROXY_COOKIE_EXPIRE}
       - OAUTH2_PROXY_WHITELIST_DOMAINS=${OAUTH2_PROXY_WHITELIST_DOMAINS}
@@ -56,15 +57,18 @@ services:
       - "backup-volume.stop-during-backup=true"
       - "traefik.enable=true"
 
-      # Register the neutral forward-auth middleware. Traefik reaches oauth2-proxy
-      # at the host's loopback (127.0.0.1:4180) because Traefik runs with host
-      # networking and oauth2-proxy publishes port 4180 to 127.0.0.1 below.
-      - "traefik.http.middlewares.forward-auth.forwardAuth.address=http://127.0.0.1:4180/oauth2/auth"
-      - "traefik.http.middlewares.forward-auth.forwardAuth.trustForwardHeader=true"
+      # Register the public forward-auth chain that apps attach as
+      # forward-auth@docker. The chain runs the identity check first, then
+      # strips the oauth2-proxy session cookie so backends never see it.
+      # Traefik reaches oauth2-proxy at the host's loopback (127.0.0.1:4180)
+      # because Traefik runs with host networking and oauth2-proxy publishes
+      # port 4180 to 127.0.0.1 below.
+      - "traefik.http.middlewares.forward-auth-check.forwardAuth.address=http://127.0.0.1:4180/oauth2/auth"
+      - "traefik.http.middlewares.forward-auth-check.forwardAuth.trustForwardHeader=true"
       # /oauth2/auth responds with 202/401 and only headers (no body), so a small
       # cap prevents an attacker who compromises the auth backend from streaming a
       # huge body to exhaust Traefik memory. 8 KiB is generous for header-only responses.
-      - "traefik.http.middlewares.forward-auth.forwardAuth.maxResponseBodySize=8192"
+      - "traefik.http.middlewares.forward-auth-check.forwardAuth.maxResponseBodySize=8192"
       # authResponseHeaders lists which headers Traefik copies from the auth response
       # onto the upstream request. Every name listed here REPLACES any
       # client-supplied value with what oauth2-proxy sent (or clears it when
@@ -78,7 +82,13 @@ services:
       # Authorization only in that case; `make install` renders it into the
       # compose override. Keep this default list identical to IDENTITY_HEADERS
       # in forward-auth-headers.sh.
-      - "traefik.http.middlewares.forward-auth.forwardAuth.authResponseHeaders=X-Auth-Request-User,X-Auth-Request-Email,X-Auth-Request-Preferred-Username,X-Auth-Request-Groups,X-Forwarded-User,X-Forwarded-Email,X-Forwarded-Preferred-Username,X-Forwarded-Groups,Remote-User,Remote-Email,Remote-Groups"
+      - "traefik.http.middlewares.forward-auth-check.forwardAuth.authResponseHeaders=X-Auth-Request-User,X-Auth-Request-Email,X-Auth-Request-Preferred-Username,X-Auth-Request-Groups,X-Forwarded-User,X-Forwarded-Email,X-Forwarded-Preferred-Username,X-Forwarded-Groups,Remote-User,Remote-Email,Remote-Groups"
+      # Strip _oauth2_proxy and _oauth2_proxy_* (split cookies and CSRF) after
+      # the auth check. The public oauth2-proxy router below has no middleware,
+      # so /oauth2/* still receives the cookie. Requires Traefik rebuilt with
+      # the stripoauth2cookie local plugin.
+      - "traefik.http.middlewares.strip-oauth2-cookie.plugin.stripoauth2cookie.cookieName=${OAUTH2_PROXY_COOKIE_NAME:-_oauth2_proxy}"
+      - "traefik.http.middlewares.forward-auth.chain.middlewares=forward-auth-check@docker,strip-oauth2-cookie@docker"
 
       # Public router for the auth domain (serves /oauth2/start, /oauth2/callback, etc.).
       # NO middleware applied — this endpoint must remain accessible without authentication.
