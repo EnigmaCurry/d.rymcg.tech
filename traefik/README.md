@@ -252,9 +252,11 @@ configuration](https://doc.traefik.io/traefik/getting-started/configuration-over
    dynamic configuration directly from Docker container labels,
    allowing applications to configure their own routes and middleware.
    
-You can turn off the file provider by setting
-`TRAEFIK_FILE_PROVIDER=false` and/or turn off the Docker provider by
-setting `TRAEFIK_DOCKER_PROVIDER=false`.
+HTTP apps managed by d.rymcg.tech attach `strip-oauth2-cookie@file`,
+so Traefik's file provider must stay enabled:
+`TRAEFIK_FILE_PROVIDER=true` (the default). With the file provider
+off, those routers fail to load. You can still turn off the Docker
+provider by setting `TRAEFIK_DOCKER_PROVIDER=false`.
 
 You can inspect the live traefik config after the templating has been
 applied:
@@ -362,10 +364,26 @@ This configuration has builtin support for the following plugins:
    (`traefik/plugins/strip-oauth2-cookie`). After
    [oauth2-proxy](../oauth2-proxy) forward-auth accepts a request, it
    removes the `_oauth2_proxy` session cookie and `_oauth2_proxy_*`
-   split cookies before Traefik forwards the request to the app. It
-   loads whenever `TRAEFIK_PLUGINS=true`. Reinstall Traefik before
-   reinstalling oauth2-proxy so the plugin is present when
-   `forward-auth` becomes a chain that uses it.
+   split cookies before Traefik forwards the request to the app.
+   Traefik always defines `strip-oauth2-cookie@file`. With
+   `TRAEFIK_PLUGINS=true` that middleware is the plugin. With
+   `TRAEFIK_PLUGINS=false` it is a no-op, so app routers can attach
+   the same name either way. The plugin uses
+   `TRAEFIK_STRIP_OAUTH2_COOKIE_NAME` (default `_oauth2_proxy`); set
+   that to match `OAUTH2_PROXY_COOKIE_NAME`. Reinstall Traefik before
+   reinstalling oauth2-proxy or any app whose router will name the
+   new middleware. TCP and TLS-passthrough routers cannot strip
+   cookies, and hosts this Traefik does not serve still receive them.
+   Because every HTTP app router references `strip-oauth2-cookie@file`,
+   any Traefik plugin load failure disables plugins and breaks those
+   HTTP routers until the plugin error is fixed, or
+   `TRAEFIK_PLUGINS=false` is set and Traefik is reinstalled.
+   `make traefik install` requests `/strip-oauth2-cookie-probe` on the
+   localhost-only `traefik` entrypoint and fails unless that probe
+   returns HTTP 200. The probe router always references
+   `strip-oauth2-cookie@file`, so a plugin load failure is visible on
+   the first Traefik install, before any app router uses the
+   middleware. The dashboard UI and the Traefik API stay optional.
  
 You can add third party plugins by modifying the
 [Dockerfile](Dockerfile), and follow the example of blockpath. You
@@ -812,6 +830,7 @@ Traefik [.env](.env-dist) file :
 | `TRAEFIK_MPD_ENTRYPOINT_PORT`              | Host TCP port to bind mpd entrypoint                                             | `6600`                                                   |
 | `TRAEFIK_NETWORK_MODE`                     | Bind Traefik to host or serivce container networking                             | `host`,`wireguard`,`wireguard-client`                    |
 | `TRAEFIK_PLUGINS`                          | (bool) Enable Traefik plugins                                                    | `true`,`false`                                           |
+| `TRAEFIK_STRIP_OAUTH2_COOKIE_NAME`         | Cookie name stripped by `strip-oauth2-cookie@file`; must match `OAUTH2_PROXY_COOKIE_NAME` | `_oauth2_proxy`                                  |
 | `TRAEFIK_PLUGIN_BLOCKPATH`                 | (bool) Enable BlockPath plugin                                                   | `true`,`false`                                           |
 | `TRAEFIK_PLUGIN_MAXMIND_GEOIP`             | (bool) Enable GeoIP plugin                                                       | `false`, `true`                                          |
 | `TRAEFIK_REDIS_ENTRYPOINT_ENABLED`         | (bool) Enable redis  entrypoint                                                  |                                                          |

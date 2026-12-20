@@ -113,6 +113,9 @@ services:
       - "traefik.http.services.(@= router @).loadbalancer.server.port=3000"
 
       #! Apply all middlewares (do this at the end!)
+      #@ if "strip-oauth2-cookie@file" not in enabled_middlewares:
+      #@   enabled_middlewares.append("strip-oauth2-cookie@file")
+      #@ end
       - "traefik.http.routers.(@= router @).middlewares=(@= ','.join(enabled_middlewares) @)"
       #@ if enable_oauth2:
       #@ browser_router = "{}-browser".format(router)
@@ -159,3 +162,4 @@ services:
       #! an EXPOSE directive in it, Traefik will autodetect it, but this is how you can override it:
       - "traefik.http.services.(@= reloader_router @).loadbalancer.server.port=8070"
       - "traefik.http.routers.(@= reloader_router @).service=(@= reloader_router @)"
+      - "traefik.http.routers.(@= reloader_router @).middlewares=strip-oauth2-cookie@file"

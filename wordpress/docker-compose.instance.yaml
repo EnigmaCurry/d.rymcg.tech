@@ -90,6 +90,9 @@ services:
       #@ end
 
       #! Apply all middlewares (do this at the end!)
+      #@ if "strip-oauth2-cookie@file" not in enabled_middlewares:
+      #@   enabled_middlewares.append("strip-oauth2-cookie@file")
+      #@ end
       - "traefik.http.routers.(@= router @).middlewares=(@= ','.join(enabled_middlewares) @)"
       #@ if enable_oauth2:
       #@ browser_router = "{}-browser".format(router)
@@ -174,6 +177,9 @@ services:
       #@ end
     
       #! Apply all middlewares (do this at the end!)
+      #@ if "strip-oauth2-cookie@file" not in enabled_middlewares:
+      #@   enabled_middlewares.append("strip-oauth2-cookie@file")
+      #@ end
       - "traefik.http.routers.(@= attachments_router @).middlewares=(@= ','.join(enabled_middlewares) @)"
 
   #@ if enable_wp2static:
@@ -208,6 +214,9 @@ services:
       #@ end
 
       #! Apply all middlewares (do this at the end!)
+      #@ if "strip-oauth2-cookie@file" not in enabled_middlewares:
+      #@   enabled_middlewares.append("strip-oauth2-cookie@file")
+      #@ end
       - "traefik.http.routers.(@= router @).middlewares=(@= ','.join(enabled_middlewares) @)"
 
       #!###
@@ -245,6 +254,9 @@ services:
       #@ end
 
       #! Apply all middlewares (do this at the end!)
+      #@ if "strip-oauth2-cookie@file" not in enabled_middlewares:
+      #@   enabled_middlewares.append("strip-oauth2-cookie@file")
+      #@ end
       - "traefik.http.routers.(@= attachments_router @).middlewares=(@= ','.join(enabled_middlewares) @)"
 
   #@ end

@@ -16,10 +16,10 @@ fail() {
 
 grep -q 'traefik.http.middlewares.forward-auth-check.forwardAuth.address=' docker-compose.yaml \
     || fail "forward-auth-check must own the forwardAuth address"
-grep -q 'traefik.http.middlewares.strip-oauth2-cookie.plugin.stripoauth2cookie.cookieName=' docker-compose.yaml \
-    || fail "strip-oauth2-cookie middleware is missing"
-grep -q 'traefik.http.middlewares.forward-auth.chain.middlewares=forward-auth-check@docker,strip-oauth2-cookie@docker' docker-compose.yaml \
-    || fail "forward-auth must chain auth then cookie strip"
+grep -q 'traefik.http.middlewares.strip-oauth2-cookie.plugin' docker-compose.yaml \
+    && fail "oauth2-proxy must not define its own strip-oauth2-cookie middleware"
+grep -q 'traefik.http.middlewares.forward-auth.chain.middlewares=forward-auth-check@docker,strip-oauth2-cookie@file' docker-compose.yaml \
+    || fail "forward-auth must chain auth then strip-oauth2-cookie@file"
 grep -q 'traefik.http.routers.oauth2-proxy.middlewares=' docker-compose.yaml \
     && fail "public oauth2-proxy router must not attach cookie stripping"
 grep -q 'forward-auth-check.forwardAuth.authResponseHeaders=' docker-compose.instance.yaml \
@@ -32,8 +32,15 @@ grep -q 'plugins/strip-oauth2-cookie' "${ROOT}/traefik/traefik/Dockerfile" \
     || fail "Traefik image must copy the vendored cookie-strip plugin"
 grep -q 'check-traefik-stripoauth2cookie.sh' Makefile \
     || fail "install-hook-pre must check Traefik for stripoauth2cookie"
+test -f "${ROOT}/traefik/config/config-template/strip-oauth2-cookie.yml" \
+    || fail "Traefik file provider must define strip-oauth2-cookie"
+grep -q 'TRAEFIK_STRIP_OAUTH2_COOKIE_NAME' "${ROOT}/traefik/.env-dist" \
+    || fail "Traefik .env-dist must document the cookie name used by @file stripping"
 
 bash "${ROOT}/traefik/traefik/plugins/strip-oauth2-cookie/plugin_test.sh"
 bash ./check-traefik-stripoauth2cookie_test.sh
+bash "${ROOT}/_scripts/check_traefik_strip_oauth2_cookie_file_test.sh"
+bash "${ROOT}/traefik/check-strip-oauth2-cookie-middleware_test.sh"
+bash ./strip-oauth2-cookie-routers_test.sh
 
 echo "ok"

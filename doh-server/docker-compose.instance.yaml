@@ -33,4 +33,7 @@ services:
       - "traefik.http.middlewares.(@= router @)-ipallowlist.ipallowlist.sourcerange=(@= ip_sourcerange @)"
 
       #! Apply all middlewares (do this at the end!)
+      #@ if "strip-oauth2-cookie@file" not in enabled_middlewares:
+      #@   enabled_middlewares.append("strip-oauth2-cookie@file")
+      #@ end
       - "traefik.http.routers.(@= router @).middlewares=(@= ','.join(enabled_middlewares) @)"

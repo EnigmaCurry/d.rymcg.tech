@@ -30,6 +30,7 @@ ytt_template() {
         -v docker_provider="${TRAEFIK_DOCKER_PROVIDER}" \
         -v docker_provider_constraints="${TRAEFIK_DOCKER_PROVIDER_CONSTRAINTS}" \
         -v plugins="${TRAEFIK_PLUGINS}" \
+        -v strip_oauth2_cookie_name="${TRAEFIK_STRIP_OAUTH2_COOKIE_NAME:-_oauth2_proxy}" \
         -v plugin_blockpath="${TRAEFIK_PLUGIN_BLOCKPATH}" \
         -v plugin_maxmind_geoip="${TRAEFIK_PLUGIN_MAXMIND_GEOIP}" \
         -v plugin_header_authorization="${TRAEFIK_PLUGIN_HEADER_AUTHORIZATION}" \

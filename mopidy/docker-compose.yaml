@@ -66,7 +66,7 @@ services:
       - "traefik.http.routers.snapserver-${MOPIDY_INSTANCE:-default}.rule=Host(`${MOPIDY_TRAEFIK_HOST}`)"
       - "traefik.http.routers.snapserver-${MOPIDY_INSTANCE:-default}.entrypoints=websecure"
       - "traefik.http.middlewares.snapserver-${MOPIDY_INSTANCE:-default}-whitelist.ipallowlist.sourcerange=${MOPIDY_SNAPCAST_IP_SOURCERANGE}"
-      - "traefik.http.routers.snapserver-${MOPIDY_INSTANCE:-default}.middlewares=snapserver-${MOPIDY_INSTANCE:-default}-whitelist"
+      - "traefik.http.routers.snapserver-${MOPIDY_INSTANCE:-default}.middlewares=snapserver-${MOPIDY_INSTANCE:-default}-whitelist,strip-oauth2-cookie@file"
       ## Audio streaming:
       - "traefik.tcp.routers.snapserver-audio-${MOPIDY_INSTANCE:-default}.rule=ClientIP(`0.0.0.0/0`)"
       - "traefik.tcp.routers.snapserver-audio-${MOPIDY_INSTANCE:-default}.entrypoints=snapcast"

@@ -230,28 +230,56 @@ request-echoing app could then replay the session against other
 protected apps.
 
 `forward-auth@docker` is a chain. After `/oauth2/auth` accepts the
-request, Traefik removes `OAUTH2_PROXY_COOKIE_NAME` (default
-`_oauth2_proxy`) and every cookie whose name starts with that value
-plus `_`, including split cookies (`_oauth2_proxy_0`) and
-`_oauth2_proxy_csrf`. App cookies stay on the request. Traefik still
-adds the `X-Auth-Request-*` identity headers.
+request, Traefik runs `strip-oauth2-cookie@file`, which removes
+`TRAEFIK_STRIP_OAUTH2_COOKIE_NAME` (default `_oauth2_proxy`) and every
+cookie whose name starts with that value plus `_`, including split
+cookies (`_oauth2_proxy_0`) and `_oauth2_proxy_csrf`. App cookies stay
+on the request. Traefik still adds the `X-Auth-Request-*` identity
+headers.
 
-Apps keep attaching `forward-auth@docker`. Reinstalling an app is not
-required for stripping to start. The Traefik image must include the
-`stripoauth2cookie` local plugin, which `make traefik install` builds
-in. Cookie stripping requires Traefik plugins: leave
-`TRAEFIK_PLUGINS=true` (the default). `make oauth2-proxy install`
-checks a Traefik container on this Docker context and refuses to
-continue when that container is missing the plugin.
+Apps keep attaching `forward-auth@docker`. The Traefik image must
+include the `stripoauth2cookie` local plugin, which
+`make traefik install` builds in. Cookie stripping on OAuth2 apps
+requires Traefik plugins: leave `TRAEFIK_PLUGINS=true` (the default).
+`make oauth2-proxy install` checks a Traefik container on this Docker
+context and refuses to continue when that container is missing the
+plugin, the `@file` middleware, or a matching cookie name.
 
 The cookie is scoped to `.${OAUTH2_PROXY_COOKIE_DOMAIN}`, so the
-browser still sends it to every host on that domain. Stripping happens
-only on routers that attach `forward-auth@docker`. Unprotected apps,
-HTTP basic-auth apps, and mTLS-only apps on the same domain still
-receive `_oauth2_proxy`, including an unprotected `whoami`. An
-entrypoint-wide strip cannot fix that: `forward-auth` itself needs the
-cookie on the auth subrequest. Keep untrusted or unprotected apps off
-the cookie domain, or narrow `OAUTH2_PROXY_COOKIE_DOMAIN`.
+browser still sends it to every host on that domain. Traefik always
+defines `strip-oauth2-cookie@file`. When plugins are on, that
+middleware is the plugin. When `TRAEFIK_PLUGINS=false`, it is a no-op
+headers middleware, so app routers can still attach the same name.
+HTTP apps require Traefik's file provider
+(`TRAEFIK_FILE_PROVIDER=true`, the default). With the file provider
+off, `strip-oauth2-cookie@file` does not load and those routers fail.
+Every HTTP app router managed by d.rymcg.tech attaches
+`strip-oauth2-cookie@file`, including unprotected apps, HTTP
+basic-auth apps, mTLS-only apps, OAuth2 `-options` routers, and
+bypass routers such as Grimoire `/mcp`. Those apps need `make install`
+after Traefik is updated so the rendered router picks up the
+middleware. oauth2-proxy's own public router (`OAUTH2_PROXY_HOST`,
+`/oauth2/*`) does not attach it, so login and callback still receive
+the cookie. An entrypoint-wide strip cannot do this: `forward-auth`
+itself needs the cookie on the auth subrequest.
+
+`OAUTH2_PROXY_COOKIE_NAME` and `TRAEFIK_STRIP_OAUTH2_COOKIE_NAME`
+must be the same value. Traefik cannot read oauth2-proxy's env file.
+If you change the cookie name, set both variables and reinstall
+Traefik and oauth2-proxy. `make oauth2-proxy install` reads
+`cookieName` from the running Traefik file-provider config and
+refuses a mismatch, including when the env files on disk were
+changed without reinstalling Traefik.
+
+Stripping cannot cover every host that receives the cookie. TCP and
+TLS-passthrough routers never expose HTTP headers to Traefik, so
+nothing can be stripped there. Hosts under the cookie domain that
+this Traefik does not serve, such as another server or another
+d.rymcg.tech setup on the same root domain, also still receive the
+cookie. Narrowing `OAUTH2_PROXY_COOKIE_DOMAIN` is the complete fix
+for those cases. `TRAEFIK_PLUGINS=false` leaves the `@file`
+middleware in place as a no-op, so those servers also keep receiving
+the cookie.
 
 ## Upgrade
 
@@ -259,25 +287,33 @@ Existing installs keep working with `OAUTH2_PROXY_VERSION` and without
 `OAUTH2_PROXY_IMAGE`. Run `make install` so the container is rebuilt
 from the official prebuilt image instead of compiling Go on the host.
 
-Cookie stripping needs Traefik and oauth2-proxy updated in that order.
-oauth2-proxy now requires Traefik plugins (`TRAEFIK_PLUGINS=true`, the
-default). Update Traefik before oauth2-proxy. `make restart` does not
-rebuild the Traefik image or rewrite labels.
+Cookie stripping needs Traefik updated first. oauth2-proxy requires
+Traefik plugins (`TRAEFIK_PLUGINS=true`, the default). Every app
+router also needs Traefik's `strip-oauth2-cookie@file` middleware,
+which `make traefik install` writes. `make restart` does not rebuild
+the Traefik image or rewrite labels.
 
 1. In `traefik`, run `make install`. That rebuilds the image with the
-   vendored `stripoauth2cookie` plugin and reloads Traefik. Until this
+   vendored `stripoauth2cookie` plugin, writes
+   `strip-oauth2-cookie@file`, and reloads Traefik. Until this
    finishes, leave oauth2-proxy on the previous labels: a chain that
-   names a plugin Traefik has not loaded makes every protected app
-   fail.
+   names a missing `@file` middleware makes every protected app fail.
+   An app reinstalled before this step would also name that missing
+   middleware; `make install` on the app refuses that when Traefik is
+   already running.
 2. In this directory, run `make install`. That rewrites `forward-auth`
-   into the chain and regenerates `authResponseHeaders` on
-   `forward-auth-check`. Apps already using `forward-auth@docker` pick
-   up stripping on the next request.
+   into the chain that uses `strip-oauth2-cookie@file` and regenerates
+   `authResponseHeaders` on `forward-auth-check`.
+3. Reinstall every app so its HTTP routers attach
+   `strip-oauth2-cookie@file`. OAuth2 apps keep using
+   `forward-auth@docker`; the extra `@file` attachment covers their
+   `-options` routers and any bypass router that skips forward-auth.
 
 If oauth2-proxy is reinstalled first, protected apps stay down until
 Traefik is rebuilt and oauth2-proxy is installed again. Updating
 Traefik first leaves the old `forward-auth` middleware in place, so
 login keeps working and cookies still reach backends until step 2.
+Apps keep receiving the cookie until they are reinstalled.
 
 Two earlier changes still need a reinstall before they take effect.
 `make restart` does not rewrite Traefik labels.

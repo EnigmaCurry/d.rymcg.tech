@@ -83,12 +83,11 @@ services:
       # compose override. Keep this default list identical to IDENTITY_HEADERS
       # in forward-auth-headers.sh.
       - "traefik.http.middlewares.forward-auth-check.forwardAuth.authResponseHeaders=X-Auth-Request-User,X-Auth-Request-Email,X-Auth-Request-Preferred-Username,X-Auth-Request-Groups,X-Forwarded-User,X-Forwarded-Email,X-Forwarded-Preferred-Username,X-Forwarded-Groups,Remote-User,Remote-Email,Remote-Groups"
-      # Strip _oauth2_proxy and _oauth2_proxy_* (split cookies and CSRF) after
-      # the auth check. The public oauth2-proxy router below has no middleware,
-      # so /oauth2/* still receives the cookie. Requires Traefik rebuilt with
-      # the stripoauth2cookie local plugin.
-      - "traefik.http.middlewares.strip-oauth2-cookie.plugin.stripoauth2cookie.cookieName=${OAUTH2_PROXY_COOKIE_NAME:-_oauth2_proxy}"
-      - "traefik.http.middlewares.forward-auth.chain.middlewares=forward-auth-check@docker,strip-oauth2-cookie@docker"
+      # Strip the session cookie after the auth check. The middleware lives
+      # in Traefik's file provider as strip-oauth2-cookie@file, so the cookie
+      # name has one definition. The public oauth2-proxy router below has no
+      # middleware, so /oauth2/* still receives the cookie.
+      - "traefik.http.middlewares.forward-auth.chain.middlewares=forward-auth-check@docker,strip-oauth2-cookie@file"
 
       # Public router for the auth domain (serves /oauth2/start, /oauth2/callback, etc.).
       # NO middleware applied — this endpoint must remain accessible without authentication.

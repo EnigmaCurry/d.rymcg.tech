@@ -88,7 +88,7 @@ services:
       - "traefik.http.routers.plausible-${PLAUSIBLE_INSTANCE:-default}.entrypoints=websecure"
       - "traefik.http.services.plausible-${PLAUSIBLE_INSTANCE:-default}.loadbalancer.server.port=8000"
       - "traefik.http.middlewares.plausible-${PLAUSIBLE_INSTANCE:-default}-ipallowlist.ipallowlist.sourcerange=${PLAUSIBLE_IP_SOURCERANGE}"
-      - "traefik.http.routers.plausible-${PLAUSIBLE_INSTANCE:-default}.middlewares=plausible-${PLAUSIBLE_INSTANCE:-default}-ipallowlist"
+      - "traefik.http.routers.plausible-${PLAUSIBLE_INSTANCE:-default}.middlewares=plausible-${PLAUSIBLE_INSTANCE:-default}-ipallowlist,strip-oauth2-cookie@file"
 
 volumes:
   db:

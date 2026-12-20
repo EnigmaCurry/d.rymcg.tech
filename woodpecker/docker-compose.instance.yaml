@@ -35,6 +35,9 @@ services:
       - "traefik.http.services.(@= router @).loadbalancer.server.port=8000"
       - "traefik.http.routers.(@= router @).service=(@= router @)"
       #! Apply all middlewares (do this at the end!)
+      #@ if "strip-oauth2-cookie@file" not in server_enabled_middlewares:
+      #@   server_enabled_middlewares.append("strip-oauth2-cookie@file")
+      #@ end
       - "traefik.http.routers.(@= router @).middlewares=(@= ','.join(server_enabled_middlewares) @)"
 
       #! 'grpc_router'
@@ -47,4 +50,7 @@ services:
       - "traefik.http.services.(@= grpc_router @).loadbalancer.server.scheme=h2c"
       - "traefik.http.routers.(@= grpc_router @).service=(@= grpc_router @)"
       #! Apply all middlewares (do this at the end!)
+      #@ if "strip-oauth2-cookie@file" not in grpc_enabled_middlewares:
+      #@   grpc_enabled_middlewares.append("strip-oauth2-cookie@file")
+      #@ end
       - "traefik.http.routers.(@= grpc_router @).middlewares=(@= ','.join(grpc_enabled_middlewares) @)"

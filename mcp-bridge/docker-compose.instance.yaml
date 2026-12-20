@@ -86,6 +86,9 @@ services:
       #@   end
       #@   mcp_parts.append("mtls-header@file")
       #@ end
+      #@ if "strip-oauth2-cookie@file" not in mcp_parts:
+      #@   mcp_parts.append("strip-oauth2-cookie@file")
+      #@ end
       #@ mcp_mw = ",".join(mcp_parts)
 
       #! Agent MCP endpoint: /mcp and /mcp/<token>
@@ -116,6 +119,9 @@ services:
       #@     page_parts.append("mtlsauth-" + router)
       #@   end
       #@   page_parts.append("mtls-header@file")
+      #@ end
+      #@ if "strip-oauth2-cookie@file" not in page_parts:
+      #@   page_parts.append("strip-oauth2-cookie@file")
       #@ end
       #@ page_mw = ",".join(page_parts)
 

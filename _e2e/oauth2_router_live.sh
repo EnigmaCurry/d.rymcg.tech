@@ -2,9 +2,9 @@
 ## oauth2_router_live.sh - Traefik-level checks for PRs #815, #816, and #817.
 ##
 ## Renders the real ytt templates and serves them with Traefik v3.7, a stub
-## forward-auth, whoami (explicit service port 8000), a second whoami on the
-## image's default port wearing datetime's labels (no traefik.http.services
-## port), and a stub Grimoire. No droplet
+## forward-auth, whoami (explicit service port 8000), an unprotected whoami,
+## a second whoami on the image's default port wearing datetime's labels
+## (no traefik.http.services port), and a stub Grimoire. No droplet
 ## and no DigitalOcean. The droplet suite covers the same HTTP checks
 ## against Forgejo when oauth2-proxy is in the app list; it does not start
 ## this stack.
@@ -106,6 +106,16 @@ render "${ROOT}/whoami/docker-compose.instance.yaml" "${D}/whoami-open.yaml" \
 sed -i 's/^  whoami:$/  whoami-open:/' "${D}/whoami-open.yaml"
 grep -q '^  whoami-open:' "${D}/whoami-open.yaml" || die "could not rename the blank-group service"
 
+render "${ROOT}/whoami/docker-compose.instance.yaml" "${D}/whoami-public.yaml" \
+    "${WHOAMI_COMMON[@]}" \
+    --data-value instance=public \
+    --data-value traefik_host=whoami-public.live.test \
+    --data-value oauth2=false \
+    --data-value traefik_plugins=true \
+    --data-value 'authorized_group='
+sed -i 's/^  whoami:$/  whoami-public:/' "${D}/whoami-public.yaml"
+grep -q '^  whoami-public:' "${D}/whoami-public.yaml" || die "could not rename the unprotected whoami service"
+
 render "${ROOT}/whoami/docker-compose.instance.yaml" "${D}/whoami-ws.yaml" \
     "${WHOAMI_COMMON[@]}" \
     --data-value instance=ws \
@@ -199,6 +209,22 @@ if grep -q 'forward-auth@docker' "${D}/whoami.yaml" && \
     check render-options-skips-forward-auth 1 "OPTIONS middleware list has no forward-auth"
 else
     check render-options-skips-forward-auth 0 "OPTIONS router still has forward-auth"
+fi
+if grep -q 'strip-oauth2-cookie@file' "${D}/whoami-public.yaml" && \
+   ! grep -q 'forward-auth@docker' "${D}/whoami-public.yaml"; then
+    check render-public-whoami-strips-cookie 1 "unprotected whoami attaches strip-oauth2-cookie@file"
+else
+    check render-public-whoami-strips-cookie 0 "unprotected whoami missing cookie strip"
+fi
+if grep 'whoami-group-whoami.middlewares=' "${D}/whoami.yaml" | grep -q 'forward-auth@docker'; then
+    check render-oauth-whoami-keeps-forward-auth 1 "OAuth2 whoami keeps forward-auth@docker"
+else
+    check render-oauth-whoami-keeps-forward-auth 0 "OAuth2 whoami middleware list changed"
+fi
+if grep 'whoami-group-whoami-options.middlewares=' "${D}/whoami.yaml" | grep -q 'strip-oauth2-cookie@file'; then
+    check render-oauth-options-strips-cookie 1 "OAuth2 OPTIONS router attaches strip-oauth2-cookie@file"
+else
+    check render-oauth-options-strips-cookie 0 "OAuth2 OPTIONS router missing cookie strip"
 fi
 
 ## --- stubs, certs, traefik -------------------------------------------------------
@@ -376,11 +402,23 @@ openssl x509 -req -in "${D}/certs/client.csr" -CA "${D}/certs/ca.crt" -CAkey "${
 ## is what is under test, not a missing plugin.
 cat > "${D}/dynamic/tls.yml" << 'EOF'
 http:
+  routers:
+    strip-oauth2-cookie-probe:
+      entryPoints:
+        - traefik
+      rule: Path(`/strip-oauth2-cookie-probe`)
+      service: ping@internal
+      middlewares:
+        - strip-oauth2-cookie@file
   middlewares:
     mtls-header:
       headers:
         customRequestHeaders:
           X-E2E-Mtls: "1"
+    strip-oauth2-cookie:
+      plugin:
+        stripoauth2cookie:
+          cookieName: _oauth2_proxy
 tls:
   certificates:
     - certFile: /certs/server.crt
@@ -405,6 +443,8 @@ entryPoints:
     address: ":443"
     http:
       tls: {}
+  traefik:
+    address: "127.0.0.1:8080"
 providers:
   docker:
     exposedByDefault: false
@@ -452,8 +492,7 @@ services:
       - traefik.http.middlewares.forward-auth-check.forwardAuth.trustForwardHeader=true
       - traefik.http.middlewares.forward-auth-check.forwardAuth.maxResponseBodySize=8192
       - "traefik.http.middlewares.forward-auth-check.forwardAuth.authResponseHeaders=${HEADERS}"
-      - traefik.http.middlewares.strip-oauth2-cookie.plugin.stripoauth2cookie.cookieName=_oauth2_proxy
-      - traefik.http.middlewares.forward-auth.chain.middlewares=forward-auth-check@docker,strip-oauth2-cookie@docker
+      - traefik.http.middlewares.forward-auth.chain.middlewares=forward-auth-check@docker,strip-oauth2-cookie@file
       - traefik.http.services.oauth2-proxy.loadbalancer.server.port=4180
       - traefik.http.routers.oauth2-proxy.rule=Host(\`oauth.live.test\`)
       - traefik.http.routers.oauth2-proxy.entrypoints=web
@@ -465,6 +504,10 @@ services:
   whoami-open:
     image: traefik/whoami:v1.12.0
     command: ["--port", "8000", "--name", "open"]
+    networks: [oauth2live]
+  whoami-public:
+    image: traefik/whoami:v1.12.0
+    command: ["--port", "8000", "--name", "public"]
     networks: [oauth2live]
   datetime:
     # datetime's labels declare no service port. whoami's default listen
@@ -481,10 +524,12 @@ EOF
 
 docker compose -p oauth2live -f "${D}/compose.yaml" \
     -f "${D}/whoami.yaml" -f "${D}/whoami-open.yaml" \
+    -f "${D}/whoami-public.yaml" \
     -f "${D}/datetime.yaml" -f "${D}/grimoire.yaml" config >/dev/null
 
 docker compose -p oauth2live -f "${D}/compose.yaml" \
     -f "${D}/whoami.yaml" -f "${D}/whoami-open.yaml" \
+    -f "${D}/whoami-public.yaml" \
     -f "${D}/datetime.yaml" -f "${D}/grimoire.yaml" up -d --force-recreate
 
 ## --- requests --------------------------------------------------------------------
@@ -537,6 +582,15 @@ wait_ready() {
 }
 
 wait_ready
+
+probe_code=$(docker compose -p oauth2live exec -T traefik \
+    wget -q -O /dev/null -S "http://127.0.0.1:8080/strip-oauth2-cookie-probe" 2>&1 \
+    | awk '/HTTP\// { print $2; exit }' || true)
+if [[ "${probe_code}" == "200" ]]; then
+    check live-strip-oauth2-cookie-probe 1 "probe returned HTTP 200"
+else
+    check live-strip-oauth2-cookie-probe 0 "probe returned HTTP ${probe_code:-none}"
+fi
 
 auth_challenge() {
     ## 1 when this response is forward-auth or a login redirect
@@ -707,6 +761,16 @@ if [[ "${CODE}" == "200" ]] && grep -q '_oauth2_proxy=session-secret' "${BODY}" 
     check public-auth-router-keeps-cookie 1 "oauth2-proxy public router still received _oauth2_proxy"
 else
     check public-auth-router-keeps-cookie 0 "HTTP ${CODE} body=$(head -c 80 "${BODY}" | tr '\n' ' ')"
+fi
+
+curl_do GET "http://whoami-public.live.test:${HTTP_PORT}/" \
+    --resolve "$(resolve whoami-public.live.test "${HTTP_PORT}")" \
+    -H 'Cookie: _oauth2_proxy=session-secret; _oauth2_proxy_0=split; _oauth2_proxy_csrf=csrf; app=keep; my_oauth2_proxy=similar'
+body=$(cat "${BODY}")
+if [[ "${CODE}" == "200" && "${body}" == *"app=keep"* && "${body}" == *"my_oauth2_proxy=similar"* && "${body}" != *"_oauth2_proxy=session-secret"* && "${body}" != *"_oauth2_proxy_0=split"* && "${body}" != *"_oauth2_proxy_csrf=csrf"* ]]; then
+    check public-whoami-cookie-stripped 1 "HTTP ${CODE} unprotected whoami kept app cookies and dropped oauth2-proxy cookies"
+else
+    check public-whoami-cookie-stripped 0 "HTTP ${CODE} body=$(printf '%s' "${body}" | tr '\n' ' ' | cut -c1-200)"
 fi
 
 curl_do GET "http://whoami-group.live.test:${HTTP_PORT}/" \

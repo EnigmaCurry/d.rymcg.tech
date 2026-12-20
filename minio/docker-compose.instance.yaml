@@ -84,6 +84,9 @@ services:
       #@ end
       
       #! Apply all middlewares (do this at the end!)
+      #@ if "strip-oauth2-cookie@file" not in public_middlewares:
+      #@   public_middlewares.append("strip-oauth2-cookie@file")
+      #@ end
       - "traefik.http.routers.(@= router_public @).middlewares=(@= ','.join(public_middlewares) @)"
       #@ if enable_oauth2:
       #@ browser_router = "{}-browser".format(router_public)
@@ -180,6 +183,9 @@ services:
       #@ end
 
       #! Apply all middlewares (do this at the end!)
+      #@ if "strip-oauth2-cookie@file" not in minio_console_middlewares:
+      #@   minio_console_middlewares.append("strip-oauth2-cookie@file")
+      #@ end
       - "traefik.http.routers.(@= router_console @).middlewares=(@= ','.join(minio_console_middlewares) @)"
       #@ if enable_oauth2:
       #@ browser_router = "{}-browser".format(router_console)

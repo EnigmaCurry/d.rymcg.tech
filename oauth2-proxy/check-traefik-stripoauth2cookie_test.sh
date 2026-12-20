@@ -153,11 +153,27 @@ fi
 if [[ "$1" == "exec" && "$3" == "test" ]]; then
     exit 0
 fi
-if [[ "$1" == "exec" && "$3" == "cat" ]]; then
+if [[ "$1" == "exec" && "$3" == "cat" && "$4" == "/data/config/traefik.yml" ]]; then
     echo "experimental:"
     echo "  localPlugins:"
     echo "    stripoauth2cookie:"
     echo "      modulename: github.com/enigmacurry/traefik-plugin-strip-oauth2-cookie"
+    echo "providers:"
+    echo "  file:"
+    echo "    directory: /data/config/dynamic"
+    exit 0
+fi
+if [[ "$1" == "exec" && "$3" == "cat" && "$4" == "/data/config/dynamic/strip-oauth2-cookie.yml" ]]; then
+    echo "http:"
+    echo "  middlewares:"
+    echo "    strip-oauth2-cookie:"
+    echo "      plugin:"
+    echo "        stripoauth2cookie:"
+    echo "          cookieName: _oauth2_proxy"
+    exit 0
+fi
+if [[ "$1" == "context" && "$2" == "show" ]]; then
+    echo testctx
     exit 0
 fi
 echo "unexpected docker $*" >&2
@@ -165,5 +181,68 @@ exit 1
 '
 run_check | grep -q 'plugin is enabled' \
     || fail "enabled plugin should pass"
+
+mkdir -p "${tmp}/env/oauth2-proxy" "${tmp}/env/traefik"
+printf 'OAUTH2_PROXY_COOKIE_NAME=custom_session\n' > "${tmp}/env/oauth2-proxy/.env_testctx_default"
+printf 'TRAEFIK_STRIP_OAUTH2_COOKIE_NAME=_oauth2_proxy\n' > "${tmp}/env/traefik/.env_testctx_default"
+if DRT_ENV_DIR="${tmp}/env" run_check >"${tmp}/check-out" 2>"${tmp}/check-err"; then
+    fail "oauth2-proxy cookie name that differs from live Traefik cookieName should fail"
+fi
+grep -q 'does not match the running Traefik cookieName' "${tmp}/check-err" \
+    || fail "cookie mismatch should name the running Traefik cookieName"
+
+printf 'OAUTH2_PROXY_COOKIE_NAME=_oauth2_proxy\n' > "${tmp}/env/oauth2-proxy/.env_testctx_default"
+printf 'TRAEFIK_STRIP_OAUTH2_COOKIE_NAME=stale_name\n' > "${tmp}/env/traefik/.env_testctx_default"
+if DRT_ENV_DIR="${tmp}/env" run_check >"${tmp}/check-out" 2>"${tmp}/check-err"; then
+    fail "Traefik env cookie name that differs from the running config should fail"
+fi
+grep -q 'Reinstall Traefik' "${tmp}/check-err" \
+    || fail "stale Traefik cookie name should tell the operator to reinstall Traefik"
+
+printf 'TRAEFIK_STRIP_OAUTH2_COOKIE_NAME=_oauth2_proxy\n' > "${tmp}/env/traefik/.env_testctx_default"
+DRT_ENV_DIR="${tmp}/env" run_check | grep -q 'plugin is enabled' \
+    || fail "matching live cookieName should pass"
+
+write_docker '
+if [[ "$1" == "info" ]]; then
+    exit 0
+fi
+if [[ "$1" == "ps" ]]; then
+    echo traefikcid
+    exit 0
+fi
+if [[ "$1" == "inspect" ]]; then
+    echo true
+    exit 0
+fi
+if [[ "$1" == "exec" && "$3" == "test" ]]; then
+    exit 0
+fi
+if [[ "$1" == "exec" && "$3" == "cat" && "$4" == "/data/config/traefik.yml" ]]; then
+    echo "experimental:"
+    echo "  localPlugins:"
+    echo "    stripoauth2cookie:"
+    echo "      modulename: github.com/enigmacurry/traefik-plugin-strip-oauth2-cookie"
+    echo "providers:"
+    echo "  docker:"
+    echo "    exposedByDefault: false"
+    exit 0
+fi
+if [[ "$1" == "exec" && "$3" == "cat" && "$4" == "/data/config/dynamic/strip-oauth2-cookie.yml" ]]; then
+    echo "http:"
+    echo "  middlewares:"
+    echo "    strip-oauth2-cookie:"
+    echo "      headers:"
+    echo "        customRequestHeaders: {}"
+    exit 0
+fi
+echo "unexpected docker $*" >&2
+exit 1
+'
+if run_check >${tmp}/check-out 2>${tmp}/check-err; then
+    fail "disabled file provider should fail even when the dynamic file exists"
+fi
+grep -q 'TRAEFIK_FILE_PROVIDER=true' ${tmp}/check-err \
+    || fail "disabled file provider should tell the operator to enable it"
 
 echo "ok"
