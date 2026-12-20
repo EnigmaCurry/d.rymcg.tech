@@ -77,10 +77,10 @@ fi
 echo "unexpected docker $*" >&2
 exit 1
 '
-if run_check >/tmp/check-out 2>/tmp/check-err; then
+if run_check >${tmp}/check-out 2>${tmp}/check-err; then
     fail "stopped Traefik container should fail"
 fi
-grep -q 'present but not running' /tmp/check-err \
+grep -q 'present but not running' ${tmp}/check-err \
     || fail "stopped Traefik should name the running-state failure"
 
 write_docker '
@@ -101,10 +101,10 @@ fi
 echo "unexpected docker $*" >&2
 exit 1
 '
-if run_check >/tmp/check-out 2>/tmp/check-err; then
+if run_check >${tmp}/check-out 2>${tmp}/check-err; then
     fail "Traefik without the plugin files should fail"
 fi
-grep -q 'does not contain' /tmp/check-err \
+grep -q 'does not contain' ${tmp}/check-err \
     || fail "missing plugin files should fail clearly"
 
 write_docker '
@@ -132,10 +132,10 @@ fi
 echo "unexpected docker $*" >&2
 exit 1
 '
-if run_check >/tmp/check-out 2>/tmp/check-err; then
+if run_check >${tmp}/check-out 2>${tmp}/check-err; then
     fail "Traefik config without stripoauth2cookie should fail"
 fi
-grep -q 'does not enable stripoauth2cookie' /tmp/check-err \
+grep -q 'does not enable stripoauth2cookie' ${tmp}/check-err \
     || fail "plugins disabled should fail clearly"
 
 write_docker '
