@@ -34,7 +34,7 @@ keys key:
 	@export ENV_FILE="${ENV_FILE}" PROJECT_NAME="${PROJECT_NAME}" DOCKER_COMPOSE_FILE_ARGS="${DOCKER_COMPOSE_FILE_ARGS}"; \
 	python3 scripts/bifrost_admin.py keys
 
-.PHONY: key-create # Create a virtual key: NAME=bob TTL=7d TOKENS=1000000 [MODELS=a,b]
+.PHONY: key-create # Create a virtual key: NAME=bob TTL=7d TOKENS=1000000 [MODELS=a,b] (TTL=never, TOKENS=unlimited)
 key-create:
 	@export ENV_FILE="${ENV_FILE}" PROJECT_NAME="${PROJECT_NAME}" DOCKER_COMPOSE_FILE_ARGS="${DOCKER_COMPOSE_FILE_ARGS}" NAME="$(NAME)" TTL="$(TTL)" TOKENS="$(TOKENS)" MODELS="$(MODELS)"; \
 	python3 scripts/bifrost_admin.py key-create
@@ -79,12 +79,12 @@ key-info:
 	@export ENV_FILE="${ENV_FILE}" PROJECT_NAME="${PROJECT_NAME}" DOCKER_COMPOSE_FILE_ARGS="${DOCKER_COMPOSE_FILE_ARGS}" NAME="$(NAME)"; \
 	python3 scripts/bifrost_admin.py key-info
 
-.PHONY: key-extend # Add TTL to a key's expiry: NAME=bob TTL=7d
+.PHONY: key-extend # Add TTL to a key's expiry: NAME=bob TTL=7d (TTL=never clears expiry)
 key-extend:
 	@export ENV_FILE="${ENV_FILE}" PROJECT_NAME="${PROJECT_NAME}" DOCKER_COMPOSE_FILE_ARGS="${DOCKER_COMPOSE_FILE_ARGS}" NAME="$(NAME)" TTL="$(TTL)"; \
 	python3 scripts/bifrost_admin.py key-extend
 
-.PHONY: key-topup # Add TOKENS to a key's lifetime cap: NAME=bob TOKENS=100000
+.PHONY: key-topup # Add TOKENS to a key's lifetime cap: NAME=bob TOKENS=100000 (TOKENS=unlimited removes the cap)
 key-topup:
 	@export ENV_FILE="${ENV_FILE}" PROJECT_NAME="${PROJECT_NAME}" DOCKER_COMPOSE_FILE_ARGS="${DOCKER_COMPOSE_FILE_ARGS}" NAME="$(NAME)" TOKENS="$(TOKENS)"; \
 	python3 scripts/bifrost_admin.py key-topup
