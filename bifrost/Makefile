@@ -34,7 +34,7 @@ keys key:
 	@export ENV_FILE="${ENV_FILE}" PROJECT_NAME="${PROJECT_NAME}" DOCKER_COMPOSE_FILE_ARGS="${DOCKER_COMPOSE_FILE_ARGS}"; \
 	python3 scripts/bifrost_admin.py keys
 
-.PHONY: key-create # Create a virtual key: NAME=bob TTL=7d TOKENS=1000000 [MODELS=a,b] (TTL=never, TOKENS=unlimited)
+.PHONY: key-create # Create a virtual key: NAME=bob TTL=7d TOKENS=1000000 [MODELS=a,b] (TTL=forever, TOKENS=unlimited; TTL=never is an alias)
 key-create:
 	@export ENV_FILE="${ENV_FILE}" PROJECT_NAME="${PROJECT_NAME}" DOCKER_COMPOSE_FILE_ARGS="${DOCKER_COMPOSE_FILE_ARGS}" NAME="$(NAME)" TTL="$(TTL)" TOKENS="$(TOKENS)" MODELS="$(MODELS)"; \
 	python3 scripts/bifrost_admin.py key-create
@@ -79,7 +79,7 @@ key-info:
 	@export ENV_FILE="${ENV_FILE}" PROJECT_NAME="${PROJECT_NAME}" DOCKER_COMPOSE_FILE_ARGS="${DOCKER_COMPOSE_FILE_ARGS}" NAME="$(NAME)"; \
 	python3 scripts/bifrost_admin.py key-info
 
-.PHONY: key-extend # Add TTL to a key's expiry: NAME=bob TTL=7d (TTL=never clears expiry)
+.PHONY: key-extend # Add TTL to a key's expiry: NAME=bob TTL=7d (TTL=forever clears expiry; TTL=never is an alias)
 key-extend:
 	@export ENV_FILE="${ENV_FILE}" PROJECT_NAME="${PROJECT_NAME}" DOCKER_COMPOSE_FILE_ARGS="${DOCKER_COMPOSE_FILE_ARGS}" NAME="$(NAME)" TTL="$(TTL)"; \
 	python3 scripts/bifrost_admin.py key-extend
