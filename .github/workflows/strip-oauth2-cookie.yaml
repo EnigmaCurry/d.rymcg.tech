@@ -1,0 +1,25 @@
+## Cookie stripping after forward-auth must keep app cookies and drop
+## _oauth2_proxy plus split _oauth2_proxy_* cookies.
+
+name: Strip oauth2-proxy cookie
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  strip-oauth2-cookie:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Unit-test cookie stripping and compose wiring
+        run: oauth2-proxy/forward-auth-cookie-strip_test.sh

@@ -320,8 +320,9 @@ rows (`app:check`):
 
   `_e2e/oauth2_router_live.sh` runs the same router checks against a local
   Traefik, including Grimoire's `/mcp` bypass with `step_ca_mTLS@file` on
-  both the main router and the `/mcp` router. It needs Docker, not
-  DigitalOcean. The droplet suite does not start it.
+  both the main router and the `/mcp` router. It also checks that
+  forward-auth still sees `_oauth2_proxy` and that the backend does not.
+  It needs Docker, not DigitalOcean. The droplet suite does not start it.
 * **grimoire** (pulls in **step-ca**): mTLS on the host, including `/mcp`,
   with HTTP basic auth as the sentry and `GRIMOIRE_MCP_BYPASS_AUTH=true`.
   The variable is `GRIMOIRE_MTLS_AUTH` (not `GRIMOIRE_MTLS`). When

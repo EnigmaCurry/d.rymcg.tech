@@ -237,6 +237,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path == "/oauth2/auth":
+            with open("/state/last-auth-cookie", "w", encoding="utf-8") as fh:
+                fh.write(self.headers.get("Cookie", ""))
             user = self._user()
             if user is None:
                 self.send_response(401)
@@ -273,9 +275,13 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        self.send_response(404)
-        self.send_header("Content-Length", "0")
+        cookie = self.headers.get("Cookie", "")
+        body = cookie.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
+        self.wfile.write(body)
 
     def log_message(self, fmt, *args):
         sys.stderr.write("%s\n" % (fmt % args))
@@ -331,7 +337,7 @@ if __name__ == "__main__":
     ThreadingHTTPServer(("0.0.0.0", 3210), Handler).serve_forever()
 PY
 
-mkdir -p "${D}/certs" "${D}/dynamic" "${D}/plugins-local/src/github.com/enigmacurry"
+mkdir -p "${D}/certs" "${D}/dynamic" "${D}/auth-state" "${D}/plugins-local/src/github.com/enigmacurry"
 if [[ -f /tmp/traefik-header-authorization/.traefik.yml ]]; then
     cp -a /tmp/traefik-header-authorization "${D}/plugins-local/src/github.com/enigmacurry/traefik-header-authorization"
     rm -rf "${D}/plugins-local/src/github.com/enigmacurry/traefik-header-authorization/.git"
@@ -340,6 +346,8 @@ else
         "${D}/plugins-local/src/github.com/enigmacurry/traefik-header-authorization"
     rm -rf "${D}/plugins-local/src/github.com/enigmacurry/traefik-header-authorization/.git"
 fi
+cp -a "${ROOT}/traefik/traefik/plugins/strip-oauth2-cookie" \
+    "${D}/plugins-local/src/github.com/enigmacurry/traefik-plugin-strip-oauth2-cookie"
 
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "${D}/certs/ca.key" -out "${D}/certs/ca.crt" \
     -days 2 -subj /CN=e2e-live-ca >/dev/null 2>&1
@@ -407,6 +415,8 @@ experimental:
   localPlugins:
     headauth:
       moduleName: github.com/enigmacurry/traefik-header-authorization
+    stripoauth2cookie:
+      moduleName: github.com/enigmacurry/traefik-plugin-strip-oauth2-cookie
 EOF
 
 cat > "${D}/compose.yaml" << EOF
@@ -434,13 +444,16 @@ services:
     networks: [oauth2live]
     volumes:
       - ${D}/auth.py:/opt/auth.py:ro
+      - ${D}/auth-state:/state
     labels:
       - traefik.enable=true
       - traefik.docker.network=oauth2live
-      - traefik.http.middlewares.forward-auth.forwardAuth.address=http://auth:4180/oauth2/auth
-      - traefik.http.middlewares.forward-auth.forwardAuth.trustForwardHeader=true
-      - traefik.http.middlewares.forward-auth.forwardAuth.maxResponseBodySize=8192
-      - "traefik.http.middlewares.forward-auth.forwardAuth.authResponseHeaders=${HEADERS}"
+      - traefik.http.middlewares.forward-auth-check.forwardAuth.address=http://auth:4180/oauth2/auth
+      - traefik.http.middlewares.forward-auth-check.forwardAuth.trustForwardHeader=true
+      - traefik.http.middlewares.forward-auth-check.forwardAuth.maxResponseBodySize=8192
+      - "traefik.http.middlewares.forward-auth-check.forwardAuth.authResponseHeaders=${HEADERS}"
+      - traefik.http.middlewares.strip-oauth2-cookie.plugin.stripoauth2cookie.cookieName=_oauth2_proxy
+      - traefik.http.middlewares.forward-auth.chain.middlewares=forward-auth-check@docker,strip-oauth2-cookie@docker
       - traefik.http.services.oauth2-proxy.loadbalancer.server.port=4180
       - traefik.http.routers.oauth2-proxy.rule=Host(\`oauth.live.test\`)
       - traefik.http.routers.oauth2-proxy.entrypoints=web
@@ -644,6 +657,37 @@ if [[ "${CODE}" == "200" && "${body}" == *"${TOKEN}"* && "${body}" == *"member@l
     check authorization-passthrough 1 "HTTP ${CODE} bearer kept, spoofed email replaced"
 else
     check authorization-passthrough 0 "HTTP ${CODE} body=$(printf '%s' "${body}" | tr '\n' ' ' | cut -c1-160)"
+fi
+
+curl_do GET "http://whoami-group.live.test:${HTTP_PORT}/" \
+    --resolve "$(resolve whoami-group.live.test "${HTTP_PORT}")" \
+    -H 'Accept: application/json' \
+    -H 'Cookie: e2e_session=member; _oauth2_proxy=session-secret; _oauth2_proxy_0=split; _oauth2_proxy_csrf=csrf; app=keep; my_oauth2_proxy=similar'
+body=$(cat "${BODY}")
+auth_cookie=$(cat "${D}/auth-state/last-auth-cookie" 2>/dev/null || true)
+if [[ "${auth_cookie}" == *"_oauth2_proxy=session-secret"* && "${auth_cookie}" == *"e2e_session=member"* ]]; then
+    check forward-auth-sees-oauth-cookie 1 "auth subrequest kept _oauth2_proxy"
+else
+    check forward-auth-sees-oauth-cookie 0 "auth cookie=${auth_cookie}"
+fi
+if [[ "${CODE}" == "200" && "${body}" == *"member@live.test"* && "${body}" == *"app=keep"* && "${body}" == *"my_oauth2_proxy=similar"* && "${body}" == *"e2e_session=member"* && "${body}" != *"_oauth2_proxy=session-secret"* && "${body}" != *"_oauth2_proxy_0=split"* && "${body}" != *"_oauth2_proxy_csrf=csrf"* ]]; then
+    check backend-cookie-stripped 1 "HTTP ${CODE} backend kept app cookies and dropped oauth2-proxy cookies"
+else
+    check backend-cookie-stripped 0 "HTTP ${CODE} body=$(printf '%s' "${body}" | tr '\n' ' ' | cut -c1-200)"
+fi
+if [[ "${CODE}" == "200" && "${body}" == *"X-Auth-Request-Email: member@live.test"* ]]; then
+    check backend-auth-headers 1 "identity headers reached the backend"
+else
+    check backend-auth-headers 0 "HTTP ${CODE} missing X-Auth-Request-Email"
+fi
+
+curl_do GET "http://oauth.live.test:${HTTP_PORT}/cookie-echo" \
+    --resolve "$(resolve oauth.live.test "${HTTP_PORT}")" \
+    -H 'Cookie: _oauth2_proxy=session-secret; app=keep'
+if [[ "${CODE}" == "200" ]] && grep -q '_oauth2_proxy=session-secret' "${BODY}" && grep -q 'app=keep' "${BODY}"; then
+    check public-auth-router-keeps-cookie 1 "oauth2-proxy public router still received _oauth2_proxy"
+else
+    check public-auth-router-keeps-cookie 0 "HTTP ${CODE} body=$(head -c 80 "${BODY}" | tr '\n' ' ')"
 fi
 if [[ "${CODE}" == "200" && "${body}" == *"member@live.test"* && "${body}" != *"attacker@example.com"* && "${body}" != *"X-Forwarded-User: attacker"* ]]; then
     check spoofed-identity-replaced 1 "HTTP ${CODE}"

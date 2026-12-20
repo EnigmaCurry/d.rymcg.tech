@@ -1,0 +1,36 @@
+#!/bin/bash
+# Check that forward-auth strips oauth2-proxy cookies after the auth check
+# and that the public auth router still receives those cookies.
+#
+# Usage: ./forward-auth-cookie-strip_test.sh
+
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")"
+ROOT="$(cd .. && pwd)"
+
+fail() {
+    echo "FAIL: $*" >&2
+    exit 1
+}
+
+grep -q 'traefik.http.middlewares.forward-auth-check.forwardAuth.address=' docker-compose.yaml \
+    || fail "forward-auth-check must own the forwardAuth address"
+grep -q 'traefik.http.middlewares.strip-oauth2-cookie.plugin.stripoauth2cookie.cookieName=' docker-compose.yaml \
+    || fail "strip-oauth2-cookie middleware is missing"
+grep -q 'traefik.http.middlewares.forward-auth.chain.middlewares=forward-auth-check@docker,strip-oauth2-cookie@docker' docker-compose.yaml \
+    || fail "forward-auth must chain auth then cookie strip"
+grep -q 'traefik.http.routers.oauth2-proxy.middlewares=' docker-compose.yaml \
+    && fail "public oauth2-proxy router must not attach cookie stripping"
+grep -q 'forward-auth-check.forwardAuth.authResponseHeaders=' docker-compose.instance.yaml \
+    || fail "override must set authResponseHeaders on forward-auth-check"
+grep -q 'OAUTH2_PROXY_COOKIE_NAME=' .env-dist \
+    || fail ".env-dist must document OAUTH2_PROXY_COOKIE_NAME"
+grep -q 'stripoauth2cookie:' "${ROOT}/traefik/config/traefik.yml" \
+    || fail "Traefik static config must load stripoauth2cookie"
+grep -q 'plugins/strip-oauth2-cookie' "${ROOT}/traefik/traefik/Dockerfile" \
+    || fail "Traefik image must copy the vendored cookie-strip plugin"
+
+bash "${ROOT}/traefik/traefik/plugins/strip-oauth2-cookie/plugin_test.sh"
+
+echo "ok"

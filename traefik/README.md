@@ -358,6 +358,14 @@ This configuration has builtin support for the following plugins:
    for implementing mTLS sentry authentication, it forwards the
    client's authenticated name (CN) as the `X-Client-CN` header field
    to your app.
+ * `stripoauth2cookie` is vendored in this repository
+   (`traefik/plugins/strip-oauth2-cookie`). After
+   [oauth2-proxy](../oauth2-proxy) forward-auth accepts a request, it
+   removes the `_oauth2_proxy` session cookie and `_oauth2_proxy_*`
+   split cookies before Traefik forwards the request to the app. It
+   loads whenever `TRAEFIK_PLUGINS=true`. Reinstall Traefik before
+   reinstalling oauth2-proxy so the plugin is present when
+   `forward-auth` becomes a chain that uses it.
  
 You can add third party plugins by modifying the
 [Dockerfile](Dockerfile), and follow the example of blockpath. You
