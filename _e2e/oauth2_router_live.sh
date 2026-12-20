@@ -659,6 +659,25 @@ else
     check authorization-passthrough 0 "HTTP ${CODE} body=$(printf '%s' "${body}" | tr '\n' ' ' | cut -c1-160)"
 fi
 
+if [[ "${CODE}" == "200" && "${body}" == *"member@live.test"* && "${body}" != *"attacker@example.com"* && "${body}" != *"X-Forwarded-User: attacker"* ]]; then
+    check spoofed-identity-replaced 1 "HTTP ${CODE}"
+else
+    check spoofed-identity-replaced 0 "HTTP ${CODE}"
+fi
+
+curl_do GET "http://whoami-group.live.test:${HTTP_PORT}/" \
+    --resolve "$(resolve whoami-group.live.test "${HTTP_PORT}")" \
+    -H 'Accept: */*' \
+    -H 'X-Auth-Request-Email: attacker@example.com' \
+    -H 'X-Forwarded-User: attacker'
+if [[ "${CODE}" == "401" ]]; then
+    check spoofed-identity-no-session 1 "HTTP ${CODE}"
+else
+    check spoofed-identity-no-session 0 "HTTP ${CODE}"
+fi
+
+## Cookie stripping runs after the spoofed-identity checks so those
+## assertions still read the spoofed request's CODE and body.
 curl_do GET "http://whoami-group.live.test:${HTTP_PORT}/" \
     --resolve "$(resolve whoami-group.live.test "${HTTP_PORT}")" \
     -H 'Accept: application/json' \
@@ -688,22 +707,6 @@ if [[ "${CODE}" == "200" ]] && grep -q '_oauth2_proxy=session-secret' "${BODY}" 
     check public-auth-router-keeps-cookie 1 "oauth2-proxy public router still received _oauth2_proxy"
 else
     check public-auth-router-keeps-cookie 0 "HTTP ${CODE} body=$(head -c 80 "${BODY}" | tr '\n' ' ')"
-fi
-if [[ "${CODE}" == "200" && "${body}" == *"member@live.test"* && "${body}" != *"attacker@example.com"* && "${body}" != *"X-Forwarded-User: attacker"* ]]; then
-    check spoofed-identity-replaced 1 "HTTP ${CODE}"
-else
-    check spoofed-identity-replaced 0 "HTTP ${CODE}"
-fi
-
-curl_do GET "http://whoami-group.live.test:${HTTP_PORT}/" \
-    --resolve "$(resolve whoami-group.live.test "${HTTP_PORT}")" \
-    -H 'Accept: */*' \
-    -H 'X-Auth-Request-Email: attacker@example.com' \
-    -H 'X-Forwarded-User: attacker'
-if [[ "${CODE}" == "401" ]]; then
-    check spoofed-identity-no-session 1 "HTTP ${CODE}"
-else
-    check spoofed-identity-no-session 0 "HTTP ${CODE}"
 fi
 
 curl_do GET "http://whoami-group.live.test:${HTTP_PORT}/" \

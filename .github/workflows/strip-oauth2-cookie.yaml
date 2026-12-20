@@ -1,5 +1,7 @@
 ## Cookie stripping after forward-auth must keep app cookies and drop
 ## _oauth2_proxy plus split _oauth2_proxy_* cookies.
+## No paths filter: the other oauth2-proxy workflows run on every pull
+## request the same way, and this check also covers Traefik plugin wiring.
 
 name: Strip oauth2-proxy cookie
 

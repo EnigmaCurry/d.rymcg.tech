@@ -41,4 +41,4 @@ install-hook:
 
 .PHONY: install-hook-pre
 install-hook-pre:
-	@echo
+	@bash ./check-traefik-stripoauth2cookie.sh

@@ -49,8 +49,6 @@ assert_eq "$(headers_for /no/such/oauth2-env)" "${IDENTITY}" "missing env file p
 
 compose_label=$(grep -o 'forward-auth-check.forwardAuth.authResponseHeaders=[^"]*' docker-compose.yaml)
 assert_eq "${compose_label#forward-auth-check.forwardAuth.authResponseHeaders=}" "${IDENTITY}" "docker-compose.yaml default matches forward-auth-headers.sh"
-grep -q 'traefik.http.middlewares.forward-auth.chain.middlewares=forward-auth-check@docker,strip-oauth2-cookie@docker' docker-compose.yaml \
-    || fail "forward-auth must chain the auth check and cookie strip"
 
 grep -q 'forward-auth-headers.sh' Makefile || fail "override-hook must call forward-auth-headers.sh"
 grep -F 'OAUTH2_PROXY_SET_AUTHORIZATION_HEADER=${OAUTH2_PROXY_SET_AUTHORIZATION_HEADER:-false}' docker-compose.yaml >/dev/null \

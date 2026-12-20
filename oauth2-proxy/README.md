@@ -239,7 +239,19 @@ adds the `X-Auth-Request-*` identity headers.
 Apps keep attaching `forward-auth@docker`. Reinstalling an app is not
 required for stripping to start. The Traefik image must include the
 `stripoauth2cookie` local plugin, which `make traefik install` builds
-in.
+in. Cookie stripping requires Traefik plugins: leave
+`TRAEFIK_PLUGINS=true` (the default). `make oauth2-proxy install`
+checks a Traefik container on this Docker context and refuses to
+continue when that container is missing the plugin.
+
+The cookie is scoped to `.${OAUTH2_PROXY_COOKIE_DOMAIN}`, so the
+browser still sends it to every host on that domain. Stripping happens
+only on routers that attach `forward-auth@docker`. Unprotected apps,
+HTTP basic-auth apps, and mTLS-only apps on the same domain still
+receive `_oauth2_proxy`, including an unprotected `whoami`. An
+entrypoint-wide strip cannot fix that: `forward-auth` itself needs the
+cookie on the auth subrequest. Keep untrusted or unprotected apps off
+the cookie domain, or narrow `OAUTH2_PROXY_COOKIE_DOMAIN`.
 
 ## Upgrade
 
@@ -248,7 +260,9 @@ Existing installs keep working with `OAUTH2_PROXY_VERSION` and without
 from the official prebuilt image instead of compiling Go on the host.
 
 Cookie stripping needs Traefik and oauth2-proxy updated in that order.
-`make restart` does not rebuild the Traefik image or rewrite labels.
+oauth2-proxy now requires Traefik plugins (`TRAEFIK_PLUGINS=true`, the
+default). Update Traefik before oauth2-proxy. `make restart` does not
+rebuild the Traefik image or rewrite labels.
 
 1. In `traefik`, run `make install`. That rebuilds the image with the
    vendored `stripoauth2cookie` plugin and reloads Traefik. Until this

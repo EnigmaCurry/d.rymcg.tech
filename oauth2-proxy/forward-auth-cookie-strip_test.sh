@@ -30,7 +30,10 @@ grep -q 'stripoauth2cookie:' "${ROOT}/traefik/config/traefik.yml" \
     || fail "Traefik static config must load stripoauth2cookie"
 grep -q 'plugins/strip-oauth2-cookie' "${ROOT}/traefik/traefik/Dockerfile" \
     || fail "Traefik image must copy the vendored cookie-strip plugin"
+grep -q 'check-traefik-stripoauth2cookie.sh' Makefile \
+    || fail "install-hook-pre must check Traefik for stripoauth2cookie"
 
 bash "${ROOT}/traefik/traefik/plugins/strip-oauth2-cookie/plugin_test.sh"
+bash ./check-traefik-stripoauth2cookie_test.sh
 
 echo "ok"
