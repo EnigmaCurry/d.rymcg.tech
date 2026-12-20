@@ -17,7 +17,7 @@ DYNAMIC_FILE="/data/config/dynamic/strip-oauth2-cookie.yml"
 fail() {
     echo "ERROR: $*" >&2
     echo "Run \`make traefik install\` first so Traefik writes strip-oauth2-cookie@file," >&2
-    echo "and keep TRAEFIK_PLUGINS=true (the default). Then reinstall this app." >&2
+    echo "Then reinstall this app." >&2
     exit 1
 }
 
@@ -57,8 +57,8 @@ if [[ -z "${config}" ]]; then
     fail "Traefik has no ${DYNAMIC_FILE} (reinstall Traefik after updating this repository)"
 fi
 
-if ! printf '%s\n' "${config}" | grep -q 'stripoauth2cookie:'; then
-    fail "Traefik file provider does not define strip-oauth2-cookie (is TRAEFIK_PLUGINS=false?)"
+if ! printf '%s\n' "${config}" | grep -q 'strip-oauth2-cookie:'; then
+    fail "Traefik file provider does not define strip-oauth2-cookie"
 fi
 
 echo "Traefik strip-oauth2-cookie@file middleware is present"

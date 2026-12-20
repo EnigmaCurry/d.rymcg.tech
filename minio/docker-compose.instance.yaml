@@ -6,7 +6,6 @@
 
 #! ### Standard project vars:
 #@ load("@ytt:data", "data")
-#@ traefik_plugins = getattr(data.values, "traefik_plugins", "true") == "true"
 #@ project = data.values.project
 #@ instance = data.values.instance
 #@ context = data.values.context
@@ -85,7 +84,7 @@ services:
       #@ end
       
       #! Apply all middlewares (do this at the end!)
-      #@ if traefik_plugins and "forward-auth@docker" not in public_middlewares and "strip-oauth2-cookie@file" not in public_middlewares:
+      #@ if "strip-oauth2-cookie@file" not in public_middlewares:
       #@   public_middlewares.append("strip-oauth2-cookie@file")
       #@ end
       - "traefik.http.routers.(@= router_public @).middlewares=(@= ','.join(public_middlewares) @)"
@@ -184,7 +183,7 @@ services:
       #@ end
 
       #! Apply all middlewares (do this at the end!)
-      #@ if traefik_plugins and "forward-auth@docker" not in minio_console_middlewares and "strip-oauth2-cookie@file" not in minio_console_middlewares:
+      #@ if "strip-oauth2-cookie@file" not in minio_console_middlewares:
       #@   minio_console_middlewares.append("strip-oauth2-cookie@file")
       #@ end
       - "traefik.http.routers.(@= router_console @).middlewares=(@= ','.join(minio_console_middlewares) @)"

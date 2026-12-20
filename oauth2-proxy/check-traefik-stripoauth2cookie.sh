@@ -14,6 +14,7 @@ set -euo pipefail
 PLUGIN_MODULE="github.com/enigmacurry/traefik-plugin-strip-oauth2-cookie"
 PLUGIN_FILE="/plugins-local/src/${PLUGIN_MODULE}/plugin.go"
 CONFIG_FILE="/data/config/traefik.yml"
+DYNAMIC_FILE="/data/config/dynamic/strip-oauth2-cookie.yml"
 
 fail() {
     echo "ERROR: $*" >&2
@@ -66,6 +67,34 @@ fi
 
 if ! printf '%s\n' "${config}" | grep -q 'stripoauth2cookie:'; then
     fail "Traefik config does not enable stripoauth2cookie (is TRAEFIK_PLUGINS=false?)"
+fi
+
+dynamic=$(docker exec "${container}" cat "${DYNAMIC_FILE}" 2>/dev/null || true)
+if [[ -z "${dynamic}" ]] || ! printf '%s\n' "${dynamic}" | grep -q 'strip-oauth2-cookie:'; then
+    fail "Traefik file provider does not define strip-oauth2-cookie"
+fi
+
+# One cookie name: oauth2-proxy and Traefik must agree. Traefik cannot
+# read oauth2-proxy's env file, so a custom name has to be set in both.
+ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+DOCKER_CONTEXT=$(docker context show 2>/dev/null || true)
+if [[ -n "${DOCKER_CONTEXT}" ]]; then
+    if [[ -n "${DRT_ENV_DIR:-}" ]]; then
+        oauth_env="${DRT_ENV_DIR}/oauth2-proxy/.env_${DOCKER_CONTEXT}_default"
+        traefik_env="${DRT_ENV_DIR}/traefik/.env_${DOCKER_CONTEXT}_default"
+    else
+        oauth_env="${ROOT_DIR}/oauth2-proxy/.env_${DOCKER_CONTEXT}_default"
+        traefik_env="${ROOT_DIR}/traefik/.env_${DOCKER_CONTEXT}_default"
+    fi
+    if [[ -f "${oauth_env}" && -f "${traefik_env}" ]]; then
+        oauth_name=$("${ROOT_DIR}/_scripts/dotenv" -f "${oauth_env}" get OAUTH2_PROXY_COOKIE_NAME 2>/dev/null || true)
+        traefik_name=$("${ROOT_DIR}/_scripts/dotenv" -f "${traefik_env}" get TRAEFIK_STRIP_OAUTH2_COOKIE_NAME 2>/dev/null || true)
+        [[ -n "${oauth_name}" ]] || oauth_name=_oauth2_proxy
+        [[ -n "${traefik_name}" ]] || traefik_name=_oauth2_proxy
+        if [[ "${oauth_name}" != "${traefik_name}" ]]; then
+            fail "OAUTH2_PROXY_COOKIE_NAME (${oauth_name}) does not match TRAEFIK_STRIP_OAUTH2_COOKIE_NAME (${traefik_name})"
+        fi
+    fi
 fi
 
 echo "Traefik stripoauth2cookie plugin is enabled"

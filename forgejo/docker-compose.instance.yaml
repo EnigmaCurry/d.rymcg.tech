@@ -6,7 +6,6 @@
 
 #! ### Standard project vars:
 #@ load("@ytt:data", "data")
-#@ traefik_plugins = getattr(data.values, "traefik_plugins", "true") == "true"
 #@ project = data.values.project
 #@ instance = data.values.instance
 #@ context = data.values.context
@@ -64,9 +63,7 @@ services:
       - "traefik.http.middlewares.(@= router @)-logout-redirect1.redirectregex.regex=.*"
       - "traefik.http.middlewares.(@= router @)-logout-redirect1.redirectregex.replacement=https://(@= traefik_host @)/logout2"
       #@ logout1_middlewares = "{}-ipallowlist,{}-logout1,{}-logout-redirect1".format(router, router, router)
-      #@ if traefik_plugins:
-      #@   logout1_middlewares = logout1_middlewares + ",strip-oauth2-cookie@file"
-      #@ end
+      #@ logout1_middlewares = logout1_middlewares + ",strip-oauth2-cookie@file"
       - "traefik.http.routers.(@= router @)-logout1.middlewares=(@= logout1_middlewares @)"
       #! Logout phase 2 (deletes 'i_like_gitea' cookie):
       - "traefik.http.routers.(@= router @)-logout2.rule=Host(`(@= traefik_host @)`) && Path(`/logout2`)"
@@ -75,9 +72,7 @@ services:
       - "traefik.http.middlewares.(@= router @)-logout-redirect2.redirectregex.regex=.*"
       - "traefik.http.middlewares.(@= router @)-logout-redirect2.redirectregex.replacement=https://(@= traefik_host @)/user/login"
       #@ logout2_middlewares = "{}-ipallowlist,{}-logout2,{}-logout-redirect2".format(router, router, router)
-      #@ if traefik_plugins:
-      #@   logout2_middlewares = logout2_middlewares + ",strip-oauth2-cookie@file"
-      #@ end
+      #@ logout2_middlewares = logout2_middlewares + ",strip-oauth2-cookie@file"
       - "traefik.http.routers.(@= router @)-logout2.middlewares=(@= logout2_middlewares @)"
 
       #@ if enable_mtls_auth:
@@ -92,7 +87,7 @@ services:
       #@ end
 
       #! Apply all middlewares (do this at the end!)
-      #@ if traefik_plugins and "forward-auth@docker" not in enabled_middlewares and "strip-oauth2-cookie@file" not in enabled_middlewares:
+      #@ if "strip-oauth2-cookie@file" not in enabled_middlewares:
       #@   enabled_middlewares.append("strip-oauth2-cookie@file")
       #@ end
       - "traefik.http.routers.(@= router @).middlewares=(@= ','.join(enabled_middlewares) @)"
@@ -105,9 +100,7 @@ services:
       - "traefik.http.routers.(@= webhook_router @).service=(@= router @)"
       - "traefik.http.middlewares.(@= webhook_router @)-ipallowlist.ipallowlist.sourcerange=(@= ip_sourcerange @)"
       #@ webhook_middlewares = "{}-ipallowlist".format(webhook_router)
-      #@ if traefik_plugins:
-      #@   webhook_middlewares = webhook_middlewares + ",strip-oauth2-cookie@file"
-      #@ end
+      #@ webhook_middlewares = webhook_middlewares + ",strip-oauth2-cookie@file"
       - "traefik.http.routers.(@= webhook_router @).middlewares=(@= webhook_middlewares @)"
       #@ end
 

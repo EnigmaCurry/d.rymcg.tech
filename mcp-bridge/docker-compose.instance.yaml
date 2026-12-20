@@ -6,7 +6,6 @@
 
 #! ### Standard project vars:
 #@ load("@ytt:data", "data")
-#@ traefik_plugins = getattr(data.values, "traefik_plugins", "true") == "true"
 #@ project = data.values.project
 #@ instance = data.values.instance
 #@ context = data.values.context
@@ -87,7 +86,7 @@ services:
       #@   end
       #@   mcp_parts.append("mtls-header@file")
       #@ end
-      #@ if traefik_plugins and "forward-auth@docker" not in mcp_parts:
+      #@ if "strip-oauth2-cookie@file" not in mcp_parts:
       #@   mcp_parts.append("strip-oauth2-cookie@file")
       #@ end
       #@ mcp_mw = ",".join(mcp_parts)
@@ -121,7 +120,7 @@ services:
       #@   end
       #@   page_parts.append("mtls-header@file")
       #@ end
-      #@ if traefik_plugins and "forward-auth@docker" not in page_parts:
+      #@ if "strip-oauth2-cookie@file" not in page_parts:
       #@   page_parts.append("strip-oauth2-cookie@file")
       #@ end
       #@ page_mw = ",".join(page_parts)

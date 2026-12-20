@@ -153,11 +153,24 @@ fi
 if [[ "$1" == "exec" && "$3" == "test" ]]; then
     exit 0
 fi
-if [[ "$1" == "exec" && "$3" == "cat" ]]; then
+if [[ "$1" == "exec" && "$3" == "cat" && "$4" == "/data/config/traefik.yml" ]]; then
     echo "experimental:"
     echo "  localPlugins:"
     echo "    stripoauth2cookie:"
     echo "      modulename: github.com/enigmacurry/traefik-plugin-strip-oauth2-cookie"
+    exit 0
+fi
+if [[ "$1" == "exec" && "$3" == "cat" && "$4" == "/data/config/dynamic/strip-oauth2-cookie.yml" ]]; then
+    echo "http:"
+    echo "  middlewares:"
+    echo "    strip-oauth2-cookie:"
+    echo "      plugin:"
+    echo "        stripoauth2cookie:"
+    echo "          cookieName: _oauth2_proxy"
+    exit 0
+fi
+if [[ "$1" == "context" && "$2" == "show" ]]; then
+    echo testctx
     exit 0
 fi
 echo "unexpected docker $*" >&2

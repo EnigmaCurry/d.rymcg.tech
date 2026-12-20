@@ -216,11 +216,15 @@ if grep -q 'strip-oauth2-cookie@file' "${D}/whoami-public.yaml" && \
 else
     check render-public-whoami-strips-cookie 0 "unprotected whoami missing cookie strip"
 fi
-if grep 'whoami-group-whoami.middlewares=' "${D}/whoami.yaml" | grep -q 'forward-auth@docker' && \
-   ! grep 'whoami-group-whoami.middlewares=' "${D}/whoami.yaml" | grep -q 'strip-oauth2-cookie@file'; then
-    check render-oauth-whoami-keeps-forward-auth 1 "OAuth2 whoami keeps forward-auth without a second strip"
+if grep 'whoami-group-whoami.middlewares=' "${D}/whoami.yaml" | grep -q 'forward-auth@docker'; then
+    check render-oauth-whoami-keeps-forward-auth 1 "OAuth2 whoami keeps forward-auth@docker"
 else
     check render-oauth-whoami-keeps-forward-auth 0 "OAuth2 whoami middleware list changed"
+fi
+if grep 'whoami-group-whoami-options.middlewares=' "${D}/whoami.yaml" | grep -q 'strip-oauth2-cookie@file'; then
+    check render-oauth-options-strips-cookie 1 "OAuth2 OPTIONS router attaches strip-oauth2-cookie@file"
+else
+    check render-oauth-options-strips-cookie 0 "OAuth2 OPTIONS router missing cookie strip"
 fi
 
 ## --- stubs, certs, traefik -------------------------------------------------------
@@ -478,8 +482,7 @@ services:
       - traefik.http.middlewares.forward-auth-check.forwardAuth.trustForwardHeader=true
       - traefik.http.middlewares.forward-auth-check.forwardAuth.maxResponseBodySize=8192
       - "traefik.http.middlewares.forward-auth-check.forwardAuth.authResponseHeaders=${HEADERS}"
-      - traefik.http.middlewares.strip-oauth2-cookie.plugin.stripoauth2cookie.cookieName=_oauth2_proxy
-      - traefik.http.middlewares.forward-auth.chain.middlewares=forward-auth-check@docker,strip-oauth2-cookie@docker
+      - traefik.http.middlewares.forward-auth.chain.middlewares=forward-auth-check@docker,strip-oauth2-cookie@file
       - traefik.http.services.oauth2-proxy.loadbalancer.server.port=4180
       - traefik.http.routers.oauth2-proxy.rule=Host(\`oauth.live.test\`)
       - traefik.http.routers.oauth2-proxy.entrypoints=web

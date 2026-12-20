@@ -16,10 +16,10 @@ fail() {
 
 grep -q 'traefik.http.middlewares.forward-auth-check.forwardAuth.address=' docker-compose.yaml \
     || fail "forward-auth-check must own the forwardAuth address"
-grep -q 'traefik.http.middlewares.strip-oauth2-cookie.plugin.stripoauth2cookie.cookieName=' docker-compose.yaml \
-    || fail "strip-oauth2-cookie middleware is missing"
-grep -q 'traefik.http.middlewares.forward-auth.chain.middlewares=forward-auth-check@docker,strip-oauth2-cookie@docker' docker-compose.yaml \
-    || fail "forward-auth must chain auth then cookie strip"
+grep -q 'traefik.http.middlewares.strip-oauth2-cookie.plugin' docker-compose.yaml \
+    && fail "oauth2-proxy must not define its own strip-oauth2-cookie middleware"
+grep -q 'traefik.http.middlewares.forward-auth.chain.middlewares=forward-auth-check@docker,strip-oauth2-cookie@file' docker-compose.yaml \
+    || fail "forward-auth must chain auth then strip-oauth2-cookie@file"
 grep -q 'traefik.http.routers.oauth2-proxy.middlewares=' docker-compose.yaml \
     && fail "public oauth2-proxy router must not attach cookie stripping"
 grep -q 'forward-auth-check.forwardAuth.authResponseHeaders=' docker-compose.instance.yaml \

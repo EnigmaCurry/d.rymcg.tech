@@ -1,11 +1,16 @@
 #@ load("@ytt:data", "data")
-#! Cookie stripping is a local plugin. TRAEFIK_PLUGINS=false omits this
-#! middleware so app routers must not reference strip-oauth2-cookie@file.
-#@ if data.values.plugins == "true":
+#! Always define this middleware so app routers can attach
+#! strip-oauth2-cookie@file without reading TRAEFIK_PLUGINS.
+#! Plugins on: strip the oauth2-proxy session cookie.
+#! Plugins off: a no-op headers middleware, so the reference still loads.
 http:
   middlewares:
     strip-oauth2-cookie:
+      #@ if data.values.plugins == "true":
       plugin:
         stripoauth2cookie:
           cookieName: #@ data.values.strip_oauth2_cookie_name
-#@ end
+      #@ else:
+      headers:
+        customRequestHeaders: {}
+      #@ end

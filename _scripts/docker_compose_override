@@ -30,26 +30,6 @@ fi
 
 YTT_DATA_ARGS=("--data-value" "context=${DOCKER_CONTEXT}")
 
-## App templates cannot read Traefik's env file themselves. When a
-## template asks for traefik_plugins, pass TRAEFIK_PLUGINS from this
-## context's Traefik config so TRAEFIK_PLUGINS=false never references
-## strip-oauth2-cookie@file. Missing Traefik config defaults to true,
-## matching traefik/.env-dist.
-if grep -q 'traefik_plugins' docker-compose.instance.yaml; then
-    ROOT_DIR=$(dirname "${BIN}")
-    if [[ -n "${DRT_ENV_DIR:-}" ]]; then
-        TRAEFIK_ENV="${DRT_ENV_DIR}/traefik/.env_${DOCKER_CONTEXT}_default"
-    else
-        TRAEFIK_ENV="${ROOT_DIR}/traefik/.env_${DOCKER_CONTEXT}_default"
-    fi
-    TRAEFIK_PLUGINS_VALUE=true
-    if [[ -f "${TRAEFIK_ENV}" ]]; then
-        TRAEFIK_PLUGINS_VALUE="$(${BIN}/dotenv -f "${TRAEFIK_ENV}" get TRAEFIK_PLUGINS 2>/dev/null || true)"
-        [[ -n "${TRAEFIK_PLUGINS_VALUE}" ]] || TRAEFIK_PLUGINS_VALUE=true
-    fi
-    YTT_DATA_ARGS+=("--data-value" "traefik_plugins=${TRAEFIK_PLUGINS_VALUE}")
-fi
-
 for var in "$@"; do
     ytt_var="${var}"
     value=""
@@ -85,9 +65,9 @@ cat <<EOF > ${OVERRIDE}
 EOF
 ytt "${YTT_DATA_ARGS[@]}" < docker-compose.instance.yaml >> ${OVERRIDE}
 
-## Non-OAuth2 routers may now name strip-oauth2-cookie@file. If Traefik
-## is already running on this context, refuse to leave a missing
-## middleware in the override: reinstall Traefik first.
+## App routers name strip-oauth2-cookie@file. If Traefik is already
+## running on this context, refuse to leave a missing middleware in
+## the override: reinstall Traefik first.
 if grep -q 'strip-oauth2-cookie@file' "${OVERRIDE}"; then
     "${BIN}/check_traefik_strip_oauth2_cookie_file.sh"
 fi

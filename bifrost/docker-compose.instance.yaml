@@ -6,7 +6,6 @@
 
 #! ### Standard project vars:
 #@ load("@ytt:data", "data")
-#@ traefik_plugins = getattr(data.values, "traefik_plugins", "true") == "true"
 #@ project = data.values.project
 #@ instance = data.values.instance
 #@ traefik_host = data.values.traefik_host
@@ -37,9 +36,7 @@
 #@   labels.append("traefik.http.routers.{}.entrypoints={}".format(api_router, traefik_entrypoint))
 #@   labels.append("traefik.http.middlewares.{}-ipallowlist.ipallowlist.sourcerange={}".format(api_router, ip_sourcerange))
 #@   api_middlewares = "{}-ipallowlist".format(api_router)
-#@   if traefik_plugins:
-#@     api_middlewares = api_middlewares + ",strip-oauth2-cookie@file"
-#@   end
+#@   api_middlewares = api_middlewares + ",strip-oauth2-cookie@file"
 #@   labels.append("traefik.http.routers.{}.middlewares={}".format(api_router, api_middlewares))
 #@   labels.append("traefik.http.services.{}.loadbalancer.server.port=8080".format(api_router))
 #@   return labels
@@ -79,7 +76,7 @@
 #@     end
 #@     middlewares.append("mtls-header@file")
 #@   end
-#@   if traefik_plugins and "forward-auth@docker" not in middlewares and "strip-oauth2-cookie@file" not in middlewares:
+#@   if "strip-oauth2-cookie@file" not in middlewares:
 #@     middlewares.append("strip-oauth2-cookie@file")
 #@   end
 #@   labels.append("traefik.http.routers.{}.middlewares={}".format(admin_router, ",".join(middlewares)))
@@ -103,7 +100,7 @@
 #@     labels.append("traefik.http.routers.{}.priority={}".format(browser_router, 700 + len(rule)))
 #@     labels.append("traefik.http.routers.{}.entrypoints={}".format(browser_router, traefik_entrypoint))
 #@     labels.append("traefik.http.routers.{}.service={}".format(browser_router, api_router))
-#@     if traefik_plugins and "forward-auth@docker" not in browser_mws and "strip-oauth2-cookie@file" not in browser_mws:
+#@     if "strip-oauth2-cookie@file" not in browser_mws:
 #@       browser_mws.append("strip-oauth2-cookie@file")
 #@     end
 #@     labels.append("traefik.http.routers.{}.middlewares={}".format(browser_router, ",".join(browser_mws)))
@@ -111,7 +108,7 @@
 #@     labels.append("traefik.http.routers.{}.priority={}".format(options_router, 701 + len(rule)))
 #@     labels.append("traefik.http.routers.{}.entrypoints={}".format(options_router, traefik_entrypoint))
 #@     labels.append("traefik.http.routers.{}.service={}".format(options_router, api_router))
-#@     if traefik_plugins and "forward-auth@docker" not in options_mws and "strip-oauth2-cookie@file" not in options_mws:
+#@     if "strip-oauth2-cookie@file" not in options_mws:
 #@       options_mws.append("strip-oauth2-cookie@file")
 #@     end
 #@     labels.append("traefik.http.routers.{}.middlewares={}".format(options_router, ",".join(options_mws)))
