@@ -150,14 +150,14 @@ def parse_tokens(value: str) -> int | None:
 
 
 def parse_ttl(value: str) -> timedelta | None:
-    """A single duration, not a calendar period. At most 365 days. None means never."""
+    """A single duration, not a calendar period. At most 365 days. None means forever."""
     text = (value or "").strip()
-    if text.lower() == "never":
+    if text.lower() in {"forever", "never"}:
         return None
     match = re.fullmatch(r"(\d+)([smhdw])", text)
     if not match:
         raise AdminError(
-            "TTL must look like 30m, 12h, 7d, or 4w (one unit, no calendar months), or never"
+            "TTL must look like 30m, 12h, 7d, or 4w (one unit, no calendar months), or forever"
         )
     count = int(match.group(1))
     unit = match.group(2).lower()
@@ -736,7 +736,7 @@ class Client:
             allowed = ["*"]
         print("Create virtual key")
         print(f"  name: {name}")
-        print(f"  ttl: {'never' if duration is None else ttl}")
+        print(f"  ttl: {'forever' if duration is None else ttl}")
         print(f"  tokens: {'unlimited' if limit is None else limit}")
         print(f"  models: {'all' if allowed == ['*'] else ', '.join(allowed)}")
         providers = self.provider_names()
@@ -1269,7 +1269,7 @@ EXTEND_EXAMPLE = "make key-extend NAME=bob TTL=7d"
 TOPUP_EXAMPLE = "make key-topup NAME=bob TOKENS=100000"
 REVOKE_EXAMPLE = "YES=true make key-revoke NAME=bob"
 INFO_EXAMPLE = "make key-info NAME=bob"
-TTL_CHOICES = ["1h", "12h", "1d", "7d", "30d", "never", "custom"]
+TTL_CHOICES = ["1h", "12h", "1d", "7d", "30d", "forever", "custom"]
 TOKEN_CHOICES = ["1000000", "500k", "1M", "unlimited", "custom"]
 WIZARD = ROOT / "_scripts" / "script-wizard"
 
@@ -1349,7 +1349,7 @@ def _prompt_ttl(current: str = "") -> str:
     choice = wizard_choose("How long should this key last?", TTL_CHOICES, "7d")
     if choice != "custom":
         return choice
-    return wizard_ask("Enter a TTL (for example 30m, 12h, 7d, 4w, or never)", "7d")
+    return wizard_ask("Enter a TTL (for example 30m, 12h, 7d, 4w, or forever)", "7d")
 
 
 def _prompt_tokens(current: str = "", default: str = "1000000") -> str:

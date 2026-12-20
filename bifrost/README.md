@@ -13,9 +13,10 @@ You get:
 * One `/v1` endpoint on `BIFROST_TRAEFIK_HOST` for every backend you
   attach.
 * Virtual keys with an optional expiry and an optional token budget.
-  `TTL=never` issues a key that does not expire. `TOKENS=unlimited`
-  issues a key with no token cap. A key that has used its budget gets
-  `429`. A key past its expiry gets `403`.
+  `TTL=forever` issues a key that does not expire (`TTL=never` is an
+  alias). `TOKENS=unlimited` issues a key with no token cap. A key
+  that has used its budget gets `429`. A key past its expiry gets
+  `403`.
 * An optional admin UI on its own hostname, where you sign in with
   Bifrost's own admin account. Sentry auth, when you enable it, sits
   only on that host.
@@ -186,19 +187,19 @@ a terminal, a missing argument fails and prints a full example.
 
 ```
 make key-create NAME=bob TTL=7d TOKENS=1000000
-make key-create NAME=bob TTL=never TOKENS=unlimited
+make key-create NAME=bob TTL=forever TOKENS=unlimited
 make key-create NAME=bob TTL=12h TOKENS=500k MODELS=mrfusion-docker-nvidia-llama/qwen4-35b-a3b-abliterated-q8_0
 make key-list
 make key-info NAME=bob
 make key-extend NAME=bob TTL=7d
-make key-extend NAME=bob TTL=never
+make key-extend NAME=bob TTL=forever
 make key-topup NAME=bob TOKENS=100000
 make key-topup NAME=bob TOKENS=unlimited
 YES=true make key-revoke NAME=bob
 ```
 
 `make key-create` asks for the name, then a lifetime (`1h`, `12h`,
-`1d`, `7d`, `30d`, `never`, or a custom value such as `30m` or `4w`;
+`1d`, `7d`, `30d`, `forever`, or a custom value such as `30m` or `4w`;
 the default is `7d`), then the token budget (`1000000`, `500k`, `1M`,
 `unlimited`, or a custom value; the default is `1000000`), then the
 models. The model list is every routable name (`<host>-llama/<id>`,
@@ -209,11 +210,11 @@ discovered model when the key allows every model, and the models that
 key can use are listed under it.
 
 `TTL` is added to the current time. The maximum is 365 days.
-`TTL=never` (any capitalization) omits `expires_at`, so the key never
-expires. `TOKENS` is the key's token budget for its life, counting
-prompt and completion tokens. `TOKENS=unlimited` omits `rate_limit`,
-so the key has no token cap. `MODELS` is an optional comma-separated
-allowlist.
+`TTL=forever` (any capitalization) omits `expires_at`, so the key never
+expires. `TTL=never` is an alias for the same value. `TOKENS` is the
+key's token budget for its life, counting prompt and completion
+tokens. `TOKENS=unlimited` omits `rate_limit`, so the key has no token
+cap. `MODELS` is an optional comma-separated allowlist.
 
 `make key-list` prints a table: name, id, expiry (relative and
 absolute, or `never`), tokens used and budget (or `unlimited`),
@@ -226,7 +227,7 @@ choice shows the name, expiry, and tokens used. Extend and topup then
 ask for the new lifetime or the tokens to add. Revoke asks you to
 confirm, and the default is no, unless you set `YES=true`.
 
-`make key-extend NAME=bob TTL=never` clears the key's expiry.
+`make key-extend NAME=bob TTL=forever` clears the key's expiry.
 `make key-extend NAME=bob TTL=7d` on a permanent key sets the expiry
 to now plus 7 days. `make key-topup NAME=bob TOKENS=unlimited` removes
 the token cap. Topup on a key that is already unlimited explains that
