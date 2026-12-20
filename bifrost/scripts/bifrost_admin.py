@@ -125,12 +125,17 @@ def discovery_failure(provider: str, url: str, status: int) -> str:
     return f"{provider}: {status} from {target}"
 
 
-def parse_tokens(value: str) -> int:
-    """A positive token count. 500k is 500000 and 1M is 1000000."""
-    text = (value or "").strip().replace(",", "").replace("_", "")
+def parse_tokens(value: str) -> int | None:
+    """A positive token count, or None for unlimited. 500k is 500000 and 1M is 1000000."""
+    text = (value or "").strip()
+    if text.lower() == "unlimited":
+        return None
+    text = text.replace(",", "").replace("_", "")
     match = re.fullmatch(r"(\d+)([kKmM])?", text)
     if not match:
-        raise AdminError("TOKENS must be a positive integer, or use a suffix like 500k or 1M")
+        raise AdminError(
+            "TOKENS must be a positive integer, or use a suffix like 500k or 1M, or unlimited"
+        )
     count = int(match.group(1))
     suffix = (match.group(2) or "").lower()
     if suffix == "k":
@@ -138,16 +143,21 @@ def parse_tokens(value: str) -> int:
     elif suffix == "m":
         count *= 1_000_000
     if count <= 0:
-        raise AdminError("TOKENS must be a positive integer, or use a suffix like 500k or 1M")
+        raise AdminError(
+            "TOKENS must be a positive integer, or use a suffix like 500k or 1M, or unlimited"
+        )
     return count
 
 
-def parse_ttl(value: str) -> timedelta:
-    """A single duration, not a calendar period. At most 365 days."""
-    match = re.fullmatch(r"(\d+)([smhdw])", (value or "").strip())
+def parse_ttl(value: str) -> timedelta | None:
+    """A single duration, not a calendar period. At most 365 days. None means never."""
+    text = (value or "").strip()
+    if text.lower() == "never":
+        return None
+    match = re.fullmatch(r"(\d+)([smhdw])", text)
     if not match:
         raise AdminError(
-            "TTL must look like 30m, 12h, 7d, or 4w (one unit, no calendar months)"
+            "TTL must look like 30m, 12h, 7d, or 4w (one unit, no calendar months), or never"
         )
     count = int(match.group(1))
     unit = match.group(2).lower()
@@ -726,36 +736,40 @@ class Client:
             allowed = ["*"]
         print("Create virtual key")
         print(f"  name: {name}")
-        print(f"  ttl: {ttl}")
-        print(f"  tokens: {limit}")
+        print(f"  ttl: {'never' if duration is None else ttl}")
+        print(f"  tokens: {'unlimited' if limit is None else limit}")
         print(f"  models: {'all' if allowed == ['*'] else ', '.join(allowed)}")
         providers = self.provider_names()
         if not providers:
             raise AdminError("no providers are configured; run make provision")
-        expires = fmt_time(datetime.now(timezone.utc) + duration)
+        body = {
+            "name": name,
+            "is_active": True,
+            "calendar_aligned": False,
+            "allow_all_providers": False,
+            "provider_configs": [
+                {
+                    "provider": provider,
+                    "weight": 1,
+                    "allowed_models": allowed,
+                    "key_ids": ["*"],
+                }
+                for provider in providers
+            ],
+        }
+        expires = None
+        if duration is not None:
+            expires = fmt_time(datetime.now(timezone.utc) + duration)
+            body["expires_at"] = expires
+        if limit is not None:
+            body["rate_limit"] = {
+                "token_max_limit": limit,
+                "token_reset_duration": TOKEN_WINDOW,
+            }
         _, payload = self.call(
             "POST",
             "/api/governance/virtual-keys",
-            {
-                "name": name,
-                "is_active": True,
-                "calendar_aligned": False,
-                "allow_all_providers": False,
-                "expires_at": expires,
-                "provider_configs": [
-                    {
-                        "provider": provider,
-                        "weight": 1,
-                        "allowed_models": allowed,
-                        "key_ids": ["*"],
-                    }
-                    for provider in providers
-                ],
-                "rate_limit": {
-                    "token_max_limit": limit,
-                    "token_reset_duration": TOKEN_WINDOW,
-                },
-            },
+            body,
             "basic",
         )
         vk = payload.get("virtual_key") if isinstance(payload, dict) else None
@@ -766,9 +780,11 @@ class Client:
             raise AdminError("virtual key was created but the response did not include the key value")
         print(f"name: {vk.get('name', name)}")
         print(f"id: {vk.get('id', '')}")
-        print(f"expires_at: {vk.get('expires_at', expires)}")
-        print(f"token_max_limit: {limit}")
-        print(f"token_reset_duration: {TOKEN_WINDOW}")
+        shown_expiry = vk.get("expires_at") or expires
+        print(f"expires_at: {shown_expiry if shown_expiry else 'never'}")
+        print(f"token_max_limit: {limit if limit is not None else 'unlimited'}")
+        if limit is not None:
+            print(f"token_reset_duration: {TOKEN_WINDOW}")
         print(f"key: {value}")
         host = (self.settings.get("traefik_host") or "").strip() or "BIFROST_TRAEFIK_HOST"
         discovered, errors = self.discover_models()
@@ -909,16 +925,31 @@ class Client:
     def extend_key(self, name_or_id: str, ttl: str) -> None:
         duration = parse_ttl(ttl)
         row = self.find_key(name_or_id)
-        now = datetime.now(timezone.utc)
-        current = parse_time(row.get("expires_at")) or now
-        base = current if current > now else now
-        new_expiry = base + duration
-        anchor = _window_anchor(row) or now
-        if new_expiry > anchor + YEAR:
-            raise AdminError(
-                "refusing to extend past 365 days from the token window start "
-                f"({fmt_time(anchor)}). The 1Y cap would reset while the key was still valid."
+        if duration is None:
+            # Bifrost v2.9.0 PUT treats "" as "clear expiry". Omitting the
+            # field would leave the current expiry unchanged.
+            self.call(
+                "PUT",
+                f"/api/governance/virtual-keys/{row['id']}",
+                {"expires_at": ""},
+                "basic",
             )
+            print(f"name: {row.get('name')}")
+            print(f"id: {row['id']}")
+            print("expires_at: never")
+            return
+        now = datetime.now(timezone.utc)
+        current = parse_time(row.get("expires_at"))
+        # A permanent key has no expiry, so a finite TTL starts from now.
+        base = current if current is not None and current > now else now
+        new_expiry = base + duration
+        if _token_limit(row) is not None:
+            anchor = _window_anchor(row) or now
+            if new_expiry > anchor + YEAR:
+                raise AdminError(
+                    "refusing to extend past 365 days from the token window start "
+                    f"({fmt_time(anchor)}). The 1Y cap would reset while the key was still valid."
+                )
         self.call(
             "PUT",
             f"/api/governance/virtual-keys/{row['id']}",
@@ -933,8 +964,29 @@ class Client:
         extra = parse_tokens(str(tokens))
         row = self.find_key(name_or_id)
         limit = _token_limit(row)
-        if limit is None:
-            raise AdminError("this key has no token_max_limit to add to")
+        if extra is not None and limit is None:
+            raise AdminError(
+                "this key has no token cap (unlimited). "
+                "TOKENS=unlimited leaves it that way. "
+                "Create a new key to set a finite TOKENS budget."
+            )
+        print(f"name: {row.get('name')}")
+        print(f"id: {row['id']}")
+        if extra is None:
+            if limit is None:
+                print("token_max_limit: unlimited")
+                print("this key already has no token cap")
+                return
+            # An empty rate_limit object is Bifrost's removal request: every
+            # maximum and window is omitted, so the stored cap is deleted.
+            self.call(
+                "PUT",
+                f"/api/governance/virtual-keys/{row['id']}",
+                {"rate_limit": {}},
+                "basic",
+            )
+            print("token_max_limit: unlimited")
+            return
         new_limit = limit + extra
         self.call(
             "PUT",
@@ -942,8 +994,6 @@ class Client:
             {"rate_limit": {"token_max_limit": new_limit, "token_reset_duration": TOKEN_WINDOW}},
             "basic",
         )
-        print(f"name: {row.get('name')}")
-        print(f"id: {row['id']}")
         print(f"token_max_limit: {new_limit}")
 
     def revoke_key(self, name_or_id: str) -> None:
@@ -971,7 +1021,10 @@ def _token_limit(row: dict) -> int | None:
     value = rate.get("token_max_limit")
     if value is None:
         return None
-    return int(value)
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def key_status(row: dict, now: datetime | None = None) -> str:
@@ -982,8 +1035,12 @@ def key_status(row: dict, now: datetime | None = None) -> str:
     rate = row.get("rate_limit") if isinstance(row.get("rate_limit"), dict) else {}
     used = rate.get("token_current_usage")
     limit = rate.get("token_max_limit")
-    if used is not None and limit is not None and int(used) >= int(limit):
-        return "exhausted"
+    if used is not None and limit is not None:
+        try:
+            if int(used) >= int(limit):
+                return "exhausted"
+        except (TypeError, ValueError):
+            pass
     if row.get("is_active") is False:
         return "inactive"
     return "active"
@@ -1025,14 +1082,21 @@ def key_columns(row: dict, now: datetime | None = None) -> list[str]:
     moment = now or datetime.now(timezone.utc)
     rate = row.get("rate_limit") if isinstance(row.get("rate_limit"), dict) else {}
     used = rate.get("token_current_usage")
-    limit = rate.get("token_max_limit")
+    limit = _token_limit(row)
     expires = parse_time(row.get("expires_at"))
-    absolute = fmt_time(expires) if expires else "-"
+    if expires is None:
+        expiry = "never"
+    else:
+        expiry = f"{_relative_expiry(expires, moment)} ({fmt_time(expires)})"
+    if limit is None:
+        tokens = "unlimited"
+    else:
+        tokens = f"{used if used is not None else '?'}/{limit}"
     return [
         str(row.get("name") or ""),
         str(row.get("id") or ""),
-        f"{_relative_expiry(expires, moment)} ({absolute})",
-        f"{used if used is not None else '?'}/{limit if limit is not None else '?'}",
+        expiry,
+        tokens,
         key_models(row),
         key_status(row, moment),
     ]
@@ -1205,7 +1269,8 @@ EXTEND_EXAMPLE = "make key-extend NAME=bob TTL=7d"
 TOPUP_EXAMPLE = "make key-topup NAME=bob TOKENS=100000"
 REVOKE_EXAMPLE = "YES=true make key-revoke NAME=bob"
 INFO_EXAMPLE = "make key-info NAME=bob"
-TTL_CHOICES = ["1h", "12h", "1d", "7d", "30d", "custom"]
+TTL_CHOICES = ["1h", "12h", "1d", "7d", "30d", "never", "custom"]
+TOKEN_CHOICES = ["1000000", "500k", "1M", "unlimited", "custom"]
 WIZARD = ROOT / "_scripts" / "script-wizard"
 
 
@@ -1284,13 +1349,22 @@ def _prompt_ttl(current: str = "") -> str:
     choice = wizard_choose("How long should this key last?", TTL_CHOICES, "7d")
     if choice != "custom":
         return choice
-    return wizard_ask("Enter a TTL (for example 30m, 12h, 7d, or 4w)", "7d")
+    return wizard_ask("Enter a TTL (for example 30m, 12h, 7d, 4w, or never)", "7d")
 
 
 def _prompt_tokens(current: str = "", default: str = "1000000") -> str:
     if current.strip():
         return current.strip()
-    return wizard_ask("Enter the token budget (for example 1000000, 500k, or 1M)", default)
+    options = list(TOKEN_CHOICES)
+    if default and default not in options:
+        options.insert(0, default)
+    choice = wizard_choose("What token budget should this key have?", options, default)
+    if choice != "custom":
+        return choice
+    return wizard_ask(
+        "Enter the token budget (for example 1000000, 500k, 1M, or unlimited)",
+        default,
+    )
 
 
 def _prompt_models(client: Client, current: str = "") -> str:

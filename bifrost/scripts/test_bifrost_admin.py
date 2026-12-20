@@ -133,9 +133,15 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(admin.parse_ttl("7d"), timedelta(days=7))
         self.assertEqual(admin.parse_ttl("365d"), timedelta(days=365))
         self.assertEqual(admin.parse_ttl("12h"), timedelta(hours=12))
+        self.assertIsNone(admin.parse_ttl("never"))
+        self.assertIsNone(admin.parse_ttl("NEVER"))
+        self.assertIsNone(admin.parse_ttl(" Never "))
         self.assertEqual(admin.parse_tokens("1000000"), 1000000)
         self.assertEqual(admin.parse_tokens("500k"), 500000)
         self.assertEqual(admin.parse_tokens("1M"), 1000000)
+        self.assertIsNone(admin.parse_tokens("unlimited"))
+        self.assertIsNone(admin.parse_tokens("UNLIMITED"))
+        self.assertIsNone(admin.parse_tokens(" Unlimited "))
         self.assertEqual(admin.routable_model("llama", "qwen4.gguf"), "llama/qwen4.gguf")
         self.assertEqual(admin.routable_model("llama", "llama/qwen4.gguf"), "llama/qwen4.gguf")
         self.assertEqual(admin.routable_model("vllm", "Qwen/Qwen3"), "vllm/Qwen/Qwen3")
@@ -145,6 +151,14 @@ class PolicyTests(unittest.TestCase):
         )
         with self.assertRaises(admin.AdminError):
             admin.parse_tokens("lots")
+        with self.assertRaises(admin.AdminError):
+            admin.parse_tokens("0")
+        with self.assertRaises(admin.AdminError):
+            admin.parse_tokens("none")
+        with self.assertRaises(admin.AdminError):
+            admin.parse_ttl("forever")
+        with self.assertRaises(admin.AdminError):
+            admin.parse_ttl("nevermore")
         self.assertEqual(admin.parse_log_retention_days(""), 7)
         self.assertEqual(admin.parse_log_retention_days("30"), 30)
         with self.assertRaises(admin.AdminError):
@@ -500,7 +514,7 @@ class KeyTests(unittest.TestCase):
                 "id": "vk1",
                 "name": "bob",
                 "is_active": True,
-                "expires_at": "2026-12-17T00:00:00Z",
+                "expires_at": "2099-12-17T00:00:00Z",
                 "value": {"value": "sk-bf-secret"},
                 "rate_limit": {"token_max_limit": 10, "token_current_usage": 2},
                 "provider_configs": [{"provider": "llama"}],
@@ -634,7 +648,11 @@ class KeyTests(unittest.TestCase):
 
         def choose(prompt, options, default=""):
             prompts.append(options)
-            return "7d"
+            if "never" in options:
+                return "7d"
+            if "unlimited" in options:
+                return "1M"
+            return options[0]
 
         def select(prompt, options):
             prompts.append(options)
@@ -643,16 +661,17 @@ class KeyTests(unittest.TestCase):
         env = {"NAME": "", "TTL": "", "TOKENS": "", "MODELS": ""}
         with mock.patch.dict(os.environ, env, clear=False), \
                 mock.patch.object(admin, "is_tty", return_value=True), \
-                mock.patch.object(admin, "wizard_ask", side_effect=["bob", "1M"]), \
+                mock.patch.object(admin, "wizard_ask", side_effect=["bob"]), \
                 mock.patch.object(admin, "wizard_choose", side_effect=choose), \
                 mock.patch.object(admin, "wizard_select", side_effect=select), \
                 redirect_stdout(io.StringIO()):
             admin._run_keys("key-create", client)
-        self.assertEqual(prompts[0], ["1h", "12h", "1d", "7d", "30d", "custom"])
-        self.assertIn("all", prompts[1])
-        self.assertIn("local-llama/qwen4.gguf", prompts[1])
-        self.assertIn("local-llama/already", prompts[1])
-        self.assertNotIn("qwen4.gguf", prompts[1])
+        self.assertEqual(prompts[0], ["1h", "12h", "1d", "7d", "30d", "never", "custom"])
+        self.assertEqual(prompts[1], ["1000000", "500k", "1M", "unlimited", "custom"])
+        self.assertIn("all", prompts[2])
+        self.assertIn("local-llama/qwen4.gguf", prompts[2])
+        self.assertIn("local-llama/already", prompts[2])
+        self.assertNotIn("qwen4.gguf", prompts[2])
         body = next(item[2] for item in transport.calls if item[0] == "POST")
         self.assertEqual(body["rate_limit"]["token_max_limit"], 1000000)
         self.assertEqual(body["provider_configs"][0]["allowed_models"], ["*"])
@@ -745,6 +764,338 @@ class KeyTests(unittest.TestCase):
             client.revoke_key("bob")
         self.assertIn("revoked bob (vk1)", buf.getvalue())
         self.assertIn("DELETE", transport.calls[-1][0])
+
+    def test_create_never_omits_expires_at(self):
+        transport = FakeTransport({
+            ("GET", "/api/providers"): lambda *_: (200, {"providers": [{"name": "llama"}]}),
+            ("POST", "/api/governance/virtual-keys"): lambda *_: (200, {
+                "virtual_key": {
+                    "id": "vk1",
+                    "name": "bob",
+                    "value": {"value": "sk-bf-secret"},
+                },
+            }),
+        })
+        client = admin.Client(transport, settings(llama_url="http://llama:8080", vllm_url=""))
+        client.backend_fetch = lambda provider, url: (200, '{"data":[{"id":"qwen4.gguf"}]}')
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            client.create_key("bob", "NEVER", "1000000", "")
+        text = buf.getvalue()
+        body = next(item[2] for item in transport.calls if item[0] == "POST")
+        self.assertNotIn("expires_at", body)
+        self.assertEqual(body["rate_limit"]["token_max_limit"], 1000000)
+        self.assertIn("ttl: never", text)
+        self.assertIn("expires_at: never", text)
+        self.assertNotIn("expires_at: None", text)
+        self.assertNotIn("- (-)", text)
+
+    def test_create_unlimited_omits_rate_limit(self):
+        transport = FakeTransport({
+            ("GET", "/api/providers"): lambda *_: (200, {"providers": [{"name": "llama"}]}),
+            ("POST", "/api/governance/virtual-keys"): lambda *_: (200, {
+                "virtual_key": {
+                    "id": "vk1",
+                    "name": "bob",
+                    "value": {"value": "sk-bf-secret"},
+                    "expires_at": "2026-12-27T00:00:00Z",
+                },
+            }),
+        })
+        client = admin.Client(transport, settings(llama_url="http://llama:8080", vllm_url=""))
+        client.backend_fetch = lambda provider, url: (200, '{"data":[{"id":"qwen4.gguf"}]}')
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            client.create_key("bob", "7d", "Unlimited", "")
+        text = buf.getvalue()
+        body = next(item[2] for item in transport.calls if item[0] == "POST")
+        self.assertNotIn("rate_limit", body)
+        self.assertIn("expires_at", body)
+        self.assertIn("tokens: unlimited", text)
+        self.assertIn("token_max_limit: unlimited", text)
+        self.assertNotIn("token_reset_duration:", text)
+        self.assertNotIn("?/", text)
+
+    def test_create_never_and_unlimited_together(self):
+        transport = FakeTransport({
+            ("GET", "/api/providers"): lambda *_: (200, {"providers": [{"name": "llama"}]}),
+            ("POST", "/api/governance/virtual-keys"): lambda *_: (200, {
+                "virtual_key": {"id": "vk1", "name": "bob", "value": "sk-bf-secret"},
+            }),
+        })
+        client = admin.Client(transport, settings(llama_url="http://llama:8080", vllm_url=""))
+        client.backend_fetch = lambda provider, url: (200, '{"data":[{"id":"qwen4.gguf"}]}')
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            client.create_key("bob", "never", "unlimited", "")
+        body = next(item[2] for item in transport.calls if item[0] == "POST")
+        self.assertNotIn("expires_at", body)
+        self.assertNotIn("rate_limit", body)
+        text = buf.getvalue()
+        self.assertIn("expires_at: never", text)
+        self.assertIn("token_max_limit: unlimited", text)
+
+    def test_create_rejects_invalid_ttl_and_tokens(self):
+        client = admin.Client(FakeTransport({}), settings())
+        with self.assertRaises(admin.AdminError) as ttl_err:
+            client.create_key("bob", "forever", "1000", "")
+        self.assertIn("never", str(ttl_err.exception))
+        with self.assertRaises(admin.AdminError) as token_err:
+            client.create_key("bob", "7d", "none", "")
+        self.assertIn("unlimited", str(token_err.exception))
+
+    def test_list_and_info_show_never_and_unlimited(self):
+        rows = [{
+            "id": "vk1",
+            "name": "bob",
+            "is_active": True,
+            "provider_configs": [{"allowed_models": ["*"]}],
+        }]
+        transport = FakeTransport({
+            ("GET", "/api/governance/virtual-keys"): lambda *_: (200, {"virtual_keys": rows}),
+        })
+        client = admin.Client(transport, settings())
+        listed = io.StringIO()
+        with redirect_stdout(listed):
+            client.list_keys()
+        info = io.StringIO()
+        with redirect_stdout(info):
+            client.info_key("bob")
+        for text in (listed.getvalue(), info.getvalue()):
+            self.assertIn("never", text)
+            self.assertIn("unlimited", text)
+            self.assertIn("active", text)
+            self.assertNotIn("- (-)", text)
+            self.assertNotIn("?/", text)
+            self.assertNotIn("/?", text)
+
+    def test_permanent_and_unlimited_status_is_active(self):
+        now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+        permanent = {
+            "name": "perm",
+            "id": "vk-perm",
+            "is_active": True,
+            "rate_limit": {"token_max_limit": 10, "token_current_usage": 1},
+            "provider_configs": [{"allowed_models": ["*"]}],
+        }
+        unlimited = {
+            "name": "open",
+            "id": "vk-open",
+            "is_active": True,
+            "expires_at": "2026-12-20T00:00:00Z",
+            "rate_limit": {"token_current_usage": 99},
+            "provider_configs": [{"allowed_models": ["*"]}],
+        }
+        bare = {
+            "name": "bare",
+            "id": "vk-bare",
+            "is_active": True,
+            "provider_configs": [{"allowed_models": ["*"]}],
+        }
+        self.assertEqual(admin.key_status(permanent, now), "active")
+        self.assertEqual(admin.key_status(unlimited, now), "active")
+        self.assertEqual(admin.key_status(bare, now), "active")
+        text = admin.format_key_table([permanent, unlimited, bare], now)
+        self.assertIn("never", text)
+        self.assertIn("unlimited", text)
+        self.assertNotIn("- (-)", text)
+        self.assertNotIn("?/", text)
+
+    def test_extend_to_never_clears_expiry(self):
+        transport = FakeTransport({
+            ("GET", "/api/governance/virtual-keys"): lambda *_: (200, {"virtual_keys": [{
+                "id": "vk1",
+                "name": "bob",
+                "expires_at": "2026-12-27T00:00:00Z",
+                "rate_limit": {"token_max_limit": 10},
+            }]}),
+            ("PUT", "/api/governance/virtual-keys/vk1"): lambda *_: (200, {}),
+        })
+        client = admin.Client(transport, settings())
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            client.extend_key("bob", "never")
+        put = next(item for item in transport.calls if item[0] == "PUT")
+        self.assertEqual(put[1], "/api/governance/virtual-keys/vk1")
+        self.assertEqual(put[2], {"expires_at": ""})
+        self.assertIn("expires_at: never", buf.getvalue())
+
+    def test_extend_from_never_sets_expiry_from_now(self):
+        transport = FakeTransport({
+            ("GET", "/api/governance/virtual-keys"): lambda *_: (200, {"virtual_keys": [{
+                "id": "vk1",
+                "name": "bob",
+                "created_at": admin.fmt_time(datetime.now(timezone.utc) - timedelta(days=2)),
+                "rate_limit": {"token_max_limit": 10},
+            }]}),
+            ("PUT", "/api/governance/virtual-keys/vk1"): lambda *_: (200, {}),
+        })
+        client = admin.Client(transport, settings())
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            client.extend_key("bob", "7d")
+        body = next(item[2] for item in transport.calls if item[0] == "PUT")
+        expires = admin.parse_time(body["expires_at"])
+        delta = expires - datetime.now(timezone.utc)
+        self.assertGreater(delta, timedelta(days=6, hours=23))
+        self.assertLess(delta, timedelta(days=7, hours=1))
+        self.assertIn("expires_at:", buf.getvalue())
+        self.assertNotIn("never", buf.getvalue())
+
+    def test_extend_rejects_invalid_ttl(self):
+        client = admin.Client(FakeTransport({
+            ("GET", "/api/governance/virtual-keys"): lambda *_: (200, {"virtual_keys": [{
+                "id": "vk1", "name": "bob",
+            }]}),
+        }), settings())
+        with self.assertRaises(admin.AdminError):
+            client.extend_key("bob", "forever")
+
+    def test_topup_unlimited_key_explains_and_does_not_put(self):
+        transport = FakeTransport({
+            ("GET", "/api/governance/virtual-keys"): lambda *_: (200, {"virtual_keys": [{
+                "id": "vk1",
+                "name": "bob",
+            }]}),
+            ("PUT", "/api/governance/virtual-keys/vk1"): lambda *_: (200, {}),
+        })
+        client = admin.Client(transport, settings())
+        with self.assertRaises(admin.AdminError) as caught:
+            client.topup_key("bob", "250")
+        self.assertIn("unlimited", str(caught.exception).lower())
+        self.assertNotIn("PUT", [item[0] for item in transport.calls])
+
+    def test_topup_unlimited_clears_an_existing_cap(self):
+        transport = FakeTransport({
+            ("GET", "/api/governance/virtual-keys"): lambda *_: (200, {"virtual_keys": [{
+                "id": "vk1",
+                "name": "bob",
+                "rate_limit": {"token_max_limit": 1000, "token_reset_duration": "1Y"},
+            }]}),
+            ("PUT", "/api/governance/virtual-keys/vk1"): lambda *_: (200, {}),
+        })
+        client = admin.Client(transport, settings())
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            client.topup_key("bob", "UNLIMITED")
+        body = next(item[2] for item in transport.calls if item[0] == "PUT")
+        self.assertEqual(body, {"rate_limit": {}})
+        self.assertIn("token_max_limit: unlimited", buf.getvalue())
+
+    def test_topup_unlimited_on_already_unlimited_is_a_noop(self):
+        transport = FakeTransport({
+            ("GET", "/api/governance/virtual-keys"): lambda *_: (200, {"virtual_keys": [{
+                "id": "vk1",
+                "name": "bob",
+                "rate_limit": None,
+            }]}),
+            ("PUT", "/api/governance/virtual-keys/vk1"): lambda *_: (200, {}),
+        })
+        client = admin.Client(transport, settings())
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            client.topup_key("bob", "unlimited")
+        self.assertNotIn("PUT", [item[0] for item in transport.calls])
+        self.assertIn("already has no token cap", buf.getvalue())
+        self.assertIn("unlimited", buf.getvalue())
+
+    def test_topup_rejects_invalid_tokens(self):
+        client = admin.Client(FakeTransport({
+            ("GET", "/api/governance/virtual-keys"): lambda *_: (200, {"virtual_keys": [{
+                "id": "vk1",
+                "name": "bob",
+                "rate_limit": {"token_max_limit": 10},
+            }]}),
+        }), settings())
+        with self.assertRaises(admin.AdminError):
+            client.topup_key("bob", "lots")
+
+    def test_wizard_offers_never_and_unlimited(self):
+        transport = FakeTransport({
+            ("GET", "/api/providers"): lambda *_: (200, {"providers": [{"name": "llama"}]}),
+            ("POST", "/api/governance/virtual-keys"): lambda *_: (200, {
+                "virtual_key": {"id": "vk1", "name": "bob", "value": "sk-bf-secret"},
+            }),
+        })
+        client = admin.Client(transport, settings(llama_url="http://llama:8080", vllm_url="", vllm_model=""))
+        client.backend_fetch = lambda provider, url: (200, '{"data":[{"id":"qwen4.gguf"}]}')
+        prompts = []
+
+        def choose(prompt, options, default=""):
+            prompts.append((prompt, options, default))
+            if "never" in options:
+                return "never"
+            if "unlimited" in options:
+                return "unlimited"
+            return options[0]
+
+        env = {"NAME": "bob", "TTL": "", "TOKENS": "", "MODELS": "all"}
+        buf = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch.object(admin, "is_tty", return_value=True), \
+                mock.patch.object(admin, "wizard_choose", side_effect=choose), \
+                redirect_stdout(buf):
+            admin._run_keys("key-create", client)
+        self.assertIn("never", prompts[0][1])
+        self.assertIn("unlimited", prompts[1][1])
+        body = next(item[2] for item in transport.calls if item[0] == "POST")
+        self.assertNotIn("expires_at", body)
+        self.assertNotIn("rate_limit", body)
+        self.assertIn("expires_at: never", buf.getvalue())
+        self.assertIn("token_max_limit: unlimited", buf.getvalue())
+
+    def test_extend_wizard_offers_never(self):
+        transport = FakeTransport({
+            ("GET", "/api/governance/virtual-keys"): lambda *_: (200, {"virtual_keys": [{
+                "id": "vk1",
+                "name": "bob",
+                "expires_at": "2026-12-27T00:00:00Z",
+            }]}),
+            ("PUT", "/api/governance/virtual-keys/vk1"): lambda *_: (200, {}),
+        })
+        client = admin.Client(transport, settings())
+        seen = []
+
+        def choose(prompt, options, default=""):
+            seen.append(options)
+            return "never"
+
+        env = {"NAME": "bob", "TTL": ""}
+        with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch.object(admin, "is_tty", return_value=True), \
+                mock.patch.object(admin, "wizard_choose", side_effect=choose), \
+                redirect_stdout(io.StringIO()):
+            admin._run_keys("key-extend", client)
+        self.assertIn("never", seen[0])
+        body = next(item[2] for item in transport.calls if item[0] == "PUT")
+        self.assertEqual(body, {"expires_at": ""})
+
+    def test_topup_wizard_offers_unlimited(self):
+        transport = FakeTransport({
+            ("GET", "/api/governance/virtual-keys"): lambda *_: (200, {"virtual_keys": [{
+                "id": "vk1",
+                "name": "bob",
+                "rate_limit": {"token_max_limit": 1000, "token_reset_duration": "1Y"},
+            }]}),
+            ("PUT", "/api/governance/virtual-keys/vk1"): lambda *_: (200, {}),
+        })
+        client = admin.Client(transport, settings())
+        seen = []
+
+        def choose(prompt, options, default=""):
+            seen.append((options, default))
+            return "unlimited"
+
+        env = {"NAME": "bob", "TOKENS": ""}
+        with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch.object(admin, "is_tty", return_value=True), \
+                mock.patch.object(admin, "wizard_choose", side_effect=choose), \
+                redirect_stdout(io.StringIO()):
+            admin._run_keys("key-topup", client)
+        self.assertIn("unlimited", seen[0][0])
+        self.assertEqual(seen[0][1], "100000")
+        body = next(item[2] for item in transport.calls if item[0] == "PUT")
+        self.assertEqual(body, {"rate_limit": {}})
 
 
 class SecretFileTests(unittest.TestCase):
