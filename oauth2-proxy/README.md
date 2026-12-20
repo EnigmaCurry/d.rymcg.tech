@@ -250,6 +250,9 @@ browser still sends it to every host on that domain. Traefik always
 defines `strip-oauth2-cookie@file`. When plugins are on, that
 middleware is the plugin. When `TRAEFIK_PLUGINS=false`, it is a no-op
 headers middleware, so app routers can still attach the same name.
+HTTP apps require Traefik's file provider
+(`TRAEFIK_FILE_PROVIDER=true`, the default). With the file provider
+off, `strip-oauth2-cookie@file` does not load and those routers fail.
 Every HTTP app router managed by d.rymcg.tech attaches
 `strip-oauth2-cookie@file`, including unprotected apps, HTTP
 basic-auth apps, mTLS-only apps, OAuth2 `-options` routers, and

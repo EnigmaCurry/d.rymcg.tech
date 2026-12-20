@@ -69,6 +69,10 @@ if ! printf '%s\n' "${config}" | grep -q 'stripoauth2cookie:'; then
     fail "Traefik config does not enable stripoauth2cookie (is TRAEFIK_PLUGINS=false?)"
 fi
 
+if ! printf '%s\n' "${config}" | grep -q 'directory: /data/config/dynamic'; then
+    fail "Traefik file provider is not loaded (TRAEFIK_FILE_PROVIDER=false?). Set TRAEFIK_FILE_PROVIDER=true and reinstall Traefik"
+fi
+
 dynamic=$(docker exec "${container}" cat "${DYNAMIC_FILE}" 2>/dev/null || true)
 if [[ -z "${dynamic}" ]] || ! printf '%s\n' "${dynamic}" | grep -q 'strip-oauth2-cookie:'; then
     fail "Traefik file provider does not define strip-oauth2-cookie"

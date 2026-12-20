@@ -252,9 +252,11 @@ configuration](https://doc.traefik.io/traefik/getting-started/configuration-over
    dynamic configuration directly from Docker container labels,
    allowing applications to configure their own routes and middleware.
    
-You can turn off the file provider by setting
-`TRAEFIK_FILE_PROVIDER=false` and/or turn off the Docker provider by
-setting `TRAEFIK_DOCKER_PROVIDER=false`.
+HTTP apps managed by d.rymcg.tech attach `strip-oauth2-cookie@file`,
+so Traefik's file provider must stay enabled:
+`TRAEFIK_FILE_PROVIDER=true` (the default). With the file provider
+off, those routers fail to load. You can still turn off the Docker
+provider by setting `TRAEFIK_DOCKER_PROVIDER=false`.
 
 You can inspect the live traefik config after the templating has been
 applied:
@@ -372,6 +374,14 @@ This configuration has builtin support for the following plugins:
    reinstalling oauth2-proxy or any app whose router will name the
    new middleware. TCP and TLS-passthrough routers cannot strip
    cookies, and hosts this Traefik does not serve still receive them.
+   Because every HTTP app router references `strip-oauth2-cookie@file`,
+   any Traefik plugin load failure disables plugins and breaks those
+   HTTP routers until the plugin error is fixed, or
+   `TRAEFIK_PLUGINS=false` is set and Traefik is reinstalled.
+   `make traefik install` queries the localhost Traefik API and fails
+   if that middleware is missing or not enabled. The API stays on the
+   localhost-only `traefik` entrypoint; `api.insecure` is not used.
+   The dashboard UI remains optional.
  
 You can add third party plugins by modifying the
 [Dockerfile](Dockerfile), and follow the example of blockpath. You

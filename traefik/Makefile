@@ -100,6 +100,7 @@ lego-vars:
 .PHONY: install-hook
 install-hook:
 	@make --no-print-directory restart service=traefik
+	@bash ./check-strip-oauth2-cookie-middleware.sh
 	@echo "Traefik installed."
 
 .PHONY: install-hook-pre

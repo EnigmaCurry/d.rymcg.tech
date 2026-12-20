@@ -12,10 +12,11 @@ accessLog:
   format: json
 #@ end
 
-#@ if data.values.dashboard_entrypoint_enabled == "true":
+#! Always enable the API on the localhost-only `traefik` entrypoint so
+#! install can confirm strip-oauth2-cookie@file is loaded. The dashboard
+#! UI stays optional. Do not set api.insecure.
 api:
-  dashboard: true
-#@ end
+  dashboard: #@ data.values.dashboard_entrypoint_enabled == "true"
 
 #@ if data.values.plugins == "true":
 experimental:
