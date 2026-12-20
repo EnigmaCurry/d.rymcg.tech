@@ -178,7 +178,10 @@ If it fails, install the packages in
 [WORKSTATION_LINUX.md](WORKSTATION_LINUX.md) (or
 [WORKSTATION_WSL.md](WORKSTATION_WSL.md) on WSL) and run `check-deps`
 again. Those guides also install `keychain`, `sshfs`, WireGuard tools,
-`w3m`, and `age`, which `check-deps` does not list.
+`w3m`, and `age`, which `check-deps` does not list. On a rootless
+Linux or container workstation, install user-local binaries into
+`~/.local/bin` as described in
+[WORKSTATION_LINUX.md](WORKSTATION_LINUX.md).
 
 ### 2. Clone
 
@@ -302,10 +305,44 @@ Load it for this shell, as that guide does:
 eval "$(keychain --quiet --eval --agents ssh id_ed25519)"
 ```
 
+If `keychain` is not installed (minimal or container environments),
+start a plain agent instead:
+
+```bash
+eval "$(ssh-agent -s)"
+ssh-add "${HOME}/.ssh/id_ed25519"
+```
+
 Success: `ssh-add -L` prints a public key. The server account has to
 authorize that public key. That is the user's step unless they are
 using `d droplet quick`, which installs a key itself
 ([DIGITALOCEAN.md](DIGITALOCEAN.md)).
+
+### DigitalOcean droplet (`d droplet quick`)
+
+`d.rymcg.tech --help` and `d.rymcg.tech droplet help` print usage.
+`d droplet quick` is the interactive wizard. For an unattended run,
+pass `--yes` (or `--non-interactive`) plus `--name` and `--domain`.
+Flags override `GUMDROP_QUICK_*` environment variables. `--dry-run`
+prints the resolved options and exits without creating resources.
+
+```bash
+d.rymcg.tech droplet quick --help
+d.rymcg.tech droplet quick --yes --dry-run \
+  --name <name> --domain <domain> \
+  --region nyc2 --size s5-2vcpu-2gb \
+  --tls acmedns --whoami yes
+```
+
+`--size` takes any slug DigitalOcean currently offers in that region
+(`s-2vcpu-4gb`, `s5-2vcpu-2gb`, `s5-2vcpu-2gb-30gb`, and so on).
+Read the live catalog with `doctl compute size list` when a slug is
+rejected. Without a TTY, interactive prompts fail with a stderr
+message; pass `--yes` for an unattended run. Full flag list:
+[DIGITALOCEAN.md](DIGITALOCEAN.md).
+
+Creating a droplet costs money. Wait for the user's confirmation
+before running `d droplet quick --yes` without `--dry-run`.
 
 ### 7. SSH host and Docker context
 

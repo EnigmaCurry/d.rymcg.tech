@@ -44,6 +44,35 @@ sudo pacman -S docker
 Optionally install [sops](https://github.com/getsops/sops/releases)
 for encrypted env file exports.
 
+### Rootless Linux and containers
+
+The commands above use `sudo apt-get` / `dnf` / `pacman`. On a
+rootless workstation or in a container without root, install the same
+tools as user-local binaries instead of system packages. Put them in
+`~/.local/bin` and add that directory to `PATH`:
+
+```bash
+mkdir -p "${HOME}/.local/bin"
+export PATH="${HOME}/.local/bin:${PATH}"
+```
+
+Typical user-local installs:
+
+* `jq`, `doctl`, and other release binaries: download the Linux
+  archive for your architecture and copy the binary to `~/.local/bin`.
+* `uv`: `curl -LsSf https://astral.sh/uv/install.sh | sh` (installs
+  under `~/.local/bin` by default).
+* Docker CLI: install the `docker` client package for your distro if
+  you have it, or unpack the static client into `~/.local/bin`. The
+  Docker daemon still has to be reachable (often a remote context).
+
+If `keychain` is unavailable, load the SSH key with a plain agent:
+
+```bash
+eval "$(ssh-agent -s)"
+ssh-add ~/.ssh/id_ed25519
+```
+
 ## Disable Docker Engine on your workstation
 
 Your workstation will only be used to control other remote Docker
