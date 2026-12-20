@@ -1790,7 +1790,7 @@ for v in ENABLED ENDPOINT FINGERPRINT; do
   [ \"\$(_scripts/dotenv -f \${env} get OAUTH2_PROXY_STEP_CA_\${v})\" = \"\$(_scripts/dotenv -f traefik/.env_${E2E_NAME}_default get TRAEFIK_STEP_CA_\${v})\" ] || ok=1
 done
 check step-ca-settings-copied \${ok} \"ENABLED/ENDPOINT/FINGERPRINT match Traefik\"
-## The image is built FROM scratch: copy its trust store out:
+## The runtime image has no shell: copy its trust store out:
 d=\$(mktemp -d)
 docker cp \$(container_of oauth2-proxy oauth2-proxy):/etc/ssl/certs/ca-certificates.crt \${d}/bundle.crt >/dev/null 2>&1
 stepca cat /home/step/certs/root_ca.crt > \${d}/root.crt

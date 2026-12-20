@@ -32,6 +32,16 @@ and `other-oidc` for any other issuer. An existing env with
   `forward-auth` still requires a login, and any authenticated user is
   allowed.
 
+## Image
+
+`make install` pulls the official multi-arch image
+`quay.io/oauth2-proxy/oauth2-proxy` and adds a thin CA-certificate
+layer for Step-CA and `OAUTH2_PROXY_EXTRA_CA_CERT_URLS`. Pin the image
+with `OAUTH2_PROXY_IMAGE` (default
+`quay.io/oauth2-proxy/oauth2-proxy:v7.15.6`). An existing env file that
+only sets `OAUTH2_PROXY_VERSION` still selects that official tag.
+`OAUTH2_PROXY_REPO` in an older env file is unused.
+
 ## Configuration
 
 Install [Authentik](../authentik) in this Docker context first
@@ -207,6 +217,10 @@ the ID token in `Authorization`.
 
 ## Upgrade
 
+Existing installs keep working with `OAUTH2_PROXY_VERSION` and without
+`OAUTH2_PROXY_IMAGE`. Run `make install` so the container is rebuilt
+from the official prebuilt image instead of compiling Go on the host.
+
 Two changes need a reinstall before they take effect on an existing
 server. `make restart` does not rewrite Traefik labels.
 
@@ -293,8 +307,8 @@ OAUTH2_PROXY_STEP_CA_ZERO_CERTS=false
  * `OAUTH2_PROXY_STEP_CA_FINGERPRINT` must be the public fingerprint of
    your Step-CA instance (eg `make inspect-fingerprint`).
 
-You can inspect the trusted CAs list (the container is built from
-`scratch` with no userspace tools, so copy the file out first):
+You can inspect the trusted CAs list (the official image is distroless
+and has no shell, so copy the file out first):
 
 ```
 docker cp oauth2-proxy:/etc/ssl/certs/ca-certificates.crt .
