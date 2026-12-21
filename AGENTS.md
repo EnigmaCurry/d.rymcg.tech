@@ -76,6 +76,10 @@ a choice are asked only when that choice is selected.
 
 ### 1. Server
 
+Ask this question verbatim:
+
+> Which server should we deploy to?
+
 - `Any SSH host (existing server; I will install Docker if needed)`
   Follow-up only if chosen: SSH hostname or IP, and SSH user
   (default `root`). Then follow
@@ -114,6 +118,10 @@ Use these choices. They match [traefik/README.md](traefik/README.md).
 With `d droplet quick`, map them to `--tls` as noted
 ([DIGITALOCEAN.md](DIGITALOCEAN.md)).
 
+Ask this question verbatim:
+
+> Which TLS certificate method should Traefik use?
+
 - `Acme.sh + ACME-DNS` (recommended; wildcard certs via CNAME
   delegation, no root DNS API key) (`--tls acmedns`)
 - `Traefik builtin ACME (TLS-ALPN-01)` (public server on port 443,
@@ -125,6 +133,10 @@ With `d droplet quick`, map them to `--tls` as noted
 
 ### 5. Starter apps
 
+Ask this question verbatim:
+
+> Which apps should we deploy first?
+
 - `Traefik + whoami smoke test only` (recommended first step)
 - `Traefik + whoami + specific apps` (ask which apps)
 
@@ -134,6 +146,10 @@ Optional. Include this question only if the user will run the CLI
 from their own terminal, consistent with
 [Optional. The user's Bash](#optional-the-users-bash). Never edit
 `~/.bashrc` without asking.
+
+Ask this question verbatim:
+
+> Should I add PATH, the `d` alias, and bash completion to your `~/.bashrc`?
 
 - `Yes, add PATH, d alias, and bash completion to ~/.bashrc`
 - `No, leave ~/.bashrc untouched`
