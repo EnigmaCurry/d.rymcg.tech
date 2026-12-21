@@ -70,9 +70,9 @@ from the environment (an existing Docker context, an existing root
 on).
 
 Ask the remaining questions **verbatim in one batch**, with the
-exact option labels below. Do not invent extra questions or reword
-the choices. Follow-ups listed under a choice are asked only when
-that choice is selected.
+exact prompt wording and option labels below. Do not invent extra
+questions or reword the prompts or choices. Follow-ups listed under
+a choice are asked only when that choice is selected.
 
 ### 1. Server
 
@@ -88,12 +88,27 @@ that choice is selected.
   creating. Wait for confirmation before
   `d droplet quick --yes` without `--dry-run`.
 
-### 2. Context name and root domain
+### 2. Root domain (`ROOT_DOMAIN`)
 
-Ask for a short Docker context name (not `default`) and
-`ROOT_DOMAIN` (for example `d.example.com`).
+Ask this question verbatim:
 
-### 3. TLS certificate method
+> What domain or subdomain do you want to host apps under
+> (for example `d.example.com`, so apps live at
+> `<app>.d.example.com`)? You need DNS control for that name.
+
+This sets `ROOT_DOMAIN` in the root `.env_<CONTEXT>` (and
+`--domain` for `d droplet quick`).
+
+### 3. Docker context name
+
+Ask this question verbatim:
+
+> What short Docker context name should I use for this server
+> (not `default`; for example `prod` or the droplet name)?
+> I can default to the short server or droplet name if you
+> prefer.
+
+### 4. TLS certificate method
 
 Use these choices. They match [traefik/README.md](traefik/README.md).
 With `d droplet quick`, map them to `--tls` as noted
@@ -108,12 +123,12 @@ With `d droplet quick`, map them to `--tls` as noted
 - `Other / decide later` (for example Step-CA or Certificate
   Manager) (`--tls none` on `d droplet quick`)
 
-### 4. Starter apps
+### 5. Starter apps
 
 - `Traefik + whoami smoke test only` (recommended first step)
 - `Traefik + whoami + specific apps` (ask which apps)
 
-### 5. User's Bash setup
+### 6. User's Bash setup
 
 Optional. Include this question only if the user will run the CLI
 from their own terminal, consistent with
