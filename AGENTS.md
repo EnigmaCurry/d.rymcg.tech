@@ -58,6 +58,90 @@ With `DRT_ENV_DIR` set, list configs with
 If the context is reachable and Traefik is running, the server is
 already set up. Go straight to the task.
 
+## Setup interview
+
+Run this interview **only** when [Inspect before acting](#inspect-before-acting)
+finds no reachable Docker context with Traefik already running.
+Otherwise skip the interview and go straight to the user's task.
+
+Skip any question already answered by the user or already detected
+from the environment (an existing Docker context, an existing root
+`.env_<CONTEXT>`, a domain or host the user already named, and so
+on).
+
+Ask the remaining questions **verbatim in one batch**, with the
+exact prompt wording and option labels below. Do not invent extra
+questions or reword the prompts or choices. Follow-ups listed under
+a choice are asked only when that choice is selected.
+
+### 1. Server
+
+- `Any SSH host (existing server; I will install Docker if needed)`
+  Follow-up only if chosen: SSH hostname or IP, and SSH user
+  (default `root`). Then follow
+  [SSH host and Docker context](#7-ssh-host-and-docker-context).
+  If Docker is missing, follow [DOCKER.md](DOCKER.md)
+  (`d install-docker`).
+- `New DigitalOcean droplet (via d droplet quick)`
+  Follow-up only if chosen: region and size, or use the defaults
+  in [DIGITALOCEAN.md](DIGITALOCEAN.md). Confirm cost before
+  creating. Wait for confirmation before
+  `d droplet quick --yes` without `--dry-run`.
+
+### 2. Root domain (`ROOT_DOMAIN`)
+
+Ask this question verbatim:
+
+> What domain or subdomain do you want to host apps under
+> (for example `d.example.com`, so apps live at
+> `<app>.d.example.com`)? You need DNS control for that name.
+
+This sets `ROOT_DOMAIN` in the root `.env_<CONTEXT>` (and
+`--domain` for `d droplet quick`).
+
+### 3. Docker context name
+
+Ask this question verbatim:
+
+> What short Docker context name should I use for this server
+> (not `default`; for example `prod` or the droplet name)?
+> I can default to the short server or droplet name if you
+> prefer.
+
+### 4. TLS certificate method
+
+Use these choices. They match [traefik/README.md](traefik/README.md).
+With `d droplet quick`, map them to `--tls` as noted
+([DIGITALOCEAN.md](DIGITALOCEAN.md)).
+
+- `Acme.sh + ACME-DNS` (recommended; wildcard certs via CNAME
+  delegation, no root DNS API key) (`--tls acmedns`)
+- `Traefik builtin ACME (TLS-ALPN-01)` (public server on port 443,
+  no DNS delegation) (`--tls tls`)
+- `Traefik builtin ACME (DNS-01)` (wildcard certs using DNS
+  provider API credentials) (`--tls dns` on DigitalOcean)
+- `Other / decide later` (for example Step-CA or Certificate
+  Manager) (`--tls none` on `d droplet quick`)
+
+### 5. Starter apps
+
+- `Traefik + whoami smoke test only` (recommended first step)
+- `Traefik + whoami + specific apps` (ask which apps)
+
+### 6. User's Bash setup
+
+Optional. Include this question only if the user will run the CLI
+from their own terminal, consistent with
+[Optional. The user's Bash](#optional-the-users-bash). Never edit
+`~/.bashrc` without asking.
+
+- `Yes, add PATH, d alias, and bash completion to ~/.bashrc`
+- `No, leave ~/.bashrc untouched`
+
+After the answers, continue with [Workstation setup](#workstation-setup)
+using those values. Do not re-ask a question this interview already
+settled.
+
 ## Safety rules
 
 - **Never overwrite an existing instance config.** `config-dist`
