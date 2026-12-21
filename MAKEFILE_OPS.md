@@ -395,10 +395,12 @@ is named `ssh.t.rymcg.tech`, so the config file is named
 
 ```
 $ make config
-_scripts/check_deps docker sed awk xargs openssl htpasswd jq
+_scripts/check_deps docker sed awk gawk column xargs openssl htpasswd jq
 Looking for docker ... found /usr/bin/docker
 Looking for sed ... found /usr/bin/sed
 Looking for awk ... found /usr/bin/awk
+Looking for gawk ... found /usr/bin/gawk
+Looking for column ... found /usr/bin/column
 Looking for xargs ... found /usr/bin/xargs
 Looking for openssl ... found /usr/bin/openssl
 Looking for htpasswd ... found /usr/bin/htpasswd

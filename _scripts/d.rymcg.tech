@@ -235,9 +235,11 @@ __list_projects() {
             echo ""
             set +e
             declare -A descriptions
+            ## 3-argument match() is a GNU awk extension. Invoke gawk by name
+            ## so this parser still works when PATH awk is mawk or BSD awk.
             while IFS=$'\t' read -r dirname desc; do
                 descriptions["$dirname"]="$desc"
-            done < <(awk '
+            done < <(gawk '
                 function output() {
                     if (dirname != "") {
                         sub(/\.$/, "", desc)
