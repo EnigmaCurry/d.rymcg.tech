@@ -29,7 +29,8 @@ different flow: [DRTCTL_AGENT.md](DRTCTL_AGENT.md).
   `$DRT_ENV_DIR/<project>/` when `DRT_ENV_DIR` is set). Traefik labels,
   auth middleware, and optional features are mostly there.
 - The `.env` files and `passwords.json` hold secrets. Never commit
-  them, and don't print secret values back to the user without a reason.
+  them and never print their values into chat (see
+  [Safety rules](#safety-rules)).
 - Per-project docs are in `<project>/README.md`. Link to or follow
   them. Don't restate them here.
 
@@ -160,6 +161,13 @@ settled.
 
 ## Safety rules
 
+- **Never print passwords, tokens, API keys, or other secret values
+  into chat** — even after installing a service or when sharing
+  login details. Point the user to the existing file path (such as
+  `.env_<CONTEXT>_<INSTANCE>` or `passwords.json`), give a
+  `dotenv_get` command they can run themselves, or write/surface the
+  file via a file-viewer tool if the agent's harness provides one
+  (outside the git checkout, never committed).
 - **Never overwrite an existing instance config.** `config-dist`
   copies `.env-dist` over the instance file without asking. Check
   whether that file exists first. If it does, change it with
