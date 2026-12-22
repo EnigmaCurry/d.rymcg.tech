@@ -30,58 +30,71 @@ config-hook:
 	@echo ""
 	@server_name=$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_SERVER_NAME); \
 	host=$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_TRAEFIK_HOST); \
-	if [[ -t 0 && "$${server_name}" != "$${host}" ]]; then \
+	if [[ "$${server_name}" == "$${host}" ]]; then \
+		${BIN}/reconfigure ${ENV_FILE} TUWUNEL_DELEGATE_ROOT_DOMAIN=false; \
+	elif [[ -t 0 ]]; then \
 		del_default=no; \
 		if [[ "$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_DELEGATE_ROOT_DOMAIN)" == "true" ]]; then del_default=yes; fi; \
-		if ${BIN}/confirm $${del_default} "Serve /.well-known/matrix on ROOT_DOMAIN (${ROOT_DOMAIN}) as well" "?"; then \
+		if ${BIN}/confirm $${del_default} "Serve /.well-known/matrix on $${server_name} as well" "?"; then \
 			${BIN}/reconfigure ${ENV_FILE} TUWUNEL_DELEGATE_ROOT_DOMAIN=true; \
 		else \
 			${BIN}/reconfigure ${ENV_FILE} TUWUNEL_DELEGATE_ROOT_DOMAIN=false; \
 		fi; \
 	fi
-	@${BIN}/reconfigure_password ${ENV_FILE} TUWUNEL_REGISTRATION_TOKEN
-	@${BIN}/reconfigure ${ENV_FILE} TUWUNEL_REGISTRATION_ENABLE=true
+	@if [[ "$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_REGISTRATION_ENABLE)" == "true" ]]; then \
+		make --no-print-directory ensure-token; \
+	fi
 	@make --no-print-directory derive-config
 	@echo ""
 	@echo "Open registration without a token stays off."
 	@echo "The registration token is stored in ${ENV_FILE}."
 	@echo "Read it with: make dotenv_get var=TUWUNEL_REGISTRATION_TOKEN"
-	@echo "The first account registered with that token becomes the server admin."
+	@echo "Register your own admin account before sharing that token."
+	@echo "The first account registered with the token becomes the server admin."
 	@echo "Traefik auth (OAuth2 / HTTP basic) is not applied: Matrix clients"
 	@echo "and federation use Matrix authentication on /_matrix and /.well-known/matrix."
+	@echo "Matrix room aliases need Traefik to allow encoded hash and slash."
+	@echo "See tuwunel/README.md for TRAEFIK_ALLOW_ENCODED_HASH and TRAEFIK_ALLOW_ENCODED_SLASH."
 	@echo ""
 
-.PHONY: derive-config # Fill server_name, well-known URLs, and ROOT_DOMAIN copies
+.PHONY: derive-config # Fill instance, server_name, well-known URLs, and delegation host
 derive-config:
 ifdef DRT_ENV_DIR
-	@BIN="${BIN}" ENV_FILE="${ENV_FILE}" ROOT_ENV_FILE="${ROOT_ENV}" \
+	@BIN="${BIN}" ENV_FILE="${ENV_FILE}" ROOT_ENV_FILE="${ROOT_ENV}" INSTANCE="${INSTANCE}" \
 		bash scripts/derive_config.sh
 else
-	@BIN="${BIN}" ENV_FILE="${ENV_FILE}" ROOT_ENV_FILE="${ROOT_DIR}/${ROOT_ENV}" \
+	@BIN="${BIN}" ENV_FILE="${ENV_FILE}" ROOT_ENV_FILE="${ROOT_DIR}/${ROOT_ENV}" INSTANCE="${INSTANCE}" \
 		bash scripts/derive_config.sh
 endif
 
-.PHONY: ensure-token # Generate TUWUNEL_REGISTRATION_TOKEN when it is blank
+.PHONY: ensure-token # Generate TUWUNEL_REGISTRATION_TOKEN when registration is on and the token is blank
 ensure-token:
-	@${BIN}/reconfigure_password ${ENV_FILE} TUWUNEL_REGISTRATION_TOKEN
+	@if [[ "$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_REGISTRATION_ENABLE)" == "true" ]]; then \
+		if [[ -z "$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_REGISTRATION_TOKEN)" ]]; then \
+			${BIN}/reconfigure_password ${ENV_FILE} TUWUNEL_REGISTRATION_TOKEN >/dev/null; \
+			echo "Generated TUWUNEL_REGISTRATION_TOKEN"; \
+		else \
+			echo "Using existing TUWUNEL_REGISTRATION_TOKEN"; \
+		fi; \
+	fi
 
-.PHONY: enable-federation # Turn federation on and reinstall
+.PHONY: enable-federation # Turn federation on and apply
 enable-federation:
 	@${BIN}/reconfigure ${ENV_FILE} TUWUNEL_ALLOW_FEDERATION=true
 	@make --no-print-directory install
 
-.PHONY: disable-federation # Turn federation off and reinstall
+.PHONY: disable-federation # Turn federation off and apply
 disable-federation:
 	@${BIN}/reconfigure ${ENV_FILE} TUWUNEL_ALLOW_FEDERATION=false
 	@make --no-print-directory install
 
-.PHONY: enable-registration # Allow token-gated registration and reinstall
+.PHONY: enable-registration # Allow token-gated registration and apply
 enable-registration:
-	@make --no-print-directory ensure-token
 	@${BIN}/reconfigure ${ENV_FILE} TUWUNEL_REGISTRATION_ENABLE=true
+	@make --no-print-directory ensure-token
 	@make --no-print-directory install
 
-.PHONY: disable-registration # Close registration and reinstall
+.PHONY: disable-registration # Close registration and apply
 disable-registration:
 	@${BIN}/reconfigure ${ENV_FILE} TUWUNEL_REGISTRATION_ENABLE=false
 	@make --no-print-directory install
@@ -98,26 +111,47 @@ override-hook: derive-config
 ####                         # (this hardcodes the string into docker-compose.override.yaml)
 ####   name=@VARIABLE_NAME   # sets the template 'name' field to the literal string '${VARIABLE_NAME}'
 ####                         # (used for regular docker-compose expansion of env vars by name.)
-	@${BIN}/docker_compose_override ${ENV_FILE} project=:tuwunel instance=@TUWUNEL_INSTANCE traefik_host=@TUWUNEL_TRAEFIK_HOST ip_sourcerange=@TUWUNEL_IP_SOURCERANGE allow_federation=TUWUNEL_ALLOW_FEDERATION well_known_server=TUWUNEL_WELL_KNOWN_SERVER delegate_root_domain=TUWUNEL_DELEGATE_ROOT_DOMAIN root_domain=TUWUNEL_ROOT_DOMAIN cache_capacity_modifier=TUWUNEL_CACHE_CAPACITY_MODIFIER rocksdb_cache_capacity_mb=TUWUNEL_ROCKSDB_CACHE_CAPACITY_MB runtime_gc_muzzy=TUWUNEL_RUNTIME_GC_MUZZY homepage_labels_enable=TUWUNEL_HOMEPAGE_LABELS_ENABLE homepage_group_tuwunel=TUWUNEL_HOMEPAGE_GROUP_TUWUNEL homepage_name_tuwunel=TUWUNEL_HOMEPAGE_NAME_TUWUNEL homepage_icon_tuwunel=TUWUNEL_HOMEPAGE_ICON_TUWUNEL homepage_description_tuwunel=TUWUNEL_HOMEPAGE_DESCRIPTION_TUWUNEL homepage_show_stats_tuwunel=TUWUNEL_HOMEPAGE_SHOW_STATS_TUWUNEL traefik_entrypoint=TUWUNEL_TRAEFIK_ENTRYPOINT
+	@${BIN}/docker_compose_override ${ENV_FILE} project=:tuwunel instance=@TUWUNEL_INSTANCE traefik_host=@TUWUNEL_TRAEFIK_HOST ip_sourcerange=@TUWUNEL_IP_SOURCERANGE allow_federation=TUWUNEL_ALLOW_FEDERATION well_known_server=TUWUNEL_WELL_KNOWN_SERVER delegate_host=TUWUNEL_DELEGATE_HOST cache_capacity_modifier=TUWUNEL_CACHE_CAPACITY_MODIFIER rocksdb_cache_capacity_mb=TUWUNEL_ROCKSDB_CACHE_CAPACITY_MB runtime_gc_muzzy=TUWUNEL_RUNTIME_GC_MUZZY homepage_labels_enable=TUWUNEL_HOMEPAGE_LABELS_ENABLE homepage_group_tuwunel=TUWUNEL_HOMEPAGE_GROUP_TUWUNEL homepage_name_tuwunel=TUWUNEL_HOMEPAGE_NAME_TUWUNEL homepage_icon_tuwunel=TUWUNEL_HOMEPAGE_ICON_TUWUNEL homepage_description_tuwunel=TUWUNEL_HOMEPAGE_DESCRIPTION_TUWUNEL homepage_show_stats_tuwunel=TUWUNEL_HOMEPAGE_SHOW_STATS_TUWUNEL traefik_entrypoint=TUWUNEL_TRAEFIK_ENTRYPOINT
+	#### Pass the registration token only while registration is enabled.
+	#### Do not send it through ytt: docker_compose_override echoes its
+	#### data values, and an empty TUWUNEL_REGISTRATION__TOKEN fails startup.
+	@ENV_FILE="${ENV_FILE}" INSTANCE="${INSTANCE}" DOCKER_CONTEXT="${DOCKER_CONTEXT}" DRT_ENV_DIR="${DRT_ENV_DIR}" \
+		python3 scripts/inject_registration_token.py
 
 .PHONY: install-hook
 install-hook:
 	@echo
 	@echo "Tuwunel is installed."
-	@echo "  Homeserver URL: https://$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_TRAEFIK_HOST)"
+	@echo "  Homeserver URL: $$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_WELL_KNOWN_CLIENT)"
 	@echo "  Matrix ID suffix: :$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_SERVER_NAME)"
 	@if [[ "$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_ALLOW_FEDERATION)" == "true" ]]; then \
 		echo "  Federation: on (well-known server $$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_WELL_KNOWN_SERVER))"; \
+		wk_server=$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_WELL_KNOWN_SERVER); \
+		if [[ "$${wk_server}" != *:443 ]]; then \
+			echo "  Federation discovery fetches /.well-known/matrix/server on port 443."; \
+			echo "  A non-443 PUBLIC_HTTPS_PORT is not enough unless port 443 also serves that file."; \
+		fi; \
 	else \
 		echo "  Federation: off (private server)"; \
 	fi
 	@if [[ "$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_REGISTRATION_ENABLE)" == "true" ]]; then \
 		echo "  Registration: token required. Read the token with:"; \
-		echo "    make dotenv_get var=TUWUNEL_REGISTRATION_TOKEN"; \
-		echo "  Register the first user, then run: make disable-registration"; \
+		if [[ "${INSTANCE}" == "default" ]]; then \
+			echo "    make dotenv_get var=TUWUNEL_REGISTRATION_TOKEN"; \
+			echo "  Register your own admin account first, then share the token."; \
+			echo "  Then run: make disable-registration"; \
+		else \
+			echo "    make dotenv_get var=TUWUNEL_REGISTRATION_TOKEN instance=${INSTANCE}"; \
+			echo "  Register your own admin account first, then share the token."; \
+			echo "  Then run: make disable-registration instance=${INSTANCE}"; \
+		fi; \
 	else \
 		echo "  Registration: closed"; \
 	fi
+	@echo "  Matrix clients send room aliases with encoded '#' (%23). Default"
+	@echo "  Traefik in this repo rejects those requests until you set"
+	@echo "  TRAEFIK_ALLOW_ENCODED_HASH=true and TRAEFIK_ALLOW_ENCODED_SLASH=true"
+	@echo "  in the traefik project and reinstall Traefik. See tuwunel/README.md."
 	@echo "  Wait until 'make status' shows healthy. The first start after an"
 	@echo "  upgrade can stay 'starting' for up to 30 minutes during a database"
 	@echo "  migration. Do not kill the container during that window."
@@ -125,6 +159,10 @@ install-hook:
 
 .PHONY: install-hook-pre
 install-hook-pre: ensure-token derive-config
+	#### BUILD=false skips the build target, which is what normally
+	#### regenerates docker-compose.override. Federation, well-known, and
+	#### the registration token are baked into that override.
+	@if [[ -z "$(BUILD)" ]]; then make -e --no-print-directory override instance=${INSTANCE}; fi
 	@token=$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_REGISTRATION_TOKEN); \
 	enable=$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_REGISTRATION_ENABLE); \
 	if [[ "$${enable}" == "true" && -z "$${token}" ]]; then \
@@ -134,5 +172,10 @@ install-hook-pre: ensure-token derive-config
 	@server_name=$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_SERVER_NAME); \
 	if [[ -z "$${server_name}" ]]; then \
 		echo "Error: TUWUNEL_SERVER_NAME is empty." >&2; \
+		exit 1; \
+	fi
+	@instance_name=$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_INSTANCE); \
+	if [[ -z "$${instance_name}" ]]; then \
+		echo "Error: TUWUNEL_INSTANCE is empty." >&2; \
 		exit 1; \
 	fi

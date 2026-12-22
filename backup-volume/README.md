@@ -244,9 +244,9 @@ as the dump.
 
 `filebrowser` (bbolt), `syncthing` (LevelDB), `openbao` (Raft), `nats`
 (JetStream), `prometheus` (TSDB), `minio` (object storage), `pl-mail` Mercure
-(bbolt), `smokeping` (RRD), `photostructure` (host bind), and `cryptpad`
-(files) are out of scope for dump volumes. Stop them and copy the files, or
-use the application's native snapshot.
+(bbolt), `smokeping` (RRD), `tuwunel` (RocksDB), `photostructure` (host bind),
+and `cryptpad` (files) are out of scope for dump volumes. Stop them and copy
+the files, or use the application's native snapshot.
 
 The dump volume is created when the project is installed. If you add it to
 `BACKUP_VOLUMES` before installing that project, create it first
