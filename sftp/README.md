@@ -7,6 +7,8 @@ environment file, allowing login with public key auth only, and this
 gives protected external file transfer to/from any of your Docker
 volumes.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Security
 
 OpenSSH has been hardened in the following ways:

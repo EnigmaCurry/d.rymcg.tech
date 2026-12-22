@@ -4,6 +4,8 @@
 solution for backing up, viewing, managing, and sharing photos from your phone
 or existing galleries.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Config
 
 ```

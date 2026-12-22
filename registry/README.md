@@ -4,6 +4,8 @@
 service to store and distribute Docker container images (OCI images)
 to your Docker hosts (e.g., `docker push`, `docker pull`).
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 If you only have one Docker server, running a registry is kind of
 pointless. Reasons you might need a registry are:
 

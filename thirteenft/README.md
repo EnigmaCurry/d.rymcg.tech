@@ -4,6 +4,8 @@
 that has a simple but powerful interface to block ads, paywalls, and other
 nonsense.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Note
 
 The directory and service for "13ft" are named "thirteenft" due to

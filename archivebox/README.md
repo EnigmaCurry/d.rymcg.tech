@@ -4,8 +4,7 @@
 website archiving tool to collect, save, and view sites that you want to
 preserve offline (`.html`, `.pdf`, `.warc`).
 
-If you are new to d.rymcg.tech, make sure to read the main
-[README.md](../README.md) first.
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
 
 ## Authentication and Authorization
 

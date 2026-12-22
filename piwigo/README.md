@@ -2,6 +2,8 @@
 
 [Piwigo](https://piwigo.org/) is an online photo gallery and manager.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 Run `make config` to automatically configure your
 `.env_${DOCKER_CONTEXT}_default` file. 
 

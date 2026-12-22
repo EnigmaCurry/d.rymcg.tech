@@ -1,5 +1,7 @@
 [FreshRSS](https://freshrss.org/) is a self-host RSS aggregator.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 Compare with [ttrss](https://github.com/EnigmaCurry/d.rymcg.tech/tree/39ae18a8bf65a825fd95670770bf9f26a6dad2bd/_attic/ttrss#readme) (decommissioned)
 
 ## Config

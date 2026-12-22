@@ -4,6 +4,8 @@ This runs
 [linuxserver/docker-firefox](https://github.com/linuxserver/docker-firefox),
 which is the Firefox web browser embedded in a web page.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Setup
 
 ### Consider installing WireGuard first

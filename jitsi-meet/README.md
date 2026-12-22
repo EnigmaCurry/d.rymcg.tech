@@ -3,6 +3,8 @@
 [Jitsi Meet](https://github.com/jitsi/docker-jitsi-meet) is an open source video
 conferencing and screencasting service.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Configuration
 
 Run `make config` and answer the questions. 

@@ -5,6 +5,8 @@ DNS-over-HTTPs server. You can use it as a secure proxy for your
 client DNS requests, and it is espcially easy to setup for various
 web-browsers like Firefox and/or chromium.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Warning
 
 DNS over HTTPs (DOH) has some pros *and* cons compared to the

@@ -3,6 +3,8 @@
 [thttpd](https://www.acme.com/software/thttpd/) is "a simple, small, portable,
 fast, and secure HTTP server."
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Configure
 
 Run `make config`

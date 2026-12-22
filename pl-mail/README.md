@@ -6,6 +6,8 @@ no domain hosting. It syncs your existing IMAP, Gmail and Outlook
 mailboxes into a PostgreSQL database and serves one web UI with
 multi-account inbox, calendar, search and live updates.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Config
 
 ```

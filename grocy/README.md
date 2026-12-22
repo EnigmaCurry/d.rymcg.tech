@@ -4,6 +4,8 @@
 is a web-based self-hosted groceries & household management solution for
 your home.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Configure
 
 Run:

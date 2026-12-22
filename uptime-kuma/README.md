@@ -5,6 +5,8 @@ self-hosted monitoring tool that can alert you if a system or service
 becomes inaccessible. It has configurable status pages and a
 notification system.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Config
 
 ```

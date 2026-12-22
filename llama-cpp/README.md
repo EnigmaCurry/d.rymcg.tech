@@ -5,6 +5,8 @@ LLM inference engine written in C/C++. This service runs the
 `llama-server` which provides an OpenAI-compatible API for serving
 GGUF models.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Config
 
 ```

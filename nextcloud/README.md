@@ -4,6 +4,8 @@
 platform. This config includes automated and encrypted backups of the database
 and all data to S3 cloud storage (or compatible S3 API endpoint.)
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Config
 
 First, you need to create the S3 bucket that will be used for backups, and you

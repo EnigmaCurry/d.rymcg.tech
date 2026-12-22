@@ -2,6 +2,8 @@
 
 [File Browser](https://filebrowser.org) is a web based file manager for multiple users.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Create external S3 volume (optional)
 
 You may want to follow the steps in

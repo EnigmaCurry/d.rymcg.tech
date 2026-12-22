@@ -4,6 +4,8 @@
 accessible from any web browser. This config can create multiple user
 accounts and sub-volume permissions, including a public guest account.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 At the moment, this config only supports HTTP and WebDAV access.
 Copyparty itself also supports ftp, tftp, and smb/cifs, but these have
 not been implemented here yet.

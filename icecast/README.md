@@ -4,6 +4,8 @@
 supporting Ogg (Vorbis and Theora), Opus, WebM and MP3 streams. It is
 compatible with [Shoutcast](https://en.wikipedia.org/wiki/SHOUTcast)
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Configure
 
 ```

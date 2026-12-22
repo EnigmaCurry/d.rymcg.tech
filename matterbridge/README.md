@@ -5,6 +5,8 @@ between many different message platforms ("mattermost, IRC, gitter, xmpp, slack,
 discord, telegram, rocketchat, twitch, ssh-chat, zulip, whatsapp, keybase,
 matrix, microsoft teams, nextcloud, mumble, vk and more")
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 It can be used to bridge a specific room on matrix to a specific room on IRC,
 and vice-versa. A bot user account forwards messages between both channels. So
 the message will appear to be from a bot, not from the username that sent the

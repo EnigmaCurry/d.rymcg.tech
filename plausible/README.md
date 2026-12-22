@@ -3,6 +3,8 @@
 [Plausible](https://github.com/plausible/analytics) is a privacy
 respecting website visitor analytics engine.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Config
 
 Run `make config` and set the plausible domain name. You can choose to

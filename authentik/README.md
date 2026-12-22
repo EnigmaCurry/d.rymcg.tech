@@ -5,6 +5,8 @@ oauth2-proxy and for Forgejo login. This project runs one Authentik
 server, its worker, and PostgreSQL. See
 [issue #800](https://github.com/EnigmaCurry/d.rymcg.tech/issues/800).
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 One Authentik instance per Docker context. `make instance` is refused,
 and so is `make config` / `make install` for any instance other than
 `default`.

@@ -4,6 +4,8 @@
 unofficial [Bitwarden](https://bitwarden.com/) compatible server
 rewritten in Rust, formerly known as bitwarden_rs.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ```
 make config
 ```

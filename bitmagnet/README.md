@@ -8,6 +8,8 @@ indexers - it's self-contained, connected via
 [DHT](https://bitmagnet.io/#dht-what-now) to a global network of peers
 and constantly discovering new content.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## WireGuard VPN Integration
 
 Bitmagnet is designed to route all traffic through a WireGuard VPN

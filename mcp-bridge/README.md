@@ -2,6 +2,8 @@
 
 A public browser MCP bridge. A static page (for example on GitHub Pages) opens an outbound WebSocket, registers a few JavaScript tools, and shows the visitor a URL plus a prompt. The visitor pastes that prompt into their own agent (Claude Code, Cursor, or any Streamable HTTP client). The agent lists and calls the tools; the bridge forwards each call to the page and the result back.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 There is no account and no OAuth. The URL is the capability. The page has to approve the first agent that shows up. The bridge keeps sessions in memory only: one replica, and a restart drops them all.
 
 ```

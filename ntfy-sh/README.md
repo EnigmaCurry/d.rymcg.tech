@@ -9,6 +9,8 @@ connection to your ntfy instance, and receive notifications for all
 your android apps that support UnifiedPush. This offers more efficient
 usage of network and battery resources.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Config
 
 ```

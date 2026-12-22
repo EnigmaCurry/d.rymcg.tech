@@ -3,9 +3,7 @@
 [vLLM](https://github.com/vllm-project/vllm) is a high-throughput LLM
 inference engine with an OpenAI-compatible API server.
 
-This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech)
-project. If you are new to d.rymcg.tech, make sure to read the
-[main README.md](../README.md) first.
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
 
 ## Config
 

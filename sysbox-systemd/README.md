@@ -14,6 +14,8 @@ manager) for Linux. With systemd you can run
 replacement), or generally any sort of "pet" shell environment that
 you can install directly via the container shell terminal.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 sysbox is unique in that it is an alternative
 [`runc`](https://www.docker.com/blog/runc/), usable by Docker, for
 starting unprivileged container processes. Plus, it does not use any

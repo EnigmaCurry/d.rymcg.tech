@@ -6,6 +6,8 @@ extract readable content, search by keyword or meaning, and optionally let
 an AI provider summarize and organize your library. Everything is stored
 in SQLite on your own server.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 This is Grimoire **1.x** (the complete rewrite). Its data layout is not
 compatible with the old v0.5 image (`goniszewski/grimoire:legacy-v0.5`).
 
