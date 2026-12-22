@@ -88,13 +88,14 @@ else
 fi
 
 delegate="$(dotenv_get TUWUNEL_DELEGATE_ROOT_DOMAIN)"
+# Blank server_name was filled from the Traefik host above, so this
+# also covers the blank case. Equal names never need a second router.
 if [[ "${server_name}" == "${host}" ]]; then
-    if [[ "${delegate}" == "true" ]]; then
-        reconfigure "TUWUNEL_DELEGATE_ROOT_DOMAIN=false"
-    fi
+    reconfigure "TUWUNEL_DELEGATE_ROOT_DOMAIN=false"
     reconfigure "TUWUNEL_DELEGATE_HOST="
 elif [[ "${delegate}" == "true" ]]; then
     reconfigure "TUWUNEL_DELEGATE_HOST=${server_name}"
 else
+    # Explicit opt-out: another host already serves /.well-known/matrix.
     reconfigure "TUWUNEL_DELEGATE_HOST="
 fi

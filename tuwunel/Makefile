@@ -33,8 +33,7 @@ config-hook:
 	if [[ "$${server_name}" == "$${host}" ]]; then \
 		${BIN}/reconfigure ${ENV_FILE} TUWUNEL_DELEGATE_ROOT_DOMAIN=false; \
 	elif [[ -t 0 ]]; then \
-		del_default=no; \
-		if [[ "$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_DELEGATE_ROOT_DOMAIN)" == "true" ]]; then del_default=yes; fi; \
+		del_default=yes; \
 		if ${BIN}/confirm $${del_default} "Serve /.well-known/matrix on $${server_name} as well" "?"; then \
 			${BIN}/reconfigure ${ENV_FILE} TUWUNEL_DELEGATE_ROOT_DOMAIN=true; \
 		else \

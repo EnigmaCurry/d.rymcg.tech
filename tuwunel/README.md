@@ -76,7 +76,8 @@ Your answers are saved in `.env_{DOCKER_CONTEXT}_{INSTANCE}`.
   Traefik host, so user IDs look like `@alice:tuwunel.example.com`.
 * Whether to enable federation. The default is no.
 * When `server_name` differs from the Traefik host, whether to also
-  serve `/.well-known/matrix` on `TUWUNEL_SERVER_NAME`.
+  serve `/.well-known/matrix` on `TUWUNEL_SERVER_NAME`. The default
+  is yes.
 
 A fresh config leaves registration closed
 (`TUWUNEL_REGISTRATION_ENABLE=false`). No token is generated unless
@@ -134,13 +135,14 @@ documents that disabling federation after a server has already
 federated can leave rooms in a broken state. Prefer leaving it off
 from the start if you want a private server.
 
-### Optional `@user:example.com` delegation
+### `@user:example.com` delegation
 
 If you want IDs like `@alice:example.com` while Tuwunel is hosted at
 `tuwunel.d.example.com`:
 
 1. Set `TUWUNEL_SERVER_NAME=example.com` **before first boot**.
-2. Set `TUWUNEL_DELEGATE_ROOT_DOMAIN=true`.
+2. Leave `TUWUNEL_DELEGATE_ROOT_DOMAIN=true` (the default whenever
+   `TUWUNEL_SERVER_NAME` differs from `TUWUNEL_TRAEFIK_HOST`).
 3. Make sure `example.com` already has DNS and a Traefik certificate
    on this server. `ROOT_DOMAIN` may be `d.example.com`; discovery
    still has to answer on `example.com`, because that is the
@@ -154,8 +156,14 @@ to Tuwunel. Clients that start from `example.com` discover
 [root domain delegation](https://matrix-construct.github.io/tuwunel/deploying/root-domain-delegation.html)
 guide.
 
-If something else already serves `example.com`, do not enable this
-flag. Publish the two well-known JSON documents on that site instead.
+When `TUWUNEL_SERVER_NAME` equals `TUWUNEL_TRAEFIK_HOST` (or is
+blank), `make config` and `make install` set
+`TUWUNEL_DELEGATE_ROOT_DOMAIN=false` and leave
+`TUWUNEL_DELEGATE_HOST` empty.
+
+If something else already serves `/.well-known/matrix` on
+`example.com`, set `TUWUNEL_DELEGATE_ROOT_DOMAIN=false` and publish
+the two well-known JSON documents on that site instead.
 
 ## Install
 
