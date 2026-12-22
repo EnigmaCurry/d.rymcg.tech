@@ -129,6 +129,14 @@ create-user: check-instance-project derive-config
 		DRT_ENV_DIR="${DRT_ENV_DIR}" \
 		bash scripts/create_user.sh
 
+.PHONY: set-oidc-secret # Prompt for TUWUNEL_OIDC_CLIENT_SECRET without echo
+set-oidc-secret: check-instance-project
+	@BIN="${BIN}" ENV_FILE="${ENV_FILE}" bash scripts/oidc_secret.sh
+
+.PHONY: show-oidc-secret # Print TUWUNEL_OIDC_CLIENT_SECRET without the Compose quotes
+show-oidc-secret: check-instance-project
+	@BIN="${BIN}" ENV_FILE="${ENV_FILE}" bash scripts/oidc_secret.sh decode
+
 .PHONY: create-admin # Create a local admin account without opening registration
 create-admin: check-instance-project derive-config
 #### Do not interpolate user= or password= into this recipe. GNU Make
@@ -245,6 +253,7 @@ install-hook-pre: ensure-token derive-config
 			echo "Error: TUWUNEL_OIDC_ENABLE=true requires$${missing}." >&2; \
 			exit 1; \
 		fi; \
+		BIN="${BIN}" ENV_FILE="${ENV_FILE}" bash scripts/oidc_secret.sh check || exit 1; \
 		brand=$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_OIDC_BRAND); \
 		issuer=$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_OIDC_ISSUER_URL 2>/dev/null || true); \
 		brand_lc=$$(printf '%s' "$${brand}" | tr '[:upper:]' '[:lower:]'); \

@@ -321,8 +321,9 @@ https://<TUWUNEL_TRAEFIK_HOST>/_tuwunel/sso/callback/<CLIENT_ID>
 
 If `PUBLIC_HTTPS_PORT` is not 443, include that port, matching
 `TUWUNEL_WELL_KNOWN_CLIENT`. `make install` writes the same value to
-`TUWUNEL_OIDC_CALLBACK_URL`. Traefik already forwards `/_tuwunel/`
-because this project routes the whole homeserver host to Tuwunel.
+`TUWUNEL_OIDC_CALLBACK_URL`, with the client ID percent-encoded in
+the path. Traefik already forwards `/_tuwunel/` because this project
+routes the whole homeserver host to Tuwunel.
 
 **Never change `TUWUNEL_OIDC_CLIENT_ID` or `TUWUNEL_OIDC_ISSUER_URL`
 after users have signed in.** Tuwunel stores identities against those
@@ -330,11 +331,29 @@ values. Changing either one orphans the existing links.
 
 The client secret stays in the instance env file. The generated
 Compose override contains only the placeholder
-`${TUWUNEL_OIDC_CLIENT_SECRET}`. Read the secret yourself:
+`${TUWUNEL_OIDC_CLIENT_SECRET}`. Store it with the silent prompt so
+the value stays off the terminal, `ps`, and shell history:
 
 ```
-make dotenv_get var=TUWUNEL_OIDC_CLIENT_SECRET
+make set-oidc-secret
 ```
+
+`make set-oidc-secret` writes the secret in single quotes. Docker
+Compose `--env-file` otherwise treats `$` as a variable and treats
+a space followed by `#` as a comment, which would truncate values
+such as `abc$def`, `abc$HOME`, and `abc #def`. Quoted storage
+delivers those bytes unchanged to the container. A secret that
+contains a single quote is rejected. Read the stored secret yourself:
+
+```
+make show-oidc-secret
+```
+
+`make dotenv_get var=TUWUNEL_OIDC_CLIENT_SECRET` prints the quoted
+form stored in the env file.
+
+Boolean flags such as `TUWUNEL_OIDC_ENABLE` expect lowercase `true`
+or `false`.
 
 ### Safety defaults
 
@@ -364,16 +383,16 @@ window.
 
 ### Enable SSO
 
-1. Create the OAuth/OIDC application at the provider and copy the
-   client ID and secret into the instance env file. Do not paste the
-   secret into chat or a ticket.
-2. Set the brand, client ID, secret, and issuer (when required), then
-   install:
+1. Create the OAuth/OIDC application at the provider. Copy the
+   client ID into the instance env file. Do not paste the secret
+   into chat, a ticket, or a `make reconfigure` command.
+2. Set the brand, client ID, and issuer (when required), store the
+   secret with the silent prompt, then install:
 
 ```
 make reconfigure var=TUWUNEL_OIDC_BRAND=Authentik
 make reconfigure var=TUWUNEL_OIDC_CLIENT_ID=<client_id>
-make reconfigure var=TUWUNEL_OIDC_CLIENT_SECRET=<client_secret>
+make set-oidc-secret
 make reconfigure var=TUWUNEL_OIDC_ISSUER_URL=https://authentik.example.com/application/o/tuwunel/
 make reconfigure var=TUWUNEL_OIDC_ENABLE=true
 make install
@@ -404,12 +423,12 @@ In Authentik, create an application with an OAuth2/OpenID provider.
   tokens.
 
 ```
-TUWUNEL_OIDC_ENABLE=true
-TUWUNEL_OIDC_BRAND=Authentik
-TUWUNEL_OIDC_CLIENT_ID=<client_id>
-TUWUNEL_OIDC_CLIENT_SECRET=<client_secret>
-TUWUNEL_OIDC_ISSUER_URL=https://authentik.example.com/application/o/tuwunel/
-TUWUNEL_OIDC_TRUSTED=false
+make reconfigure var=TUWUNEL_OIDC_BRAND=Authentik
+make reconfigure var=TUWUNEL_OIDC_CLIENT_ID=<client_id>
+make set-oidc-secret
+make reconfigure var=TUWUNEL_OIDC_ISSUER_URL=https://authentik.example.com/application/o/tuwunel/
+make reconfigure var=TUWUNEL_OIDC_ENABLE=true
+make install
 ```
 
 Set `TUWUNEL_OIDC_TRUSTED=true` only if this Authentik instance is
@@ -424,12 +443,12 @@ Create a confidential client.
 * Issuer URL: `https://<keycloak-host>/realms/<realm>`
 
 ```
-TUWUNEL_OIDC_ENABLE=true
-TUWUNEL_OIDC_BRAND=Keycloak
-TUWUNEL_OIDC_CLIENT_ID=<client_id>
-TUWUNEL_OIDC_CLIENT_SECRET=<client_secret>
-TUWUNEL_OIDC_ISSUER_URL=https://sso.example.com/realms/myrealm
-TUWUNEL_OIDC_TRUSTED=false
+make reconfigure var=TUWUNEL_OIDC_BRAND=Keycloak
+make reconfigure var=TUWUNEL_OIDC_CLIENT_ID=<client_id>
+make set-oidc-secret
+make reconfigure var=TUWUNEL_OIDC_ISSUER_URL=https://sso.example.com/realms/myrealm
+make reconfigure var=TUWUNEL_OIDC_ENABLE=true
+make install
 ```
 
 Set `TUWUNEL_OIDC_TRUSTED=true` only for a Keycloak realm you control.
@@ -445,12 +464,12 @@ Create a GitHub OAuth App.
 * Keep `TUWUNEL_OIDC_TRUSTED=false`.
 
 ```
-TUWUNEL_OIDC_ENABLE=true
-TUWUNEL_OIDC_BRAND=GitHub
-TUWUNEL_OIDC_CLIENT_ID=<github_client_id>
-TUWUNEL_OIDC_CLIENT_SECRET=<github_client_secret>
-TUWUNEL_OIDC_ISSUER_URL=
-TUWUNEL_OIDC_TRUSTED=false
+make reconfigure var=TUWUNEL_OIDC_BRAND=GitHub
+make reconfigure var=TUWUNEL_OIDC_CLIENT_ID=<github_client_id>
+make set-oidc-secret
+make reconfigure var=TUWUNEL_OIDC_ISSUER_URL=
+make reconfigure var=TUWUNEL_OIDC_ENABLE=true
+make install
 ```
 
 GitHub is a public IdP. Link existing Matrix users with
@@ -583,11 +602,17 @@ are `TUWUNEL_` plus the key path with `__` between levels:
 | SSO client secret | `identity_provider.client_secret` | `TUWUNEL_IDENTITY_PROVIDER__0__CLIENT_SECRET` |
 | SSO issuer URL | `identity_provider.issuer_url` | `TUWUNEL_IDENTITY_PROVIDER__0__ISSUER_URL` |
 | SSO callback URL | `identity_provider.callback_url` | `TUWUNEL_IDENTITY_PROVIDER__0__CALLBACK_URL` |
+| SSO default provider | `identity_provider.default` | `TUWUNEL_IDENTITY_PROVIDER__0__DEFAULT` |
+| SSO trusted claims | `identity_provider.trusted` | `TUWUNEL_IDENTITY_PROVIDER__0__TRUSTED` |
+| SSO unique ID fallbacks | `identity_provider.unique_id_fallbacks` | `TUWUNEL_IDENTITY_PROVIDER__0__UNIQUE_ID_FALLBACKS` |
+| SSO account creation | `identity_provider.registration` | `TUWUNEL_IDENTITY_PROVIDER__0__REGISTRATION` |
 | Password login | `authentication.login.with_password` | `TUWUNEL_AUTHENTICATION__LOGIN__WITH_PASSWORD` |
 | Prefer OIDC login | `authentication.login.oidc_aware_preferred` | `TUWUNEL_AUTHENTICATION__LOGIN__OIDC_AWARE_PREFERRED` |
+| Fail on unknown keys | `configuration.error_on_unknown_opts` | `TUWUNEL_CONFIGURATION__ERROR_ON_UNKNOWN_OPTS` |
 
 The SSO and login-toggle rows are emitted only while
-`TUWUNEL_OIDC_ENABLE=true`.
+`TUWUNEL_OIDC_ENABLE=true`. Boolean flags expect lowercase `true` or
+`false`.
 
 See the
 [example config](https://matrix-construct.github.io/tuwunel/configuration/examples.html)

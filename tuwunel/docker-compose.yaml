@@ -42,6 +42,9 @@ services:
       # Unauthenticated profile GETs otherwise leak local display names.
       - TUWUNEL_PROFILE__REQUIRE_AUTH=true
       - TUWUNEL_WELL_KNOWN__CLIENT=${TUWUNEL_WELL_KNOWN_CLIENT}
+      # Misspelled TUWUNEL_ keys otherwise log nothing useful and can
+      # leave SSO silently off. Fail startup instead.
+      - TUWUNEL_CONFIGURATION__ERROR_ON_UNKNOWN_OPTS=true
     cap_drop:
       - ALL
     security_opt:

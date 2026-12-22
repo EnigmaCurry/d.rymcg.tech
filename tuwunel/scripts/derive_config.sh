@@ -26,6 +26,29 @@ reconfigure() {
     "${BIN}/reconfigure" "${ENV_FILE}" "$1" >/dev/null
 }
 
+# Percent-encode a client ID for the SSO callback path. Unreserved
+# characters stay as-is; everything else becomes %HH. Tuwunel builds
+# the same path with URL encoding.
+urlencode() {
+    local LC_ALL=C
+    local string="$1"
+    local encoded=""
+    local i char hex
+    for ((i = 0; i < ${#string}; i++)); do
+        char="${string:i:1}"
+        case "${char}" in
+            [a-zA-Z0-9.~_-])
+                encoded+="${char}"
+                ;;
+            *)
+                printf -v hex '%%%02X' "'${char}"
+                encoded+="${hex}"
+                ;;
+        esac
+    done
+    printf '%s' "${encoded}"
+}
+
 require_key() {
     if ! grep -q "^${1}=" "${ENV_FILE}"; then
         echo "Missing ${1} in ${ENV_FILE}" >&2
@@ -137,7 +160,7 @@ if has_key TUWUNEL_OIDC_ENABLE && has_key TUWUNEL_OIDC_CALLBACK_URL; then
     if [[ "${oidc_enable}" == "true" && -n "${oidc_callback_override}" ]]; then
         reconfigure "TUWUNEL_OIDC_CALLBACK_URL=${oidc_callback_override}"
     elif [[ "${oidc_enable}" == "true" && -n "${oidc_client_id}" && -n "${well_known_client}" ]]; then
-        reconfigure "TUWUNEL_OIDC_CALLBACK_URL=${well_known_client}/_tuwunel/sso/callback/${oidc_client_id}"
+        reconfigure "TUWUNEL_OIDC_CALLBACK_URL=${well_known_client}/_tuwunel/sso/callback/$(urlencode "${oidc_client_id}")"
     else
         reconfigure "TUWUNEL_OIDC_CALLBACK_URL="
     fi
