@@ -146,6 +146,11 @@ https://id.example.com/application/o/oauth2-proxy/.well-known/openid-configurati
 The issuer has a trailing slash. Add `:${PUBLIC_HTTPS_PORT}` when that
 port is not 443.
 
+The blueprint does not create clients for optional apps such as
+Tuwunel. After this stack is up, `make -C ../tuwunel configure-authentik`
+creates or updates that homeserver's confidential OIDC provider and
+application. See [tuwunel/README.md](../tuwunel/README.md).
+
 ## Notes
 
 PostgreSQL is `postgres:18-alpine`. The volume is mounted at

@@ -86,9 +86,26 @@ oidc_secret_write() {
     rm -f "${tmp}"
 }
 
+oidc_secret_store() {
+    local env_file="$1"
+    local secret="$2"
+    local encoded
+    if [[ ! -f "${env_file}" ]]; then
+        oidc_secret_reject "Environment file not found: ${env_file}"
+        return 1
+    fi
+    if [[ -z "${secret}" ]]; then
+        oidc_secret_reject "TUWUNEL_OIDC_CLIENT_SECRET is empty."
+        return 1
+    fi
+    encoded="$(oidc_secret_encode "${secret}")"
+    oidc_secret_write "${env_file}" "${encoded}"
+    unset secret encoded
+}
+
 oidc_secret_set() {
     local env_file="$1"
-    local secret encoded
+    local secret
     if [[ ! -f "${env_file}" ]]; then
         oidc_secret_reject "Environment file not found: ${env_file}"
         return 1
@@ -100,14 +117,19 @@ oidc_secret_set() {
     # -s keeps the secret off the screen. The value never goes on argv.
     read -r -s -p "OIDC client secret: " secret
     echo >&2
-    if [[ -z "${secret}" ]]; then
-        oidc_secret_reject "TUWUNEL_OIDC_CLIENT_SECRET is empty."
-        return 1
-    fi
-    encoded="$(oidc_secret_encode "${secret}")"
-    oidc_secret_write "${env_file}" "${encoded}"
-    unset secret encoded
+    oidc_secret_store "${env_file}" "${secret}"
+    unset secret
     echo "Updated TUWUNEL_OIDC_CLIENT_SECRET"
+}
+
+# Read a secret from stdin and store it. Used by configure-authentik so the
+# generated value never appears on argv, in shell history, or on stdout.
+oidc_secret_store_stdin() {
+    local env_file="$1"
+    local secret
+    secret="$(cat)"
+    oidc_secret_store "${env_file}" "${secret}"
+    unset secret
 }
 
 oidc_secret_read_stored() {
@@ -122,6 +144,9 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
         set)
             oidc_secret_set "${ENV_FILE}"
             ;;
+        store-stdin)
+            oidc_secret_store_stdin "${ENV_FILE}"
+            ;;
         decode)
             oidc_secret_decode "$(oidc_secret_read_stored "${ENV_FILE}")"
             echo
@@ -130,7 +155,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
             oidc_secret_check_stored "$(oidc_secret_read_stored "${ENV_FILE}")"
             ;;
         *)
-            echo "Error: usage: oidc_secret.sh [set|decode|check]" >&2
+            echo "Error: usage: oidc_secret.sh [set|store-stdin|decode|check]" >&2
             exit 1
             ;;
     esac

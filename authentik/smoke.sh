@@ -182,6 +182,75 @@ printf '%s' "${stages}" | jq -e '
 ' >/dev/null
 echo "# blueprint objects ok (MFA configure, both providers signed)"
 
+echo "# optional Tuwunel OIDC client"
+tuwunel_client_id="tuwunel-smoke-client"
+tuwunel_secret="$(openssl rand -hex 24)"
+tuwunel_redirect="https://matrix.example.com/_tuwunel/sso/callback/${tuwunel_client_id}"
+ensure_tuwunel_oidc() {
+    AUTHENTIK_OIDC_NAME=tuwunel \
+    AUTHENTIK_OIDC_SLUG=tuwunel \
+    AUTHENTIK_OIDC_REDIRECT_URI="${tuwunel_redirect}" \
+    AUTHENTIK_OIDC_CLIENT_ID="${tuwunel_client_id}" \
+    AUTHENTIK_OIDC_CLIENT_SECRET="${tuwunel_secret}" \
+    AUTHENTIK_OIDC_LAUNCH_URL="https://matrix.example.com" \
+    ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
+        bash ./bootstrap.sh ensure-oidc-client
+}
+first_oidc="$(ensure_tuwunel_oidc)"
+printf '%s\n' "${first_oidc}" | grep -q 'tuwunel' || fault "ensure-oidc-client did not report the tuwunel application"
+if printf '%s\n' "${first_oidc}" | grep -q -F -- "${tuwunel_secret}"; then
+    fault "ensure-oidc-client printed the client secret"
+fi
+second_oidc="$(ensure_tuwunel_oidc)"
+printf '%s\n' "${second_oidc}" | grep -q 'updated OIDC provider and application tuwunel' \
+    || fault "ensure-oidc-client was not idempotent"
+if printf '%s\n' "${second_oidc}" | grep -q -F -- "${tuwunel_secret}"; then
+    fault "ensure-oidc-client re-run printed the client secret"
+fi
+apps="$(ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
+    bash ./bootstrap.sh api "/api/v3/core/applications/?page_size=50&superuser_full_list=true")"
+printf '%s' "${apps}" | jq -e '.results | map(.slug) | index("tuwunel") != null' >/dev/null \
+    || fault "tuwunel application was not created"
+providers="$(ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
+    bash ./bootstrap.sh api "/api/v3/providers/oauth2/?page_size=50")"
+flows="$(ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
+    bash ./bootstrap.sh api "/api/v3/flows/instances/?slug=default-invalidation-flow&page_size=20")"
+printf '%s\n%s' "${flows}" "${providers}" | jq -se --arg redirect "${tuwunel_redirect}" --arg client_id "${tuwunel_client_id}" '
+    (.[0] | if type == "array" then . else (.results // []) end
+      | map(select(.slug == "default-invalidation-flow")) | .[0].pk) as $flow
+    | (.[1] | if type == "array" then . else (.results // []) end
+      | map(select(.name == "tuwunel")) | .[0]) as $provider
+    | $provider != null
+      and $provider.client_type == "confidential"
+      and $provider.client_id == $client_id
+      and $provider.signing_key != null
+      and $provider.invalidation_flow == $flow
+      and ([$provider.redirect_uris[]?.url] | index($redirect) != null)
+' >/dev/null || fault "tuwunel provider is missing confidential client settings"
+discovery="$(ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
+    bash ./bootstrap.sh api /application/o/tuwunel/.well-known/openid-configuration)"
+printf '%s' "${discovery}" | jq -e '.issuer | test("/application/o/tuwunel/?$")' >/dev/null \
+    || fault "tuwunel OIDC discovery did not return a valid issuer"
+echo "# issuer $(printf '%s' "${discovery}" | jq -r .issuer)"
+
+tuwunel_env="$(mktemp)"
+cp "${ROOT_DIR}/tuwunel/.env-dist" "${tuwunel_env}"
+${BIN}/dotenv -f "${tuwunel_env}" set "TUWUNEL_TRAEFIK_HOST=matrix.example.com"
+${BIN}/dotenv -f "${tuwunel_env}" set "TUWUNEL_SERVER_NAME=matrix.example.com"
+${BIN}/dotenv -f "${tuwunel_env}" set "TUWUNEL_INSTANCE=default"
+${BIN}/dotenv -f "${tuwunel_env}" set "TUWUNEL_OIDC_ENABLE=true"
+${BIN}/dotenv -f "${tuwunel_env}" set "TUWUNEL_OIDC_BRAND=Authentik"
+${BIN}/dotenv -f "${tuwunel_env}" set "TUWUNEL_OIDC_CLIENT_ID=${tuwunel_client_id}"
+${BIN}/dotenv -f "${tuwunel_env}" set "TUWUNEL_OIDC_ISSUER_URL=https://id.example.com/application/o/tuwunel/"
+BIN="${BIN}" ENV_FILE="${tuwunel_env}" ROOT_ENV_FILE="${ROOT_ENV}" INSTANCE=default \
+    bash "${ROOT_DIR}/tuwunel/scripts/derive_config.sh"
+derived_callback="$(${BIN}/dotenv -f "${tuwunel_env}" get TUWUNEL_OIDC_CALLBACK_URL)"
+rm -f "${tuwunel_env}" "${tuwunel_env}.bak"
+[[ "${derived_callback}" == "${tuwunel_redirect}" ]] \
+    || fault "tuwunel derive_config callback '${derived_callback}' does not match the Authentik redirect"
+unset tuwunel_secret
+echo "# tuwunel OIDC client ok"
+
 echo "# recovery link"
 link="$(ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" DOCKER_CONTEXT="${CONTEXT}" PROJECT_NAME=authentik \
     bash ./bootstrap.sh recovery-link akadmin 10)"
