@@ -167,6 +167,34 @@ If something else already serves `/.well-known/matrix` on
 `example.com`, set `TUWUNEL_DELEGATE_ROOT_DOMAIN=false` and publish
 the two well-known JSON documents on that site instead.
 
+### Optional root path redirect
+
+By default (`TUWUNEL_ROOT_REDIRECT_URL=` blank), visiting
+`https://<TUWUNEL_TRAEFIK_HOST>/` reaches Tuwunel directly and shows
+its plain-text greeting.
+
+If you prefer `/` to send browsers to a Matrix web client (such as
+Element Web), set `TUWUNEL_ROOT_REDIRECT_URL` to an `http://` or
+`https://` URL and reinstall:
+
+```
+make reconfigure var=TUWUNEL_ROOT_REDIRECT_URL=https://app.element.io
+make install
+```
+
+Traefik adds a temporary redirect (HTTP 302/307, not permanently
+cached by browsers) for the exact path `/` on `TUWUNEL_TRAEFIK_HOST`
+only. Every other path (`/_matrix/*`, `/.well-known/*`, `/_tuwunel/*`)
+and any delegated `TUWUNEL_SERVER_NAME` host remain untouched.
+
+To disable the redirect again, set the variable back to blank and
+reinstall:
+
+```
+make reconfigure var=TUWUNEL_ROOT_REDIRECT_URL=
+make install
+```
+
 ## Install
 
 ```

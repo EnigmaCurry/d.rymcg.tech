@@ -127,8 +127,8 @@ else
     reconfigure "TUWUNEL_DELEGATE_HOST="
 fi
 
-# Older instance files predate OIDC keys. Add the defaults so a later
-# `make reconfigure` can turn SSO on, without changing current behavior.
+# Older instance files predate OIDC and root-redirect keys. Add the defaults
+# so a later `make reconfigure` works without changing current behavior.
 append_default() {
     local key="$1"
     local value="$2"
@@ -148,6 +148,7 @@ append_default TUWUNEL_OIDC_UNIQUE_ID_FALLBACKS false
 append_default TUWUNEL_OIDC_REGISTRATION false
 append_default TUWUNEL_OIDC_LOGIN_WITH_PASSWORD true
 append_default TUWUNEL_OIDC_AWARE_PREFERRED false
+append_default TUWUNEL_ROOT_REDIRECT_URL ""
 
 if has_key TUWUNEL_OIDC_ENABLE && has_key TUWUNEL_OIDC_CALLBACK_URL; then
     oidc_enable="$(dotenv_get TUWUNEL_OIDC_ENABLE)"

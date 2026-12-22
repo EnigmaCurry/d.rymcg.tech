@@ -165,7 +165,7 @@ override-hook: derive-config
 ####                         # (this hardcodes the string into docker-compose.override.yaml)
 ####   name=@VARIABLE_NAME   # sets the template 'name' field to the literal string '${VARIABLE_NAME}'
 ####                         # (used for regular docker-compose expansion of env vars by name.)
-	@${BIN}/docker_compose_override ${ENV_FILE} project=:tuwunel instance=@TUWUNEL_INSTANCE traefik_host=@TUWUNEL_TRAEFIK_HOST ip_sourcerange=@TUWUNEL_IP_SOURCERANGE allow_federation=TUWUNEL_ALLOW_FEDERATION registration_enable=TUWUNEL_REGISTRATION_ENABLE oidc_enable=TUWUNEL_OIDC_ENABLE oidc_brand=TUWUNEL_OIDC_BRAND oidc_client_id=TUWUNEL_OIDC_CLIENT_ID oidc_issuer_url=TUWUNEL_OIDC_ISSUER_URL oidc_callback_url=TUWUNEL_OIDC_CALLBACK_URL oidc_trusted=TUWUNEL_OIDC_TRUSTED oidc_unique_id_fallbacks=TUWUNEL_OIDC_UNIQUE_ID_FALLBACKS oidc_registration=TUWUNEL_OIDC_REGISTRATION oidc_login_with_password=TUWUNEL_OIDC_LOGIN_WITH_PASSWORD oidc_aware_preferred=TUWUNEL_OIDC_AWARE_PREFERRED well_known_server=TUWUNEL_WELL_KNOWN_SERVER delegate_host=TUWUNEL_DELEGATE_HOST cache_capacity_modifier=TUWUNEL_CACHE_CAPACITY_MODIFIER rocksdb_cache_capacity_mb=TUWUNEL_ROCKSDB_CACHE_CAPACITY_MB runtime_gc_muzzy=TUWUNEL_RUNTIME_GC_MUZZY homepage_labels_enable=TUWUNEL_HOMEPAGE_LABELS_ENABLE homepage_group_tuwunel=TUWUNEL_HOMEPAGE_GROUP_TUWUNEL homepage_name_tuwunel=TUWUNEL_HOMEPAGE_NAME_TUWUNEL homepage_icon_tuwunel=TUWUNEL_HOMEPAGE_ICON_TUWUNEL homepage_description_tuwunel=TUWUNEL_HOMEPAGE_DESCRIPTION_TUWUNEL homepage_show_stats_tuwunel=TUWUNEL_HOMEPAGE_SHOW_STATS_TUWUNEL traefik_entrypoint=TUWUNEL_TRAEFIK_ENTRYPOINT
+	@${BIN}/docker_compose_override ${ENV_FILE} project=:tuwunel instance=@TUWUNEL_INSTANCE traefik_host=@TUWUNEL_TRAEFIK_HOST ip_sourcerange=@TUWUNEL_IP_SOURCERANGE allow_federation=TUWUNEL_ALLOW_FEDERATION registration_enable=TUWUNEL_REGISTRATION_ENABLE oidc_enable=TUWUNEL_OIDC_ENABLE oidc_brand=TUWUNEL_OIDC_BRAND oidc_client_id=TUWUNEL_OIDC_CLIENT_ID oidc_issuer_url=TUWUNEL_OIDC_ISSUER_URL oidc_callback_url=TUWUNEL_OIDC_CALLBACK_URL oidc_trusted=TUWUNEL_OIDC_TRUSTED oidc_unique_id_fallbacks=TUWUNEL_OIDC_UNIQUE_ID_FALLBACKS oidc_registration=TUWUNEL_OIDC_REGISTRATION oidc_login_with_password=TUWUNEL_OIDC_LOGIN_WITH_PASSWORD oidc_aware_preferred=TUWUNEL_OIDC_AWARE_PREFERRED well_known_server=TUWUNEL_WELL_KNOWN_SERVER delegate_host=TUWUNEL_DELEGATE_HOST root_redirect_url=TUWUNEL_ROOT_REDIRECT_URL cache_capacity_modifier=TUWUNEL_CACHE_CAPACITY_MODIFIER rocksdb_cache_capacity_mb=TUWUNEL_ROCKSDB_CACHE_CAPACITY_MB runtime_gc_muzzy=TUWUNEL_RUNTIME_GC_MUZZY homepage_labels_enable=TUWUNEL_HOMEPAGE_LABELS_ENABLE homepage_group_tuwunel=TUWUNEL_HOMEPAGE_GROUP_TUWUNEL homepage_name_tuwunel=TUWUNEL_HOMEPAGE_NAME_TUWUNEL homepage_icon_tuwunel=TUWUNEL_HOMEPAGE_ICON_TUWUNEL homepage_description_tuwunel=TUWUNEL_HOMEPAGE_DESCRIPTION_TUWUNEL homepage_show_stats_tuwunel=TUWUNEL_HOMEPAGE_SHOW_STATS_TUWUNEL traefik_entrypoint=TUWUNEL_TRAEFIK_ENTRYPOINT
 
 .PHONY: install-hook
 install-hook:
@@ -217,6 +217,10 @@ install-hook:
 	else \
 		echo "  OIDC SSO: off"; \
 	fi
+	@root_redirect_url=$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_ROOT_REDIRECT_URL 2>/dev/null || true); \
+	if [[ -n "$${root_redirect_url}" ]]; then \
+		echo "  Root redirect: / -> $${root_redirect_url}"; \
+	fi
 	@echo "  Matrix clients send room aliases with encoded '#' (%23). Default"
 	@echo "  Traefik in this repo rejects those requests until you set"
 	@echo "  TRAEFIK_ALLOW_ENCODED_HASH=true and TRAEFIK_ALLOW_ENCODED_SLASH=true"
@@ -228,6 +232,13 @@ install-hook:
 
 .PHONY: install-hook-pre
 install-hook-pre: ensure-token derive-config
+	@root_redirect_url=$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_ROOT_REDIRECT_URL 2>/dev/null || true); \
+	if [[ -n "$${root_redirect_url}" ]]; then \
+		if [[ ! "$${root_redirect_url}" =~ ^https?://[^[:space:]]+$$ ]]; then \
+			echo "Error: TUWUNEL_ROOT_REDIRECT_URL must start with http:// or https:// and contain no whitespace." >&2; \
+			exit 1; \
+		fi; \
+	fi
 #### BUILD=false skips the build target, which is what normally
 #### regenerates docker-compose.override. Federation, well-known, and
 #### the conditional registration-token env entry are controlled by that override.
