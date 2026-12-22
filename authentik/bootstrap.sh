@@ -7,6 +7,8 @@
 ##   bootstrap.sh ensure-secrets
 ##   bootstrap.sh ensure-password
 ##   bootstrap.sh apply
+##   bootstrap.sh ensure-invalidation-flow
+##   bootstrap.sh ensure-oidc-client
 ##   bootstrap.sh recovery-link USER [MINUTES]
 ##   bootstrap.sh api /api/v3/core/users/
 ##   bootstrap.sh compose <docker compose args...>
@@ -361,6 +363,180 @@ for name in ("oauth2-proxy", "forgejo"):
 '
 }
 
+ensure_oidc_client() {
+    # Create or update a confidential OAuth2/OIDC provider and application.
+    # Inputs come from the environment so the client secret is not on argv:
+    #   AUTHENTIK_OIDC_NAME, AUTHENTIK_OIDC_SLUG, AUTHENTIK_OIDC_REDIRECT_URI,
+    #   AUTHENTIK_OIDC_CLIENT_ID, AUTHENTIK_OIDC_CLIENT_SECRET,
+    #   AUTHENTIK_OIDC_LAUNCH_URL (optional).
+    # Prints a status line and the client id. Never prints the secret.
+    local token name slug redirect client_id secret launch
+    name="${AUTHENTIK_OIDC_NAME:-}"
+    slug="${AUTHENTIK_OIDC_SLUG:-}"
+    redirect="${AUTHENTIK_OIDC_REDIRECT_URI:-}"
+    client_id="${AUTHENTIK_OIDC_CLIENT_ID:-}"
+    secret="${AUTHENTIK_OIDC_CLIENT_SECRET:-}"
+    launch="${AUTHENTIK_OIDC_LAUNCH_URL:-}"
+    [[ -n "${name}" ]] || fault "AUTHENTIK_OIDC_NAME is empty."
+    [[ "${slug}" =~ ^[-a-zA-Z0-9_]+$ ]] || fault "AUTHENTIK_OIDC_SLUG must be a short slug (letters, digits, hyphen, underscore)."
+    [[ "${redirect}" == https://* ]] || fault "AUTHENTIK_OIDC_REDIRECT_URI must be an https URL."
+    [[ -n "${client_id}" ]] || fault "AUTHENTIK_OIDC_CLIENT_ID is empty."
+    [[ -n "${secret}" ]] || fault "AUTHENTIK_OIDC_CLIENT_SECRET is empty."
+    token="$(api_token)"
+    # Forward secrets from this process environment. `compose exec -e VAR`
+    # (no =value) keeps them off the docker argv.
+    AUTHENTIK_BOOTSTRAP_TOKEN="${token}" \
+    AUTHENTIK_OIDC_NAME="${name}" \
+    AUTHENTIK_OIDC_SLUG="${slug}" \
+    AUTHENTIK_OIDC_REDIRECT_URI="${redirect}" \
+    AUTHENTIK_OIDC_CLIENT_ID="${client_id}" \
+    AUTHENTIK_OIDC_CLIENT_SECRET="${secret}" \
+    AUTHENTIK_OIDC_LAUNCH_URL="${launch}" \
+    compose exec -T \
+        -e AUTHENTIK_BOOTSTRAP_TOKEN \
+        -e AUTHENTIK_OIDC_NAME \
+        -e AUTHENTIK_OIDC_SLUG \
+        -e AUTHENTIK_OIDC_REDIRECT_URI \
+        -e AUTHENTIK_OIDC_CLIENT_ID \
+        -e AUTHENTIK_OIDC_CLIENT_SECRET \
+        -e AUTHENTIK_OIDC_LAUNCH_URL \
+        server python -c '
+import json, os, urllib.error, urllib.parse, urllib.request
+
+base = "http://127.0.0.1:9000"
+token = os.environ["AUTHENTIK_BOOTSTRAP_TOKEN"]
+name = os.environ["AUTHENTIK_OIDC_NAME"]
+slug = os.environ["AUTHENTIK_OIDC_SLUG"]
+redirect = os.environ["AUTHENTIK_OIDC_REDIRECT_URI"]
+client_id = os.environ["AUTHENTIK_OIDC_CLIENT_ID"]
+client_secret = os.environ["AUTHENTIK_OIDC_CLIENT_SECRET"]
+launch = os.environ.get("AUTHENTIK_OIDC_LAUNCH_URL", "")
+
+def call(method, path, body=None):
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(
+        base + path,
+        data=data,
+        method=method,
+        headers={
+            "Authorization": "Bearer " + token,
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read()
+            return json.loads(raw) if raw else None
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode()
+        raise SystemExit("%s %s failed: HTTP %s %s" % (method, path, exc.code, detail))
+
+def rows(payload):
+    if isinstance(payload, dict) and "results" in payload:
+        return payload["results"]
+    if isinstance(payload, list):
+        return payload
+    return []
+
+def pk_of(value):
+    if isinstance(value, dict):
+        return value.get("pk")
+    return value
+
+def find_named(path, key, want):
+    query = urllib.parse.urlencode({key: want, "page_size": 100})
+    matches = [item for item in rows(call("GET", path + "?" + query)) if item.get(key) == want]
+    if len(matches) > 1:
+        raise SystemExit("multiple %s objects named %s" % (path, want))
+    return matches[0] if matches else None
+
+auth_flow = find_named("/api/v3/flows/instances/", "slug", "default-provider-authorization-implicit-consent")
+if auth_flow is None:
+    raise SystemExit("default-provider-authorization-implicit-consent was not found")
+inval_flow = find_named("/api/v3/flows/instances/", "slug", "default-invalidation-flow")
+if inval_flow is None:
+    raise SystemExit("default-invalidation-flow was not found")
+signing = find_named("/api/v3/crypto/certificatekeypairs/", "name", "authentik Self-signed Certificate")
+if signing is None:
+    raise SystemExit("authentik Self-signed Certificate was not found")
+
+scopes = rows(call("GET", "/api/v3/propertymappings/provider/scope/?page_size=100"))
+def mapping_pk(predicate, label):
+    found = [item["pk"] for item in scopes if predicate(item)]
+    if not found:
+        raise SystemExit(label + " scope mapping was not found")
+    return found[0]
+
+openid_pk = mapping_pk(lambda item: item.get("managed") == "goauthentik.io/providers/oauth2/scope-openid", "openid")
+profile_pk = mapping_pk(lambda item: item.get("managed") == "goauthentik.io/providers/oauth2/scope-profile", "profile")
+email_custom = [item["pk"] for item in scopes if item.get("name") == "d-rymcg-tech email"]
+if email_custom:
+    email_pk = email_custom[0]
+else:
+    email_pk = mapping_pk(lambda item: item.get("managed") == "goauthentik.io/providers/oauth2/scope-email", "email")
+
+provider_body = {
+    "name": name,
+    "authorization_flow": auth_flow["pk"],
+    "invalidation_flow": inval_flow["pk"],
+    "client_type": "confidential",
+    "client_id": client_id,
+    "client_secret": client_secret,
+    "grant_types": ["authorization_code", "refresh_token"],
+    "redirect_uris": [{
+        "matching_mode": "strict",
+        "url": redirect,
+        "redirect_uri_type": "authorization",
+    }],
+    "signing_key": signing["pk"],
+    "include_claims_in_id_token": True,
+    "issuer_mode": "per_provider",
+    "sub_mode": "hashed_user_id",
+    "property_mappings": [openid_pk, profile_pk, email_pk],
+}
+
+provider = find_named("/api/v3/providers/oauth2/", "name", name)
+created_provider = False
+if provider is None:
+    provider = call("POST", "/api/v3/providers/oauth2/", provider_body)
+    created_provider = True
+else:
+    existing_id = provider.get("client_id") or ""
+    if existing_id and existing_id != client_id:
+        raise SystemExit(
+            "Authentik provider %s already uses a different client id. "
+            "Keep TUWUNEL_OIDC_CLIENT_ID unchanged after users have signed in."
+            % name
+        )
+    provider = call("PATCH", "/api/v3/providers/oauth2/%s/" % provider["pk"], provider_body)
+
+if not provider.get("signing_key"):
+    raise SystemExit("provider %s has no signing key" % name)
+
+app_body = {
+    "name": name,
+    "slug": slug,
+    "provider": provider["pk"],
+    "meta_launch_url": launch,
+    "policy_engine_mode": "any",
+}
+application = find_named("/api/v3/core/applications/", "slug", slug)
+created_app = False
+if application is None:
+    application = call("POST", "/api/v3/core/applications/", app_body)
+    created_app = True
+else:
+    bound = pk_of(application.get("provider"))
+    if bound not in (None, provider["pk"]):
+        raise SystemExit("Authentik application %s is bound to a different provider" % slug)
+    application = call("PATCH", "/api/v3/core/applications/%s/" % slug, app_body)
+
+action = "created" if created_provider or created_app else "updated"
+print("%s OIDC provider and application %s (client id %s)" % (action, slug, client_id))
+'
+}
+
 rotate_token() {
     local current new status
     current="$(api_token)"
@@ -425,6 +601,7 @@ case "${1:-}" in
     warn-plaintext) warn_plaintext_password ;;
     apply) apply_blueprints ;;
     ensure-invalidation-flow) ensure_invalidation_flows ;;
+    ensure-oidc-client) ensure_oidc_client ;;
     recovery-link)
         [[ -n "${2:-}" ]] || fault "Usage: bootstrap.sh recovery-link USER [MINUTES]"
         recovery_link "$2" "${3:-1440}"
@@ -439,6 +616,6 @@ case "${1:-}" in
         compose "$@"
         ;;
     *)
-        fault "Usage: bootstrap.sh one-instance|sync|ensure-secrets|ensure-password|clear-bootstrap-password|warn-plaintext|rotate-token|apply|ensure-invalidation-flow|recovery-link|api|compose"
+        fault "Usage: bootstrap.sh one-instance|sync|ensure-secrets|ensure-password|clear-bootstrap-password|warn-plaintext|rotate-token|apply|ensure-invalidation-flow|ensure-oidc-client|recovery-link|api|compose"
         ;;
 esac

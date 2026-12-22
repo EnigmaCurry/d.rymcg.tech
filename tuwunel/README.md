@@ -383,9 +383,11 @@ window.
 
 ### Enable SSO
 
-1. Create the OAuth/OIDC application at the provider. Copy the
-   client ID into the instance env file. Do not paste the secret
-   into chat, a ticket, or a `make reconfigure` command.
+1. Create the OAuth/OIDC application at the provider. For a
+   d.rymcg.tech Authentik install, use `make configure-authentik`
+   below instead of the admin UI. Otherwise copy the client ID into
+   the instance env file. Do not paste the secret into chat, a
+   ticket, or a `make reconfigure` command.
 2. Set the brand, client ID, and issuer (when required), store the
    secret with the silent prompt, then install:
 
@@ -414,13 +416,56 @@ The identity-provider variables are then omitted from the container.
 
 ### Authentik
 
-In Authentik, create an application with an OAuth2/OpenID provider.
+A [d.rymcg.tech Authentik](../authentik#readme) install in this Docker
+context can create the OAuth2/OIDC provider and application from the
+CLI. You do not need to click through the Authentik admin UI.
 
-* Redirect URI:
-  `https://<TUWUNEL_TRAEFIK_HOST>/_tuwunel/sso/callback/<CLIENT_ID>`
-* Issuer URL: `https://<authentik-host>/application/o/<slug>/`
-  including the trailing slash. That is the `iss` Authentik puts in
-  tokens.
+Install Authentik first (`make -C ../authentik install`). Then, in
+this project:
+
+```
+make configure-authentik
+make reconfigure var=TUWUNEL_OIDC_ENABLE=true
+make install
+```
+
+`make configure-authentik` reads `TUWUNEL_TRAEFIK_HOST` and
+`PUBLIC_HTTPS_PORT`, generates a client ID and secret when those
+values are blank, and stores the secret with the same single-quoted
+encoding as `make set-oidc-secret`. It then creates or updates a
+confidential Authentik provider named `tuwunel` (or
+`tuwunel-<instance>` for a non-default instance) with:
+
+* Redirect URI matching `TUWUNEL_OIDC_CALLBACK_URL`:
+  `https://<TUWUNEL_TRAEFIK_HOST>/_tuwunel/sso/callback/<percent-encoded-client-id>`
+  (plus `:<PUBLIC_HTTPS_PORT>` when that port is not 443)
+* Scopes `openid`, `profile`, and `email`
+* Authorization flow `default-provider-authorization-implicit-consent`
+* Invalidation flow `default-invalidation-flow`
+* The install's self-signed signing key
+* Issuer URL `https://<authentik-host>/application/o/<slug>/`
+  including the trailing slash
+
+The client secret and `AUTHENTIK_BOOTSTRAP_TOKEN` stay off the
+command line, shell history, and terminal. Re-running
+`make configure-authentik` updates the redirect URI and leaves an
+existing client ID in place. Anyone who can sign in to Authentik can
+complete this client's login; restrict access with Authentik policy
+bindings if you need that. The command works with a remote `ssh://`
+Docker context and with `DRT_ENV_DIR`.
+
+Discovery for that client:
+
+```
+https://id.example.com/application/o/tuwunel/.well-known/openid-configuration
+```
+
+Add `:${PUBLIC_HTTPS_PORT}` when that port is not 443.
+
+If Authentik is **not** the d.rymcg.tech install in this context,
+create the application in the Authentik admin UI instead. Use an
+OAuth2/OpenID provider with a confidential client, the same redirect
+URI, and the issuer URL above. Then:
 
 ```
 make reconfigure var=TUWUNEL_OIDC_BRAND=Authentik

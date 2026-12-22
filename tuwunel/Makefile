@@ -133,6 +133,12 @@ create-user: check-instance-project derive-config
 set-oidc-secret: check-instance-project
 	@BIN="${BIN}" ENV_FILE="${ENV_FILE}" bash scripts/oidc_secret.sh
 
+.PHONY: configure-authentik # Create or update the Authentik OIDC app for this homeserver
+configure-authentik: check-instance-project derive-config
+	@BIN="${BIN}" ENV_FILE="${ENV_FILE}" ROOT_DIR="${ROOT_DIR}" INSTANCE="${INSTANCE}" \
+		DOCKER_CONTEXT="${DOCKER_CONTEXT}" DRT_ENV_DIR="${DRT_ENV_DIR}" \
+		bash scripts/configure_authentik.sh
+
 .PHONY: show-oidc-secret # Print TUWUNEL_OIDC_CLIENT_SECRET without the Compose quotes
 show-oidc-secret: check-instance-project
 	@BIN="${BIN}" ENV_FILE="${ENV_FILE}" bash scripts/oidc_secret.sh decode

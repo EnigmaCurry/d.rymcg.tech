@@ -64,6 +64,10 @@ install-hook:
 ensure-invalidation-flow:
 	@ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} DOCKER_CONTEXT=${DOCKER_CONTEXT} PROJECT_NAME=${PROJECT_NAME} bash ./bootstrap.sh ensure-invalidation-flow
 
+.PHONY: ensure-oidc-client # Create or update an OIDC provider from AUTHENTIK_OIDC_* environment variables
+ensure-oidc-client:
+	@ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} DOCKER_CONTEXT=${DOCKER_CONTEXT} PROJECT_NAME=${PROJECT_NAME} bash ./bootstrap.sh ensure-oidc-client
+
 .PHONY: rotate-token # Replace the akadmin API token and recreate server and worker
 rotate-token:
 	@ENV_FILE=${ENV_FILE} ROOT_DIR=${ROOT_DIR} DOCKER_CONTEXT=${DOCKER_CONTEXT} PROJECT_NAME=${PROJECT_NAME} bash ./bootstrap.sh rotate-token
