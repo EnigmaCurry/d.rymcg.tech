@@ -1,0 +1,56 @@
+# Tuwunel (https://github.com/matrix-construct/tuwunel) is a Matrix
+# homeserver written in Rust with embedded RocksDB. It is the official
+# successor to Conduwuit.
+#
+# Configuration uses Tuwunel v2 keys and TUWUNEL_SECTION__KEY environment
+# variables. See .env-dist and README.md.
+#
+# The image ships HEALTHCHECK tuwunel --health-check with a 30 minute
+# start period so a post-upgrade RocksDB migration is reported as
+# starting rather than unhealthy. Do not override that healthcheck.
+# stop_grace_period is 30m so a stop during that migration can finish.
+
+services:
+  tuwunel:
+    image: ${TUWUNEL_IMAGE}
+    environment:
+      - TZ=${DEFAULT_TIMEZONE:-Etc/UTC}
+      - TUWUNEL_SERVER_NAME=${TUWUNEL_SERVER_NAME}
+      - TUWUNEL_DATABASE_PATH=/var/lib/tuwunel
+      # Docker must listen on all container interfaces so Traefik can
+      # reach the process. Nothing is published on the host.
+      - TUWUNEL_HTTP__LISTEN__ADDRESS=["0.0.0.0"]
+      - TUWUNEL_HTTP__LISTEN__PORT=8008
+      # Traefik is the only path to this container. Use the address
+      # Traefik appends to X-Forwarded-For.
+      - TUWUNEL_HTTP__IP_SOURCE=rightmost_x_forwarded_for
+      - TUWUNEL_FEDERATION__ENABLE=${TUWUNEL_ALLOW_FEDERATION}
+      - TUWUNEL_REGISTRATION__ENABLE=${TUWUNEL_REGISTRATION_ENABLE}
+      - TUWUNEL_REGISTRATION__TOKEN=${TUWUNEL_REGISTRATION_TOKEN}
+      - TUWUNEL_REGISTRATION__YES_I_AM_VERY_VERY_SURE_I_WANT_AN_OPEN_REGISTRATION_SERVER_PRONE_TO_ABUSE=false
+      - TUWUNEL_WELL_KNOWN__CLIENT=${TUWUNEL_WELL_KNOWN_CLIENT}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Port 8008 is unprivileged:
+    sysctls:
+      - net.ipv4.ip_unprivileged_port_start=1024
+    # RocksDB opens many threads. The default container task limit can
+    # stop startup on a host with many cores.
+    pids_limit: 16384
+    ulimits:
+      nofile:
+        soft: 1048567
+        hard: 1048567
+    restart: unless-stopped
+    stop_grace_period: 30m
+    volumes:
+      # The image has no tzdata. Mount the host zoneinfo so TZ works.
+      - ${HOST_ZONEINFO:-/usr/share/zoneinfo}:/usr/share/zoneinfo:ro
+      - tuwunel-data:/var/lib/tuwunel
+    # All labels are defined in the template: docker-compose.instance.yaml
+    labels: []
+
+volumes:
+  tuwunel-data:
