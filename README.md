@@ -280,7 +280,7 @@ torrent search engine
 * [Thttpd](thttpd#readme) - a tiny/turbo/throttling HTTP server for serving static files
 * [Tor](tor#readme) - a proxy for hosting hidden services on the Tor network
 * [Trilium](trilium#readme) - a note-taking/knowledge base application
-* [Tuwunel](tuwunel#readme) - a Matrix homeserver (successor to Conduwuit)
+* [Tuwunel](tuwunel#readme) - a Matrix homeserver
 * [Uptime-Kuma](uptime-kuma#readme) - a system uptime monitoring service and status page
 * [Vaultwarden](vaultwarden#readme) - a bitwarden compatible password manager written in Rust (formerly bitwarden_rs)
 * [vLLM](vllm#readme) - an LLM inference engine with an OpenAI-compatible API
