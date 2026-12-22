@@ -14,10 +14,15 @@ The default install is a **private** homeserver:
 * Federation with other Matrix servers is off
   (`TUWUNEL_ALLOW_FEDERATION=false`). Newly created rooms, including
   `#admins:<server_name>`, are marked non-federated on first boot.
-* Open registration without a token is off. `make config` generates
-  `TUWUNEL_REGISTRATION_TOKEN`. Register your own admin account
-  **before** sharing that token. The first account created with the
-  token becomes the server admin.
+* Registration is closed from the first boot. No registration token
+  is generated or mounted, and
+  `GET /_matrix/client/v3/register/available` returns 403. Open
+  registration without a token stays off. After install, create the
+  first admin with `make create-admin user=<name>`. Add more users
+  from the admin room with `!admin users create-user <name>`, or
+  with `make create-user user=<name>`. Token-gated signup is
+  optional: `make enable-registration` then
+  `make disable-registration`.
 * Unauthenticated profile lookups are refused
   (`profile.require_auth=true`).
 * Traefik terminates HTTPS on `TUWUNEL_TRAEFIK_HOST`. There is no
@@ -44,16 +49,12 @@ Traefik fail2ban rule.
 
 Those flags live on the Traefik entrypoints and apply to every app on
 the server. This project does not change them. Before using room
-aliases, set both flags in the `traefik` instance env file and
-reinstall Traefik:
+aliases, set both flags on the `traefik` project and reinstall
+Traefik:
 
 ```
-# in traefik/.env_{DOCKER_CONTEXT}_default
-TRAEFIK_ALLOW_ENCODED_HASH=true
-TRAEFIK_ALLOW_ENCODED_SLASH=true
-```
-
-```
+make -C ../traefik reconfigure var=TRAEFIK_ALLOW_ENCODED_HASH=true
+make -C ../traefik reconfigure var=TRAEFIK_ALLOW_ENCODED_SLASH=true
 make -C ../traefik install
 ```
 
@@ -77,17 +78,11 @@ Your answers are saved in `.env_{DOCKER_CONTEXT}_{INSTANCE}`.
 * When `server_name` differs from the Traefik host, whether to also
   serve `/.well-known/matrix` on `TUWUNEL_SERVER_NAME`.
 
-It generates a registration token when registration is on and
-`TUWUNEL_REGISTRATION_TOKEN` is blank. The token is stored in the
-instance env file and is not printed. Read it yourself with:
-
-```
-make dotenv_get var=TUWUNEL_REGISTRATION_TOKEN
-```
-
-Re-running `make config` keeps the current
-`TUWUNEL_REGISTRATION_ENABLE` value. It does not reopen registration
-after `make disable-registration`.
+A fresh config leaves registration closed
+(`TUWUNEL_REGISTRATION_ENABLE=false`). No token is generated unless
+you later run `make enable-registration`. Re-running `make config`
+keeps the current `TUWUNEL_REGISTRATION_ENABLE` value. It does not
+reopen registration after `make disable-registration`.
 
 ### `server_name` is permanent
 
@@ -192,40 +187,93 @@ make open
 version. Local room-alias lookups such as `#admins:<server_name>`
 are also part of the standard Matrix client API.
 
-## First user and the registration token
+A default install starts with registration closed. `POST
+/_matrix/client/v3/register` and
+`GET /_matrix/client/v3/register/available` return 403, and
+federation endpoints return 403. Create accounts with the admin
+CLI instead of opening registration.
 
-Registration stays token-gated. A client that tries to register
-without the token is offered the `m.login.registration_token` stage
-and cannot finish.
+## First admin and later users
 
-1. Read the token with
-   `make dotenv_get var=TUWUNEL_REGISTRATION_TOKEN`.
-2. In Element, Cinny, or another Matrix client, choose this
-   homeserver (`https://<TUWUNEL_TRAEFIK_HOST>`).
-3. Register **your own** first account and enter the token when
-   asked. That first user becomes the server admin
+Install starts closed. The recommended bootstrap keeps registration
+off:
+
+1. Create your own admin account:
+
+```
+make create-admin user=alice
+```
+
+   Pass `password=<pw>` to choose the password. If you omit it and
+   run the command at a terminal, `make` prompts for a password; a
+   blank answer lets Tuwunel generate a 25-character password. If
+   you omit it with no terminal, Tuwunel generates the password.
+   The one-shot container prints that password once. It is not
+   stored in the instance env file. For a non-default instance, add
+   `instance=<name>`.
+2. Sign in with Element, Cinny, or another Matrix client at
+   `https://<TUWUNEL_TRAEFIK_HOST>` as that admin.
+3. Add more people from the admin room `#admins:<server_name>`:
+
+```
+!admin users create-user bob
+```
+
+   Or create a local account from the workstation:
+
+```
+make create-user user=bob
+```
+
+RocksDB allows only one process to open the database. `make
+create-admin` and `make create-user` stop the running `tuwunel`
+service if needed, run
+`tuwunel --maintenance --execute "users create-user ..." --execute "server shutdown"`
+(and `users make-user-admin` for `create-admin`), then start the
+service again. Clients reconnect after that short pause.
+
+Admin commands run in the admin room with messages that start with
+`!admin`. The official image has no shell, so `make shell` cannot
+open a prompt inside the container.
+
+### Optional token-gated registration
+
+Leave this off unless you want clients to create their own
+accounts. Then:
+
+1. Open token-gated registration. This generates
+   `TUWUNEL_REGISTRATION_TOKEN` if it is blank, mounts the token,
+   and applies the change:
+
+```
+make enable-registration
+```
+
+2. Read the token yourself. It is stored in the instance env file
+   and is not printed:
+
+```
+make dotenv_get var=TUWUNEL_REGISTRATION_TOKEN
+```
+
+3. Register the account and enter the token when asked. If this is
+   the first account on the server, it becomes the admin
    (`registration.grant_admin_to_first_user` is on by default).
-4. Only after that, share the same token with people who should
-   create accounts. The config token does not expire and cannot be
-   revoked with admin commands.
-5. When you are done inviting people, close registration:
+4. When you are done inviting people, close registration:
 
 ```
 make disable-registration
 ```
 
-While registration is open, `GET /_matrix/client/v3/register/available`
+A client that tries to register without the token is offered the
+`m.login.registration_token` stage and cannot finish. While
+registration is open, `GET /_matrix/client/v3/register/available`
 can tell an unauthenticated caller whether a username is taken.
 Closing registration stops that endpoint.
 
-Turn registration back on later with `make enable-registration`.
 Existing accounts keep working while registration is closed. The
 token is omitted from the container while registration is closed, so
 the token-validity endpoint stays off.
-
-Admin commands run in the admin room `#admins:<server_name>` with
-messages that start with `!admin`. The official image has no shell,
-so `make shell` cannot open a prompt inside the container.
 
 This project clears Tuwunel's default display-name suffix (`💕`).
 
@@ -264,6 +312,12 @@ repository.
 
    ```
    !admin users create-user maubot <password>
+   ```
+
+   Or, without opening registration:
+
+   ```
+   make create-user user=maubot password=<password>
    ```
 
 2. Install maubot. When `make config` asks for `MATRIX_HOMESERVER`,
@@ -321,13 +375,16 @@ are `TUWUNEL_` plus the key path with `__` between levels:
 | Purpose | v2 key | Container env |
 | --- | --- | --- |
 | Server name | `server_name` | `TUWUNEL_SERVER_NAME` |
+| Database path | `database_path` | `TUWUNEL_DATABASE_PATH` |
 | Federation | `federation.enable` | `TUWUNEL_FEDERATION__ENABLE` |
 | New-room federation | `rooms.federate_by_default` | `TUWUNEL_ROOMS__FEDERATE_BY_DEFAULT` |
 | Admin-room federation | `admin.room.federate` | `TUWUNEL_ADMIN__ROOM__FEDERATE` |
 | Registration | `registration.enable` | `TUWUNEL_REGISTRATION__ENABLE` |
 | Registration token | `registration.token` | `TUWUNEL_REGISTRATION__TOKEN` |
+| Display-name suffix | `registration.displayname_suffix` | `TUWUNEL_REGISTRATION__DISPLAYNAME_SUFFIX` |
 | Profile auth | `profile.require_auth` | `TUWUNEL_PROFILE__REQUIRE_AUTH` |
 | Listen address | `http.listen.address` | `TUWUNEL_HTTP__LISTEN__ADDRESS` |
+| Listen port | `http.listen.port` | `TUWUNEL_HTTP__LISTEN__PORT` |
 | Client well-known | `well_known.client` | `TUWUNEL_WELL_KNOWN__CLIENT` |
 | Server well-known | `well_known.server` | `TUWUNEL_WELL_KNOWN__SERVER` |
 | Client IP | `http.ip_source` | `TUWUNEL_HTTP__IP_SOURCE` |

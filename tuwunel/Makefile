@@ -16,8 +16,8 @@ config-hook:
 	@${BIN}/reconfigure_ask ${ENV_FILE} TUWUNEL_SERVER_NAME "Enter the Matrix server_name" $$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_TRAEFIK_HOST)
 	@echo ""
 	@echo "Federation is off by default so this stays a private homeserver."
-	#### confirm returns yes when stdin is not a terminal, which would turn
-	#### federation on from a script. Only ask a person at a terminal.
+#### confirm returns yes when stdin is not a terminal, which would turn
+#### federation on from a script. Only ask a person at a terminal.
 	@if [[ -t 0 ]]; then \
 		fed_default=no; \
 		if [[ "$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_ALLOW_FEDERATION)" == "true" ]]; then fed_default=yes; fi; \
@@ -42,15 +42,30 @@ config-hook:
 		fi; \
 	fi
 	@if [[ "$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_REGISTRATION_ENABLE)" == "true" ]]; then \
-		make --no-print-directory ensure-token; \
+		make --no-print-directory ensure-token instance=${INSTANCE}; \
 	fi
 	@make --no-print-directory derive-config
 	@echo ""
 	@echo "Open registration without a token stays off."
-	@echo "The registration token is stored in ${ENV_FILE}."
-	@echo "Read it with: make dotenv_get var=TUWUNEL_REGISTRATION_TOKEN"
-	@echo "Register your own admin account before sharing that token."
-	@echo "The first account registered with the token becomes the server admin."
+	@if [[ "$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_REGISTRATION_ENABLE)" == "true" ]]; then \
+		echo "The registration token is stored in ${ENV_FILE}."; \
+		if [[ "${INSTANCE}" == "default" ]]; then \
+			echo "Read it with: make dotenv_get var=TUWUNEL_REGISTRATION_TOKEN"; \
+		else \
+			echo "Read it with: make dotenv_get var=TUWUNEL_REGISTRATION_TOKEN instance=${INSTANCE}"; \
+		fi; \
+		echo "Register your own admin account before sharing that token."; \
+		echo "The first account registered with the token becomes the server admin."; \
+	else \
+		echo "Registration starts closed. After install, create the first admin with:"; \
+		if [[ "${INSTANCE}" == "default" ]]; then \
+			echo "  make create-admin user=<name>"; \
+		else \
+			echo "  make create-admin user=<name> instance=${INSTANCE}"; \
+		fi; \
+		echo "Then add more users from the admin room, or with make create-user."; \
+		echo "Optional token signup: make enable-registration"; \
+	fi
 	@echo "Traefik auth (OAuth2 / HTTP basic) is not applied: Matrix clients"
 	@echo "and federation use Matrix authentication on /_matrix and /.well-known/matrix."
 	@echo "Matrix room aliases need Traefik to allow encoded hash and slash."
@@ -71,8 +86,9 @@ endif
 ensure-token:
 	@if [[ "$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_REGISTRATION_ENABLE)" == "true" ]]; then \
 		if [[ -z "$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_REGISTRATION_TOKEN)" ]]; then \
-			${BIN}/reconfigure_password ${ENV_FILE} TUWUNEL_REGISTRATION_TOKEN >/dev/null; \
-			echo "Generated TUWUNEL_REGISTRATION_TOKEN"; \
+			${BIN}/reconfigure_password ${ENV_FILE} TUWUNEL_REGISTRATION_TOKEN >/dev/null && \
+				echo "Generated TUWUNEL_REGISTRATION_TOKEN" || \
+				{ echo "Error: failed to generate TUWUNEL_REGISTRATION_TOKEN" >&2; exit 1; }; \
 		else \
 			echo "Using existing TUWUNEL_REGISTRATION_TOKEN"; \
 		fi; \
@@ -81,23 +97,37 @@ ensure-token:
 .PHONY: enable-federation # Turn federation on and apply
 enable-federation:
 	@${BIN}/reconfigure ${ENV_FILE} TUWUNEL_ALLOW_FEDERATION=true
-	@make --no-print-directory install
+	@make --no-print-directory install instance=${INSTANCE}
 
 .PHONY: disable-federation # Turn federation off and apply
 disable-federation:
 	@${BIN}/reconfigure ${ENV_FILE} TUWUNEL_ALLOW_FEDERATION=false
-	@make --no-print-directory install
+	@make --no-print-directory install instance=${INSTANCE}
 
 .PHONY: enable-registration # Allow token-gated registration and apply
 enable-registration:
 	@${BIN}/reconfigure ${ENV_FILE} TUWUNEL_REGISTRATION_ENABLE=true
-	@make --no-print-directory ensure-token
-	@make --no-print-directory install
+	@make --no-print-directory ensure-token instance=${INSTANCE}
+	@make --no-print-directory install instance=${INSTANCE}
 
 .PHONY: disable-registration # Close registration and apply
 disable-registration:
 	@${BIN}/reconfigure ${ENV_FILE} TUWUNEL_REGISTRATION_ENABLE=false
-	@make --no-print-directory install
+	@make --no-print-directory install instance=${INSTANCE}
+
+.PHONY: create-user # Create a local account without opening registration
+create-user: derive-config
+	@MODE=user BIN="${BIN}" ENV_FILE="${ENV_FILE}" INSTANCE="${INSTANCE}" \
+		DOCKER_CONTEXT="${DOCKER_CONTEXT}" PROJECT_NAME="${PROJECT_NAME}" \
+		DRT_ENV_DIR="${DRT_ENV_DIR:-}" user="${user}" password="${password}" \
+		bash scripts/create_user.sh
+
+.PHONY: create-admin # Create a local admin account without opening registration
+create-admin: derive-config
+	@MODE=admin BIN="${BIN}" ENV_FILE="${ENV_FILE}" INSTANCE="${INSTANCE}" \
+		DOCKER_CONTEXT="${DOCKER_CONTEXT}" PROJECT_NAME="${PROJECT_NAME}" \
+		DRT_ENV_DIR="${DRT_ENV_DIR:-}" user="${user}" password="${password}" \
+		bash scripts/create_user.sh
 
 .PHONY: override-hook
 override-hook: derive-config
@@ -124,7 +154,7 @@ install-hook:
 		wk_server=$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_WELL_KNOWN_SERVER); \
 		if [[ "$${wk_server}" != *:443 ]]; then \
 			echo "  Federation discovery fetches /.well-known/matrix/server on port 443."; \
-			echo "  A non-443 PUBLIC_HTTPS_PORT is not enough unless port 443 also serves that file."; \
+			echo "  well_known.server is $${wk_server}, so other homeservers still need that file on port 443."; \
 		fi; \
 	else \
 		echo "  Federation: off (private server)"; \
@@ -142,6 +172,18 @@ install-hook:
 		fi; \
 	else \
 		echo "  Registration: closed"; \
+		echo "  Create the first admin without opening registration:"; \
+		if [[ "${INSTANCE}" == "default" ]]; then \
+			echo "    make create-admin user=<name>"; \
+			echo "  Then add users from the admin room:"; \
+			echo "    !admin users create-user <name>"; \
+			echo "  Optional token signup: make enable-registration"; \
+		else \
+			echo "    make create-admin user=<name> instance=${INSTANCE}"; \
+			echo "  Then add users from the admin room:"; \
+			echo "    !admin users create-user <name>"; \
+			echo "  Optional token signup: make enable-registration instance=${INSTANCE}"; \
+		fi; \
 	fi
 	@echo "  Matrix clients send room aliases with encoded '#' (%23). Default"
 	@echo "  Traefik in this repo rejects those requests until you set"
@@ -154,9 +196,9 @@ install-hook:
 
 .PHONY: install-hook-pre
 install-hook-pre: ensure-token derive-config
-	#### BUILD=false skips the build target, which is what normally
-	#### regenerates docker-compose.override. Federation, well-known, and
-	#### the registration token are baked into that override.
+#### BUILD=false skips the build target, which is what normally
+#### regenerates docker-compose.override. Federation, well-known, and
+#### the conditional registration-token env entry are controlled by that override.
 	@if [[ -z "$(BUILD)" ]]; then make -e --no-print-directory override instance=${INSTANCE}; fi
 	@token=$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_REGISTRATION_TOKEN); \
 	enable=$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_REGISTRATION_ENABLE); \
