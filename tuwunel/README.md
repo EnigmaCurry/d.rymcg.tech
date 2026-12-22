@@ -182,10 +182,32 @@ make reconfigure var=TUWUNEL_ROOT_REDIRECT_URL=https://app.element.io
 make install
 ```
 
+On an instance env file created before this option existed,
+`make reconfigure` fails with `TUWUNEL_ROOT_REDIRECT_URL not found`
+until `make derive-config` (or `make install`) has added the blank
+key. Run `make derive-config` first on an existing install:
+
+```
+make derive-config
+make reconfigure var=TUWUNEL_ROOT_REDIRECT_URL=https://app.element.io
+make install
+```
+
 Traefik adds a temporary redirect (HTTP 302/307, not permanently
 cached by browsers) for the exact path `/` on `TUWUNEL_TRAEFIK_HOST`
-only. Every other path (`/_matrix/*`, `/.well-known/*`, `/_tuwunel/*`)
-and any delegated `TUWUNEL_SERVER_NAME` host remain untouched.
+only. Requests to `/` with a query string (such as `/?x=1`) are
+redirected as well because Traefik's `Path` matcher ignores query
+strings. Every other path (`/_matrix/*`, `/.well-known/*`,
+`/_tuwunel/*`) and any delegated `TUWUNEL_SERVER_NAME` host remain
+untouched.
+
+Allowed values: `http://` or `https://`, a hostname of letters,
+digits, dots, and hyphens (with optional `:port`), and an optional
+path/query/fragment made of standard URL characters
+(`A-Za-z0-9._~/?&=#:@+,;!*()-` and valid `%XX` hex escapes).
+Characters such as `$`, `{`, `}`, quotes, backticks, backslashes,
+whitespace, and control characters are rejected, as are self-redirects
+back to `TUWUNEL_TRAEFIK_HOST`'s own root.
 
 To disable the redirect again, set the variable back to blank and
 reinstall:

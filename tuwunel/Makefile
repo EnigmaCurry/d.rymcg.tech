@@ -86,6 +86,16 @@ else
 		bash scripts/derive_config.sh
 endif
 
+.PHONY: validate-root-redirect
+validate-root-redirect:
+ifdef DRT_ENV_DIR
+	@BIN="${BIN}" ENV_FILE="${ENV_FILE}" ROOT_ENV_FILE="${ROOT_ENV}" \
+		bash scripts/validate_root_redirect.sh
+else
+	@BIN="${BIN}" ENV_FILE="${ENV_FILE}" ROOT_ENV_FILE="${ROOT_DIR}/${ROOT_ENV}" \
+		bash scripts/validate_root_redirect.sh
+endif
+
 .PHONY: ensure-token # Generate TUWUNEL_REGISTRATION_TOKEN when registration is on and the token is blank
 ensure-token:
 	@if [[ "$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_REGISTRATION_ENABLE)" == "true" ]]; then \
@@ -154,7 +164,7 @@ create-admin: check-instance-project derive-config
 		bash scripts/create_user.sh
 
 .PHONY: override-hook
-override-hook: derive-config
+override-hook: derive-config validate-root-redirect
 #### This sets the override template variables for docker-compose.instance.yaml:
 #### The template dynamically renders to docker-compose.override_{DOCKER_CONTEXT}_{INSTANCE}.yaml
 #### These settings are used to automatically generate the service container labels, and traefik config, inside the template.
@@ -231,14 +241,7 @@ install-hook:
 	@echo
 
 .PHONY: install-hook-pre
-install-hook-pre: ensure-token derive-config
-	@root_redirect_url=$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_ROOT_REDIRECT_URL 2>/dev/null || true); \
-	if [[ -n "$${root_redirect_url}" ]]; then \
-		if [[ ! "$${root_redirect_url}" =~ ^https?://[^[:space:]]+$$ ]]; then \
-			echo "Error: TUWUNEL_ROOT_REDIRECT_URL must start with http:// or https:// and contain no whitespace." >&2; \
-			exit 1; \
-		fi; \
-	fi
+install-hook-pre: ensure-token derive-config validate-root-redirect
 #### BUILD=false skips the build target, which is what normally
 #### regenerates docker-compose.override. Federation, well-known, and
 #### the conditional registration-token env entry are controlled by that override.
