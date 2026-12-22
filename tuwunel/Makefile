@@ -111,12 +111,7 @@ override-hook: derive-config
 ####                         # (this hardcodes the string into docker-compose.override.yaml)
 ####   name=@VARIABLE_NAME   # sets the template 'name' field to the literal string '${VARIABLE_NAME}'
 ####                         # (used for regular docker-compose expansion of env vars by name.)
-	@${BIN}/docker_compose_override ${ENV_FILE} project=:tuwunel instance=@TUWUNEL_INSTANCE traefik_host=@TUWUNEL_TRAEFIK_HOST ip_sourcerange=@TUWUNEL_IP_SOURCERANGE allow_federation=TUWUNEL_ALLOW_FEDERATION well_known_server=TUWUNEL_WELL_KNOWN_SERVER delegate_host=TUWUNEL_DELEGATE_HOST cache_capacity_modifier=TUWUNEL_CACHE_CAPACITY_MODIFIER rocksdb_cache_capacity_mb=TUWUNEL_ROCKSDB_CACHE_CAPACITY_MB runtime_gc_muzzy=TUWUNEL_RUNTIME_GC_MUZZY homepage_labels_enable=TUWUNEL_HOMEPAGE_LABELS_ENABLE homepage_group_tuwunel=TUWUNEL_HOMEPAGE_GROUP_TUWUNEL homepage_name_tuwunel=TUWUNEL_HOMEPAGE_NAME_TUWUNEL homepage_icon_tuwunel=TUWUNEL_HOMEPAGE_ICON_TUWUNEL homepage_description_tuwunel=TUWUNEL_HOMEPAGE_DESCRIPTION_TUWUNEL homepage_show_stats_tuwunel=TUWUNEL_HOMEPAGE_SHOW_STATS_TUWUNEL traefik_entrypoint=TUWUNEL_TRAEFIK_ENTRYPOINT
-	#### Pass the registration token only while registration is enabled.
-	#### Do not send it through ytt: docker_compose_override echoes its
-	#### data values, and an empty TUWUNEL_REGISTRATION__TOKEN fails startup.
-	@ENV_FILE="${ENV_FILE}" INSTANCE="${INSTANCE}" DOCKER_CONTEXT="${DOCKER_CONTEXT}" DRT_ENV_DIR="${DRT_ENV_DIR}" \
-		python3 scripts/inject_registration_token.py
+	@${BIN}/docker_compose_override ${ENV_FILE} project=:tuwunel instance=@TUWUNEL_INSTANCE traefik_host=@TUWUNEL_TRAEFIK_HOST ip_sourcerange=@TUWUNEL_IP_SOURCERANGE allow_federation=TUWUNEL_ALLOW_FEDERATION registration_enable=TUWUNEL_REGISTRATION_ENABLE well_known_server=TUWUNEL_WELL_KNOWN_SERVER delegate_host=TUWUNEL_DELEGATE_HOST cache_capacity_modifier=TUWUNEL_CACHE_CAPACITY_MODIFIER rocksdb_cache_capacity_mb=TUWUNEL_ROCKSDB_CACHE_CAPACITY_MB runtime_gc_muzzy=TUWUNEL_RUNTIME_GC_MUZZY homepage_labels_enable=TUWUNEL_HOMEPAGE_LABELS_ENABLE homepage_group_tuwunel=TUWUNEL_HOMEPAGE_GROUP_TUWUNEL homepage_name_tuwunel=TUWUNEL_HOMEPAGE_NAME_TUWUNEL homepage_icon_tuwunel=TUWUNEL_HOMEPAGE_ICON_TUWUNEL homepage_description_tuwunel=TUWUNEL_HOMEPAGE_DESCRIPTION_TUWUNEL homepage_show_stats_tuwunel=TUWUNEL_HOMEPAGE_SHOW_STATS_TUWUNEL traefik_entrypoint=TUWUNEL_TRAEFIK_ENTRYPOINT
 
 .PHONY: install-hook
 install-hook:

@@ -13,6 +13,7 @@
 #@ traefik_entrypoint = data.values.traefik_entrypoint
 #@ ip_sourcerange = data.values.ip_sourcerange
 #@ allow_federation = data.values.allow_federation == "true"
+#@ registration_enable = data.values.registration_enable == "true"
 #@ well_known_server = data.values.well_known_server
 #@ delegate_host = data.values.delegate_host
 #@ cache_capacity_modifier = data.values.cache_capacity_modifier
@@ -33,6 +34,12 @@ services:
     #@ extra_env = []
     #@ if allow_federation and len(str(well_known_server).strip()) > 0:
     #@   extra_env.append("TUWUNEL_WELL_KNOWN__SERVER=" + str(well_known_server).strip())
+    #@ end
+    #! Pass the token by name so Compose expands it from the instance
+    #! env file. An empty TUWUNEL_REGISTRATION__TOKEN is a fatal startup
+    #! error, so omit the variable completely when registration is off.
+    #@ if registration_enable:
+    #@   extra_env.append("TUWUNEL_REGISTRATION__TOKEN=${TUWUNEL_REGISTRATION_TOKEN}")
     #@ end
     #@ if len(str(cache_capacity_modifier).strip()) > 0:
     #@   extra_env.append("TUWUNEL_CACHE__CAPACITY_MODIFIER=" + str(cache_capacity_modifier).strip())
