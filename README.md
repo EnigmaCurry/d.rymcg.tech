@@ -219,6 +219,7 @@ torrent search engine
 * [Datetime](datetime#readme) - a time viewing and conversion tool
 * [DOH-server](doh-server#readme) - a DNS-over-HTTPs proxy resolver
 * [Ejabberd](ejabberd#readme) - an XMPP (Jabber) server
+* [Element Web](element-web#readme) - the official Matrix web client
 * [Excalidraw](excalidraw#readme) - a diagrammer/whiteboard
 * [Filebrowser](filebrowser#readme) - a web based file manager
 * [Firefox](firefox#readme) - a web browser embedded in a web page
