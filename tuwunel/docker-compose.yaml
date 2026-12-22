@@ -13,6 +13,8 @@
 # The registration token is added by docker-compose.instance.yaml only
 # while TUWUNEL_REGISTRATION_ENABLE=true. An empty
 # TUWUNEL_REGISTRATION__TOKEN value is a fatal startup error.
+# Upstream OIDC identity-provider variables are added by the same
+# override only while TUWUNEL_OIDC_ENABLE=true.
 
 services:
   tuwunel:

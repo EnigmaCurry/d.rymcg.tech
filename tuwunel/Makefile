@@ -151,7 +151,7 @@ override-hook: derive-config
 ####                         # (this hardcodes the string into docker-compose.override.yaml)
 ####   name=@VARIABLE_NAME   # sets the template 'name' field to the literal string '${VARIABLE_NAME}'
 ####                         # (used for regular docker-compose expansion of env vars by name.)
-	@${BIN}/docker_compose_override ${ENV_FILE} project=:tuwunel instance=@TUWUNEL_INSTANCE traefik_host=@TUWUNEL_TRAEFIK_HOST ip_sourcerange=@TUWUNEL_IP_SOURCERANGE allow_federation=TUWUNEL_ALLOW_FEDERATION registration_enable=TUWUNEL_REGISTRATION_ENABLE well_known_server=TUWUNEL_WELL_KNOWN_SERVER delegate_host=TUWUNEL_DELEGATE_HOST cache_capacity_modifier=TUWUNEL_CACHE_CAPACITY_MODIFIER rocksdb_cache_capacity_mb=TUWUNEL_ROCKSDB_CACHE_CAPACITY_MB runtime_gc_muzzy=TUWUNEL_RUNTIME_GC_MUZZY homepage_labels_enable=TUWUNEL_HOMEPAGE_LABELS_ENABLE homepage_group_tuwunel=TUWUNEL_HOMEPAGE_GROUP_TUWUNEL homepage_name_tuwunel=TUWUNEL_HOMEPAGE_NAME_TUWUNEL homepage_icon_tuwunel=TUWUNEL_HOMEPAGE_ICON_TUWUNEL homepage_description_tuwunel=TUWUNEL_HOMEPAGE_DESCRIPTION_TUWUNEL homepage_show_stats_tuwunel=TUWUNEL_HOMEPAGE_SHOW_STATS_TUWUNEL traefik_entrypoint=TUWUNEL_TRAEFIK_ENTRYPOINT
+	@${BIN}/docker_compose_override ${ENV_FILE} project=:tuwunel instance=@TUWUNEL_INSTANCE traefik_host=@TUWUNEL_TRAEFIK_HOST ip_sourcerange=@TUWUNEL_IP_SOURCERANGE allow_federation=TUWUNEL_ALLOW_FEDERATION registration_enable=TUWUNEL_REGISTRATION_ENABLE oidc_enable=TUWUNEL_OIDC_ENABLE oidc_brand=TUWUNEL_OIDC_BRAND oidc_client_id=TUWUNEL_OIDC_CLIENT_ID oidc_issuer_url=TUWUNEL_OIDC_ISSUER_URL oidc_callback_url=TUWUNEL_OIDC_CALLBACK_URL oidc_trusted=TUWUNEL_OIDC_TRUSTED oidc_unique_id_fallbacks=TUWUNEL_OIDC_UNIQUE_ID_FALLBACKS oidc_registration=TUWUNEL_OIDC_REGISTRATION oidc_login_with_password=TUWUNEL_OIDC_LOGIN_WITH_PASSWORD oidc_aware_preferred=TUWUNEL_OIDC_AWARE_PREFERRED well_known_server=TUWUNEL_WELL_KNOWN_SERVER delegate_host=TUWUNEL_DELEGATE_HOST cache_capacity_modifier=TUWUNEL_CACHE_CAPACITY_MODIFIER rocksdb_cache_capacity_mb=TUWUNEL_ROCKSDB_CACHE_CAPACITY_MB runtime_gc_muzzy=TUWUNEL_RUNTIME_GC_MUZZY homepage_labels_enable=TUWUNEL_HOMEPAGE_LABELS_ENABLE homepage_group_tuwunel=TUWUNEL_HOMEPAGE_GROUP_TUWUNEL homepage_name_tuwunel=TUWUNEL_HOMEPAGE_NAME_TUWUNEL homepage_icon_tuwunel=TUWUNEL_HOMEPAGE_ICON_TUWUNEL homepage_description_tuwunel=TUWUNEL_HOMEPAGE_DESCRIPTION_TUWUNEL homepage_show_stats_tuwunel=TUWUNEL_HOMEPAGE_SHOW_STATS_TUWUNEL traefik_entrypoint=TUWUNEL_TRAEFIK_ENTRYPOINT
 
 .PHONY: install-hook
 install-hook:
@@ -195,6 +195,14 @@ install-hook:
 			echo "  Optional token signup: make enable-registration instance=${INSTANCE}"; \
 		fi; \
 	fi
+	@if [[ "$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_OIDC_ENABLE 2>/dev/null || true)" == "true" ]]; then \
+		echo "  OIDC SSO: on ($$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_OIDC_BRAND))"; \
+		echo "  Callback URL: $$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_OIDC_CALLBACK_URL)"; \
+		echo "  Register that callback URL with the identity provider."; \
+		echo "  Never change TUWUNEL_OIDC_CLIENT_ID or TUWUNEL_OIDC_ISSUER_URL after users sign in."; \
+	else \
+		echo "  OIDC SSO: off"; \
+	fi
 	@echo "  Matrix clients send room aliases with encoded '#' (%23). Default"
 	@echo "  Traefik in this repo rejects those requests until you set"
 	@echo "  TRAEFIK_ALLOW_ENCODED_HASH=true and TRAEFIK_ALLOW_ENCODED_SLASH=true"
@@ -225,4 +233,37 @@ install-hook-pre: ensure-token derive-config
 	if [[ -z "$${instance_name}" ]]; then \
 		echo "Error: TUWUNEL_INSTANCE is empty." >&2; \
 		exit 1; \
+	fi
+	@oidc_enable=$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_OIDC_ENABLE 2>/dev/null || true); \
+	if [[ "$${oidc_enable}" == "true" ]]; then \
+		missing=; \
+		for key in TUWUNEL_OIDC_BRAND TUWUNEL_OIDC_CLIENT_ID TUWUNEL_OIDC_CLIENT_SECRET TUWUNEL_OIDC_CALLBACK_URL; do \
+			value=$$(${BIN}/dotenv -f ${ENV_FILE} get "$${key}" 2>/dev/null || true); \
+			if [[ -z "$${value}" ]]; then missing="$${missing} $${key}"; fi; \
+		done; \
+		if [[ -n "$${missing}" ]]; then \
+			echo "Error: TUWUNEL_OIDC_ENABLE=true requires$${missing}." >&2; \
+			exit 1; \
+		fi; \
+		brand=$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_OIDC_BRAND); \
+		issuer=$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_OIDC_ISSUER_URL 2>/dev/null || true); \
+		brand_lc=$$(printf '%s' "$${brand}" | tr '[:upper:]' '[:lower:]'); \
+		case "$${brand_lc}" in \
+			github|gitlab|google) ;; \
+			*) \
+				if [[ -z "$${issuer}" ]]; then \
+					echo "Error: TUWUNEL_OIDC_ISSUER_URL is required for brand $${brand}." >&2; \
+					exit 1; \
+				fi; \
+				;; \
+		esac; \
+		trusted=$$(${BIN}/dotenv -f ${ENV_FILE} get TUWUNEL_OIDC_TRUSTED 2>/dev/null || true); \
+		if [[ "$${trusted}" == "true" ]]; then \
+			case "$${brand_lc}" in \
+				github|gitlab|google|apple|facebook|twitter) \
+					echo "Error: TUWUNEL_OIDC_TRUSTED=true is unsafe for public brand $${brand}." >&2; \
+					exit 1; \
+					;; \
+			esac; \
+		fi; \
 	fi

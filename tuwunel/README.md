@@ -25,6 +25,8 @@ The default install is a **private** homeserver:
   `make disable-registration`.
 * Unauthenticated profile lookups are refused
   (`profile.require_auth=true`).
+* Upstream OIDC / SSO is off (`TUWUNEL_OIDC_ENABLE=false`). No
+  identity-provider variables are passed into the container.
 * Traefik terminates HTTPS on `TUWUNEL_TRAEFIK_HOST`. There is no
   Traefik OAuth2 or HTTP basic-auth middleware on this host. Matrix
   clients and federation authenticate with Matrix itself on
@@ -285,6 +287,180 @@ the token-validity endpoint stays off.
 
 This project clears Tuwunel's default display-name suffix (`💕`).
 
+## Optional upstream OIDC / SSO
+
+Leave `TUWUNEL_OIDC_ENABLE=false` unless you want users to sign in
+through an identity provider such as Authentik, Keycloak, or GitHub.
+A default install emits no `TUWUNEL_IDENTITY_PROVIDER__*` variables.
+
+When you turn SSO on, Tuwunel becomes an OIDC relying party. Element
+Web and classic clients see an `m.login.sso` option. Because
+`TUWUNEL_WELL_KNOWN_CLIENT` is already set, Tuwunel also starts its
+built-in OIDC authorization server, and Element X can sign in through
+that provider. Password login stays available unless you set
+`TUWUNEL_OIDC_LOGIN_WITH_PASSWORD=false`.
+
+Tuwunel v2.1.1 names for the optional login toggles:
+
+| This project | Tuwunel v2 key | Default here |
+| --- | --- | --- |
+| `TUWUNEL_OIDC_LOGIN_WITH_PASSWORD` | `authentication.login.with_password` (legacy `login_with_password`) | `true` |
+| `TUWUNEL_OIDC_AWARE_PREFERRED` | `authentication.login.oidc_aware_preferred` (legacy `oidc_aware_preferred`) | `false` |
+
+`oidc_aware_preferred` stays false so OIDC-aware clients still show
+password login. Set it true only if those clients should offer
+next-generation login as the only method.
+
+### Callback URL
+
+Register this exact redirect URI with the provider:
+
+```
+https://<TUWUNEL_TRAEFIK_HOST>/_tuwunel/sso/callback/<CLIENT_ID>
+```
+
+If `PUBLIC_HTTPS_PORT` is not 443, include that port, matching
+`TUWUNEL_WELL_KNOWN_CLIENT`. `make install` writes the same value to
+`TUWUNEL_OIDC_CALLBACK_URL`. Traefik already forwards `/_tuwunel/`
+because this project routes the whole homeserver host to Tuwunel.
+
+**Never change `TUWUNEL_OIDC_CLIENT_ID` or `TUWUNEL_OIDC_ISSUER_URL`
+after users have signed in.** Tuwunel stores identities against those
+values. Changing either one orphans the existing links.
+
+The client secret stays in the instance env file. The generated
+Compose override contains only the placeholder
+`${TUWUNEL_OIDC_CLIENT_SECRET}`. Read the secret yourself:
+
+```
+make dotenv_get var=TUWUNEL_OIDC_CLIENT_SECRET
+```
+
+### Safety defaults
+
+* `TUWUNEL_OIDC_TRUSTED=false`. Set this true only for an IdP you
+  self-host and fully control, such as Authentik or Keycloak. Never
+  set it true for GitHub, Google, or any other public IdP: a matching
+  claim would grant access to an existing Matrix account.
+* `TUWUNEL_OIDC_UNIQUE_ID_FALLBACKS=false`. A private server errors
+  instead of inventing an identity-derived username.
+* `TUWUNEL_OIDC_REGISTRATION=false`. Tuwunel would otherwise create a
+  Matrix account on first SSO sign-in even while
+  `TUWUNEL_REGISTRATION_ENABLE=false`. Create local accounts first,
+  then link them. Set this true if IdP users should be provisioned
+  automatically.
+
+On an untrusted provider, link an existing account before that user's
+next SSO sign-in. In the admin room:
+
+```
+!admin query oauth associate <CLIENT_ID> @alice:<server_name> \
+  --claim sub=<provider-subject>
+```
+
+Use `sub` when you can. Approvals live in memory, expire after 24
+hours, and disappear on restart. The user must finish SSO in that
+window.
+
+### Enable SSO
+
+1. Create the OAuth/OIDC application at the provider and copy the
+   client ID and secret into the instance env file. Do not paste the
+   secret into chat or a ticket.
+2. Set the brand, client ID, secret, and issuer (when required), then
+   install:
+
+```
+make reconfigure var=TUWUNEL_OIDC_BRAND=Authentik
+make reconfigure var=TUWUNEL_OIDC_CLIENT_ID=<client_id>
+make reconfigure var=TUWUNEL_OIDC_CLIENT_SECRET=<client_secret>
+make reconfigure var=TUWUNEL_OIDC_ISSUER_URL=https://authentik.example.com/application/o/tuwunel/
+make reconfigure var=TUWUNEL_OIDC_ENABLE=true
+make install
+```
+
+`make install` refuses to start SSO when `BRAND`, `CLIENT_ID`,
+`CLIENT_SECRET`, or the derived callback URL is missing. Self-hosted
+brands also need `TUWUNEL_OIDC_ISSUER_URL`. GitHub, GitLab, and Google
+may leave the issuer blank so Tuwunel uses the built-in default.
+
+Turn SSO off again with:
+
+```
+make reconfigure var=TUWUNEL_OIDC_ENABLE=false
+make install
+```
+
+The identity-provider variables are then omitted from the container.
+
+### Authentik
+
+In Authentik, create an application with an OAuth2/OpenID provider.
+
+* Redirect URI:
+  `https://<TUWUNEL_TRAEFIK_HOST>/_tuwunel/sso/callback/<CLIENT_ID>`
+* Issuer URL: `https://<authentik-host>/application/o/<slug>/`
+  including the trailing slash. That is the `iss` Authentik puts in
+  tokens.
+
+```
+TUWUNEL_OIDC_ENABLE=true
+TUWUNEL_OIDC_BRAND=Authentik
+TUWUNEL_OIDC_CLIENT_ID=<client_id>
+TUWUNEL_OIDC_CLIENT_SECRET=<client_secret>
+TUWUNEL_OIDC_ISSUER_URL=https://authentik.example.com/application/o/tuwunel/
+TUWUNEL_OIDC_TRUSTED=false
+```
+
+Set `TUWUNEL_OIDC_TRUSTED=true` only if this Authentik instance is
+yours and Authentik usernames should unlock matching Matrix accounts.
+
+### Keycloak
+
+Create a confidential client.
+
+* Valid redirect URI:
+  `https://<TUWUNEL_TRAEFIK_HOST>/_tuwunel/sso/callback/<CLIENT_ID>`
+* Issuer URL: `https://<keycloak-host>/realms/<realm>`
+
+```
+TUWUNEL_OIDC_ENABLE=true
+TUWUNEL_OIDC_BRAND=Keycloak
+TUWUNEL_OIDC_CLIENT_ID=<client_id>
+TUWUNEL_OIDC_CLIENT_SECRET=<client_secret>
+TUWUNEL_OIDC_ISSUER_URL=https://sso.example.com/realms/myrealm
+TUWUNEL_OIDC_TRUSTED=false
+```
+
+Set `TUWUNEL_OIDC_TRUSTED=true` only for a Keycloak realm you control.
+
+### GitHub
+
+Create a GitHub OAuth App.
+
+* Authorization callback URL:
+  `https://<TUWUNEL_TRAEFIK_HOST>/_tuwunel/sso/callback/<CLIENT_ID>`
+* Leave `TUWUNEL_OIDC_ISSUER_URL` blank. Brand `GitHub` already has
+  the issuer and discovery path.
+* Keep `TUWUNEL_OIDC_TRUSTED=false`.
+
+```
+TUWUNEL_OIDC_ENABLE=true
+TUWUNEL_OIDC_BRAND=GitHub
+TUWUNEL_OIDC_CLIENT_ID=<github_client_id>
+TUWUNEL_OIDC_CLIENT_SECRET=<github_client_secret>
+TUWUNEL_OIDC_ISSUER_URL=
+TUWUNEL_OIDC_TRUSTED=false
+```
+
+GitHub is a public IdP. Link existing Matrix users with
+`!admin query oauth associate` rather than trusting GitHub claims.
+
+See Tuwunel's
+[identity provider guide](https://github.com/matrix-construct/tuwunel/blob/v2.1.1/docs/authentication/providers.md)
+and the
+[OIDC server guide](https://github.com/matrix-construct/tuwunel/blob/v2.1.1/docs/authentication/oidc-server.md).
+
 ## Clients
 
 Point any Matrix client at `https://<TUWUNEL_TRAEFIK_HOST>`:
@@ -293,10 +469,12 @@ Point any Matrix client at `https://<TUWUNEL_TRAEFIK_HOST>`:
 * [Cinny](https://cinny.in/)
 * Other clients that speak the Matrix client-server API
 
-Element X uses the next-generation Matrix login (OIDC). That needs
-Tuwunel's built-in OIDC server (`authentication.oidc.native_auth`),
-which this project leaves at the upstream default of off. Element X
-cannot sign in until that is enabled.
+Element X uses next-generation Matrix login. Tuwunel's built-in OIDC
+authorization server starts when `well_known.client` is set and either
+`authentication.oidc.native_auth` is true or at least one upstream
+identity provider is configured. A default install leaves both off, so
+Element X cannot sign in until you enable SSO as described below.
+Classic Element, Cinny, and other clients keep using password login.
 
 If `PUBLIC_HTTPS_PORT` is not 443, include that port in the
 homeserver URL. `make install` writes the matching
@@ -400,6 +578,16 @@ are `TUWUNEL_` plus the key path with `__` between levels:
 | Client well-known | `well_known.client` | `TUWUNEL_WELL_KNOWN__CLIENT` |
 | Server well-known | `well_known.server` | `TUWUNEL_WELL_KNOWN__SERVER` |
 | Client IP | `http.ip_source` | `TUWUNEL_HTTP__IP_SOURCE` |
+| SSO provider brand | `identity_provider.brand` | `TUWUNEL_IDENTITY_PROVIDER__0__BRAND` |
+| SSO client ID | `identity_provider.client_id` | `TUWUNEL_IDENTITY_PROVIDER__0__CLIENT_ID` |
+| SSO client secret | `identity_provider.client_secret` | `TUWUNEL_IDENTITY_PROVIDER__0__CLIENT_SECRET` |
+| SSO issuer URL | `identity_provider.issuer_url` | `TUWUNEL_IDENTITY_PROVIDER__0__ISSUER_URL` |
+| SSO callback URL | `identity_provider.callback_url` | `TUWUNEL_IDENTITY_PROVIDER__0__CALLBACK_URL` |
+| Password login | `authentication.login.with_password` | `TUWUNEL_AUTHENTICATION__LOGIN__WITH_PASSWORD` |
+| Prefer OIDC login | `authentication.login.oidc_aware_preferred` | `TUWUNEL_AUTHENTICATION__LOGIN__OIDC_AWARE_PREFERRED` |
+
+The SSO and login-toggle rows are emitted only while
+`TUWUNEL_OIDC_ENABLE=true`.
 
 See the
 [example config](https://matrix-construct.github.io/tuwunel/configuration/examples.html)

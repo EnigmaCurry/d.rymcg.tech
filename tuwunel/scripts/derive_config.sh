@@ -44,6 +44,10 @@ require_key TUWUNEL_WELL_KNOWN_CLIENT_OVERRIDE
 require_key TUWUNEL_WELL_KNOWN_SERVER_OVERRIDE
 require_key TUWUNEL_DELEGATE_HOST
 
+has_key() {
+    grep -q "^${1}=" "${ENV_FILE}"
+}
+
 host="$(dotenv_get TUWUNEL_TRAEFIK_HOST)"
 if [[ -z "${host}" || "${host}" == "tuwunel.example.com" ]]; then
     echo "TUWUNEL_TRAEFIK_HOST is unset or still the example value." >&2
@@ -98,4 +102,43 @@ elif [[ "${delegate}" == "true" ]]; then
 else
     # Explicit opt-out: another host already serves /.well-known/matrix.
     reconfigure "TUWUNEL_DELEGATE_HOST="
+fi
+
+# Older instance files predate OIDC keys. Add the defaults so a later
+# `make reconfigure` can turn SSO on, without changing current behavior.
+append_default() {
+    local key="$1"
+    local value="$2"
+    if ! has_key "${key}"; then
+        printf '%s=%s\n' "${key}" "${value}" >> "${ENV_FILE}"
+    fi
+}
+append_default TUWUNEL_OIDC_ENABLE false
+append_default TUWUNEL_OIDC_BRAND ""
+append_default TUWUNEL_OIDC_CLIENT_ID ""
+append_default TUWUNEL_OIDC_CLIENT_SECRET ""
+append_default TUWUNEL_OIDC_ISSUER_URL ""
+append_default TUWUNEL_OIDC_CALLBACK_URL ""
+append_default TUWUNEL_OIDC_CALLBACK_URL_OVERRIDE ""
+append_default TUWUNEL_OIDC_TRUSTED false
+append_default TUWUNEL_OIDC_UNIQUE_ID_FALLBACKS false
+append_default TUWUNEL_OIDC_REGISTRATION false
+append_default TUWUNEL_OIDC_LOGIN_WITH_PASSWORD true
+append_default TUWUNEL_OIDC_AWARE_PREFERRED false
+
+if has_key TUWUNEL_OIDC_ENABLE && has_key TUWUNEL_OIDC_CALLBACK_URL; then
+    oidc_enable="$(dotenv_get TUWUNEL_OIDC_ENABLE)"
+    oidc_client_id="$(dotenv_get TUWUNEL_OIDC_CLIENT_ID)"
+    oidc_callback_override=""
+    if has_key TUWUNEL_OIDC_CALLBACK_URL_OVERRIDE; then
+        oidc_callback_override="$(dotenv_get TUWUNEL_OIDC_CALLBACK_URL_OVERRIDE)"
+    fi
+    well_known_client="$(dotenv_get TUWUNEL_WELL_KNOWN_CLIENT)"
+    if [[ "${oidc_enable}" == "true" && -n "${oidc_callback_override}" ]]; then
+        reconfigure "TUWUNEL_OIDC_CALLBACK_URL=${oidc_callback_override}"
+    elif [[ "${oidc_enable}" == "true" && -n "${oidc_client_id}" && -n "${well_known_client}" ]]; then
+        reconfigure "TUWUNEL_OIDC_CALLBACK_URL=${well_known_client}/_tuwunel/sso/callback/${oidc_client_id}"
+    else
+        reconfigure "TUWUNEL_OIDC_CALLBACK_URL="
+    fi
 fi
