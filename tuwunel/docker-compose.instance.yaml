@@ -1,0 +1,100 @@
+#! This is a ytt template file for docker-compose.override.yaml
+#! References:
+#!   https://carvel.dev/ytt
+#!   https://docs.docker.com/compose/extends/#adding-and-overriding-configuration
+#!   https://github.com/enigmacurry/d.rymcg.tech#overriding-docker-composeyaml-per-instance
+
+#! ### Standard project vars:
+#@ load("@ytt:data", "data")
+#@ project = data.values.project
+#@ instance = data.values.instance
+#@ context = data.values.context
+#@ traefik_host = data.values.traefik_host
+#@ traefik_entrypoint = data.values.traefik_entrypoint
+#@ ip_sourcerange = data.values.ip_sourcerange
+#@ allow_federation = data.values.allow_federation == "true"
+#@ registration_enable = data.values.registration_enable == "true"
+#@ well_known_server = data.values.well_known_server
+#@ delegate_host = data.values.delegate_host
+#@ cache_capacity_modifier = data.values.cache_capacity_modifier
+#@ rocksdb_cache_capacity_mb = data.values.rocksdb_cache_capacity_mb
+#@ runtime_gc_muzzy = data.values.runtime_gc_muzzy
+#@ homepage_labels_enable = data.values.homepage_labels_enable == "true"
+#@ homepage_group_tuwunel = data.values.homepage_group_tuwunel
+#@ homepage_name_tuwunel = data.values.homepage_name_tuwunel
+#@ homepage_icon_tuwunel = data.values.homepage_icon_tuwunel
+#@ homepage_description_tuwunel = data.values.homepage_description_tuwunel
+#@ homepage_show_stats_tuwunel = data.values.homepage_show_stats_tuwunel
+#@ enabled_middlewares = []
+
+#@yaml/text-templated-strings
+services:
+  tuwunel:
+    #@ service = "tuwunel"
+    #@ extra_env = []
+    #@ if allow_federation and len(str(well_known_server).strip()) > 0:
+    #@   extra_env.append("TUWUNEL_WELL_KNOWN__SERVER=" + str(well_known_server).strip())
+    #@ end
+    #! Pass the token by name so Compose expands it from the instance
+    #! env file. An empty TUWUNEL_REGISTRATION__TOKEN is a fatal startup
+    #! error, so omit the variable completely when registration is off.
+    #@ if registration_enable:
+    #@   extra_env.append("TUWUNEL_REGISTRATION__TOKEN=${TUWUNEL_REGISTRATION_TOKEN}")
+    #@ end
+    #@ if len(str(cache_capacity_modifier).strip()) > 0:
+    #@   extra_env.append("TUWUNEL_CACHE__CAPACITY_MODIFIER=" + str(cache_capacity_modifier).strip())
+    #@ end
+    #@ if len(str(rocksdb_cache_capacity_mb).strip()) > 0:
+    #@   extra_env.append("TUWUNEL_ROCKSDB__CACHE_CAPACITY_MB=" + str(rocksdb_cache_capacity_mb).strip())
+    #@ end
+    #@ if len(str(runtime_gc_muzzy).strip()) > 0:
+    #@   extra_env.append("TUWUNEL_RUNTIME_GC_MUZZY=" + str(runtime_gc_muzzy).strip())
+    #@ end
+    #@ if len(extra_env) > 0:
+    environment:
+      #@ for item in extra_env:
+      - (@= item @)
+      #@ end
+    #@ end
+    labels:
+      - "backup-volume.stop-during-backup=true"
+      #! Services must opt-in to be proxied by Traefik:
+      - "traefik.enable=true"
+
+      #! 'router' is the fully qualified key in traefik for this router/service: project + instance + service
+      #@ router = "{}-{}-{}".format(project,instance,service)
+
+      #! Matrix clients and federation authenticate themselves. Do not put
+      #! oauth2-proxy or HTTP basic auth on this host: those middlewares
+      #! break /_matrix and /.well-known/matrix.
+      #@ router_rule = "Host(`" + str(traefik_host) + "`)"
+      #@ if len(str(delegate_host).strip()) > 0:
+      #@   well_known = "(Path(`/.well-known/matrix`) || PathPrefix(`/.well-known/matrix/`))"
+      #@   router_rule = router_rule + " || (Host(`" + str(delegate_host).strip() + "`) && " + well_known + ")"
+      #@ end
+      - "traefik.http.routers.(@= router @).rule=(@= router_rule @)"
+      - "traefik.http.routers.(@= router @).entrypoints=(@= traefik_entrypoint @)"
+      - "traefik.http.routers.(@= router @).service=(@= router @)"
+
+      #@ enabled_middlewares.append("{}-ipallowlist".format(router))
+      - "traefik.http.middlewares.(@= router @)-ipallowlist.ipallowlist.sourcerange=(@= ip_sourcerange @)"
+
+      #! Tuwunel listens on 8008 inside the container:
+      - "traefik.http.services.(@= router @).loadbalancer.server.port=8008"
+
+      #! Apply all middlewares (do this at the end!)
+      #@ if "strip-oauth2-cookie@file" not in enabled_middlewares:
+      #@   enabled_middlewares.append("strip-oauth2-cookie@file")
+      #@ end
+      - "traefik.http.routers.(@= router @).middlewares=(@= ','.join(enabled_middlewares) @)"
+
+      #! Homepage (portal):
+      #! See https://gethomepage.dev/configs/docker/#automatic-service-discovery
+      #@ if homepage_labels_enable:
+      - homepage.group=(@= homepage_group_tuwunel @)
+      - homepage.name=(@= homepage_name_tuwunel @)
+      - homepage.icon=(@= homepage_icon_tuwunel @)
+      - homepage.href=https://(@= traefik_host @)
+      - homepage.description=(@= homepage_description_tuwunel or traefik_host @)
+      - homepage.showStats=(@= homepage_show_stats_tuwunel @)
+      #@ end

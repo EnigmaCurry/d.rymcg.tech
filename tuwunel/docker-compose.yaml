@@ -1,0 +1,67 @@
+# Tuwunel (https://github.com/matrix-construct/tuwunel) is a Matrix
+# homeserver written in Rust with embedded RocksDB. It is the official
+# successor to Conduwuit.
+#
+# Configuration uses Tuwunel v2 keys and TUWUNEL_SECTION__KEY environment
+# variables. See .env-dist and README.md.
+#
+# The image ships HEALTHCHECK tuwunel --health-check with a 30 minute
+# start period so a post-upgrade RocksDB migration is reported as
+# starting rather than unhealthy. Do not override that healthcheck.
+# stop_grace_period is 30m so a stop during that migration can finish.
+#
+# The registration token is added by docker-compose.instance.yaml only
+# while TUWUNEL_REGISTRATION_ENABLE=true. An empty
+# TUWUNEL_REGISTRATION__TOKEN value is a fatal startup error.
+
+services:
+  tuwunel:
+    image: ${TUWUNEL_IMAGE}
+    environment:
+      - TZ=${DEFAULT_TIMEZONE:-Etc/UTC}
+      - TUWUNEL_SERVER_NAME=${TUWUNEL_SERVER_NAME}
+      - TUWUNEL_DATABASE_PATH=/var/lib/tuwunel
+      # Docker must listen on all container interfaces so Traefik can
+      # reach the process. Nothing is published on the host.
+      - TUWUNEL_HTTP__LISTEN__ADDRESS=["0.0.0.0"]
+      - TUWUNEL_HTTP__LISTEN__PORT=8008
+      # Traefik is the only path to this container. Use the address
+      # Traefik appends to X-Forwarded-For.
+      - TUWUNEL_HTTP__IP_SOURCE=rightmost_x_forwarded_for
+      - TUWUNEL_FEDERATION__ENABLE=${TUWUNEL_ALLOW_FEDERATION}
+      # Rooms created while federation is off stay local-only. The admin
+      # room's federate flag is written on first boot and cannot change.
+      - TUWUNEL_ROOMS__FEDERATE_BY_DEFAULT=${TUWUNEL_ALLOW_FEDERATION}
+      - TUWUNEL_ADMIN__ROOM__FEDERATE=false
+      - TUWUNEL_REGISTRATION__ENABLE=${TUWUNEL_REGISTRATION_ENABLE}
+      - TUWUNEL_REGISTRATION__YES_I_AM_VERY_VERY_SURE_I_WANT_AN_OPEN_REGISTRATION_SERVER_PRONE_TO_ABUSE=false
+      # Empty suffix disables the default heart emoji on new display names.
+      - TUWUNEL_REGISTRATION__DISPLAYNAME_SUFFIX=
+      # Unauthenticated profile GETs otherwise leak local display names.
+      - TUWUNEL_PROFILE__REQUIRE_AUTH=true
+      - TUWUNEL_WELL_KNOWN__CLIENT=${TUWUNEL_WELL_KNOWN_CLIENT}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # The process listens on 8008, so this service does not need
+    # net.ipv4.ip_unprivileged_port_start. Leaving sysctls unset also
+    # keeps rootless and userns Docker hosts working.
+    # RocksDB opens many threads. The default container task limit can
+    # stop startup on a host with many cores.
+    pids_limit: 16384
+    ulimits:
+      nofile:
+        soft: 1048567
+        hard: 1048567
+    restart: unless-stopped
+    stop_grace_period: 30m
+    volumes:
+      # The image has no tzdata. Mount the host zoneinfo so TZ works.
+      - ${HOST_ZONEINFO:-/usr/share/zoneinfo}:/usr/share/zoneinfo:ro
+      - tuwunel-data:/var/lib/tuwunel
+    # All labels are defined in the template: docker-compose.instance.yaml
+    labels: []
+
+volumes:
+  tuwunel-data:
