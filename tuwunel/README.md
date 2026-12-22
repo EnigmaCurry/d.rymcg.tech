@@ -204,13 +204,13 @@ off:
 make create-admin user=alice
 ```
 
-   Pass `password=<pw>` to choose the password. If you omit it and
-   run the command at a terminal, `make` prompts for a password; a
-   blank answer lets Tuwunel generate a 25-character password. If
-   you omit it with no terminal, Tuwunel generates the password.
-   The one-shot container prints that password once. It is not
-   stored in the instance env file. For a non-default instance, add
-   `instance=<name>`.
+   Omit `password=` so the secret stays off the make command line,
+   shell history, and process list. At a terminal, `make` prompts
+   for a password; a blank answer lets Tuwunel generate a
+   25-character password. With no terminal, Tuwunel generates the
+   password. The one-shot container prints that password once. It
+   is not stored in the instance env file. Usernames must be
+   lowercase. For a non-default instance, add `instance=<name>`.
 2. Sign in with Element, Cinny, or another Matrix client at
    `https://<TUWUNEL_TRAEFIK_HOST>` as that admin.
 3. Add more people from the admin room `#admins:<server_name>`:
@@ -317,8 +317,12 @@ repository.
    Or, without opening registration:
 
    ```
-   make create-user user=maubot password=<password>
+   make create-user user=maubot
    ```
+
+   Omit `password=` here as well. At a terminal, enter the bot
+   password at the prompt. `make create-user` never grants server
+   admin, including when it creates the first account.
 
 2. Install maubot. When `make config` asks for `MATRIX_HOMESERVER`,
    enter `TUWUNEL_TRAEFIK_HOST`. If `PUBLIC_HTTPS_PORT` is not 443,

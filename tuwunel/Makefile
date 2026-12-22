@@ -63,8 +63,13 @@ config-hook:
 		else \
 			echo "  make create-admin user=<name> instance=${INSTANCE}"; \
 		fi; \
-		echo "Then add more users from the admin room, or with make create-user."; \
-		echo "Optional token signup: make enable-registration"; \
+		if [[ "${INSTANCE}" == "default" ]]; then \
+			echo "Then add more users from the admin room, or with make create-user."; \
+			echo "Optional token signup: make enable-registration"; \
+		else \
+			echo "Then add more users from the admin room, or with make create-user instance=${INSTANCE}."; \
+			echo "Optional token signup: make enable-registration instance=${INSTANCE}"; \
+		fi; \
 	fi
 	@echo "Traefik auth (OAuth2 / HTTP basic) is not applied: Matrix clients"
 	@echo "and federation use Matrix authentication on /_matrix and /.well-known/matrix."
@@ -116,17 +121,23 @@ disable-registration:
 	@make --no-print-directory install instance=${INSTANCE}
 
 .PHONY: create-user # Create a local account without opening registration
-create-user: derive-config
+create-user: check-instance-project derive-config
+#### Do not interpolate user= or password= into this recipe. GNU Make
+#### expands $... in those values, and the shell would expand backticks.
+#### create_user.sh reads the raw make command line instead.
 	@MODE=user BIN="${BIN}" ENV_FILE="${ENV_FILE}" INSTANCE="${INSTANCE}" \
 		DOCKER_CONTEXT="${DOCKER_CONTEXT}" PROJECT_NAME="${PROJECT_NAME}" \
-		DRT_ENV_DIR="${DRT_ENV_DIR:-}" user="${user}" password="${password}" \
+		DRT_ENV_DIR="${DRT_ENV_DIR}" \
 		bash scripts/create_user.sh
 
 .PHONY: create-admin # Create a local admin account without opening registration
-create-admin: derive-config
+create-admin: check-instance-project derive-config
+#### Do not interpolate user= or password= into this recipe. GNU Make
+#### expands $... in those values, and the shell would expand backticks.
+#### create_user.sh reads the raw make command line instead.
 	@MODE=admin BIN="${BIN}" ENV_FILE="${ENV_FILE}" INSTANCE="${INSTANCE}" \
 		DOCKER_CONTEXT="${DOCKER_CONTEXT}" PROJECT_NAME="${PROJECT_NAME}" \
-		DRT_ENV_DIR="${DRT_ENV_DIR:-}" user="${user}" password="${password}" \
+		DRT_ENV_DIR="${DRT_ENV_DIR}" \
 		bash scripts/create_user.sh
 
 .PHONY: override-hook

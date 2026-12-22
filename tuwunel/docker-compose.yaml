@@ -44,6 +44,9 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    # The process listens on 8008, so this service does not need
+    # net.ipv4.ip_unprivileged_port_start. Leaving sysctls unset also
+    # keeps rootless and userns Docker hosts working.
     # RocksDB opens many threads. The default container task limit can
     # stop startup on a host with many cores.
     pids_limit: 16384
