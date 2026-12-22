@@ -14,6 +14,16 @@
 #@ ip_sourcerange = data.values.ip_sourcerange
 #@ allow_federation = data.values.allow_federation == "true"
 #@ registration_enable = data.values.registration_enable == "true"
+#@ oidc_enable = data.values.oidc_enable == "true"
+#@ oidc_brand = data.values.oidc_brand
+#@ oidc_client_id = data.values.oidc_client_id
+#@ oidc_issuer_url = data.values.oidc_issuer_url
+#@ oidc_callback_url = data.values.oidc_callback_url
+#@ oidc_trusted = data.values.oidc_trusted
+#@ oidc_unique_id_fallbacks = data.values.oidc_unique_id_fallbacks
+#@ oidc_registration = data.values.oidc_registration
+#@ oidc_login_with_password = data.values.oidc_login_with_password
+#@ oidc_aware_preferred = data.values.oidc_aware_preferred
 #@ well_known_server = data.values.well_known_server
 #@ delegate_host = data.values.delegate_host
 #@ cache_capacity_modifier = data.values.cache_capacity_modifier
@@ -40,6 +50,27 @@ services:
     #! error, so omit the variable completely when registration is off.
     #@ if registration_enable:
     #@   extra_env.append("TUWUNEL_REGISTRATION__TOKEN=${TUWUNEL_REGISTRATION_TOKEN}")
+    #@ end
+    #! Upstream OIDC is off unless TUWUNEL_OIDC_ENABLE=true. Omit every
+    #! identity-provider variable when it is off so Tuwunel never sees
+    #! blank provider fields. Pass the client secret by name so Compose
+    #! expands it from the instance env file; never bake the secret into
+    #! this override. issuer_url is omitted when blank so GitHub, GitLab,
+    #! and Google keep their built-in issuer defaults.
+    #@ if oidc_enable:
+    #@   extra_env.append("TUWUNEL_IDENTITY_PROVIDER__0__BRAND=" + str(oidc_brand).strip())
+    #@   extra_env.append("TUWUNEL_IDENTITY_PROVIDER__0__CLIENT_ID=" + str(oidc_client_id).strip())
+    #@   extra_env.append("TUWUNEL_IDENTITY_PROVIDER__0__CLIENT_SECRET=${TUWUNEL_OIDC_CLIENT_SECRET}")
+    #@   if len(str(oidc_issuer_url).strip()) > 0:
+    #@     extra_env.append("TUWUNEL_IDENTITY_PROVIDER__0__ISSUER_URL=" + str(oidc_issuer_url).strip())
+    #@   end
+    #@   extra_env.append("TUWUNEL_IDENTITY_PROVIDER__0__CALLBACK_URL=" + str(oidc_callback_url).strip())
+    #@   extra_env.append("TUWUNEL_IDENTITY_PROVIDER__0__DEFAULT=true")
+    #@   extra_env.append("TUWUNEL_IDENTITY_PROVIDER__0__TRUSTED=" + str(oidc_trusted).strip())
+    #@   extra_env.append("TUWUNEL_IDENTITY_PROVIDER__0__UNIQUE_ID_FALLBACKS=" + str(oidc_unique_id_fallbacks).strip())
+    #@   extra_env.append("TUWUNEL_IDENTITY_PROVIDER__0__REGISTRATION=" + str(oidc_registration).strip())
+    #@   extra_env.append("TUWUNEL_AUTHENTICATION__LOGIN__WITH_PASSWORD=" + str(oidc_login_with_password).strip())
+    #@   extra_env.append("TUWUNEL_AUTHENTICATION__LOGIN__OIDC_AWARE_PREFERRED=" + str(oidc_aware_preferred).strip())
     #@ end
     #@ if len(str(cache_capacity_modifier).strip()) > 0:
     #@   extra_env.append("TUWUNEL_CACHE__CAPACITY_MODIFIER=" + str(cache_capacity_modifier).strip())
