@@ -5,6 +5,8 @@ TCP / UDP reverse proxy and load balancer. Traefik is the front-most
 gateway for (almost) all of the projects hosted by d.rymcg.tech, and
 should be the first thing you install in your deployment.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Config
 
 Open your terminal, and change to this directory (`traefik`).

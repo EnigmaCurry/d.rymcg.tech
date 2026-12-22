@@ -3,6 +3,8 @@
 [Redmine](https://github.com/redmine/redmine) is a flexible project management
 web application.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Config
 
 ```

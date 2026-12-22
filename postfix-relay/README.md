@@ -8,6 +8,8 @@ submission port](#submission-port-and-tls) for the host or for other
 machines. You must provide your own upstream outgoing SMTP server which
 all mail will be forwarded to.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Config
 
 ```

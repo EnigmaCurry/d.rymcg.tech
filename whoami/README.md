@@ -4,6 +4,8 @@
 that prints os information and HTTP request to output. It is useful as
 a basic deployment and connectivity test.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Config
 
 ```

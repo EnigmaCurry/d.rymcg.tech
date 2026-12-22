@@ -7,6 +7,8 @@ root privileges via [sysbox](https://github.com/nestybox/sysbox). Sysbox is an
 alternative runc, so that docker can run apps in an unprivileged container, and
 to do things that otherwise would require root (docker socket) privileges.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 You can use this runner to build docker images *inside* docker.
 
 ## Setup

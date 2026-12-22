@@ -5,6 +5,8 @@ container-native continuous integration engine. Woodpecker uses
 [Forgejo](../forgejo) as its forge backend for OAuth authentication and
 repository integration.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 This project deploys two components via Docker Compose profiles:
 
  * **server** - the web UI and API, exposed via Traefik

@@ -6,6 +6,8 @@ with synchronized
 [Snapcast](https://github.com/badaix/snapcast#readme) streaming to
 multiple player clients.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 This copies a lot from
 [hamishfagg/dockerfiles](https://github.com/hamishfagg/dockerfiles/tree/master/mopidy-multiroom)
 but has been modified to integrate with Traefik and configured to

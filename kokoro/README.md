@@ -4,6 +4,8 @@
 browser-based AI voice generator that lets you create natural-sounding
 voices.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 It includes an OpenAI-compatible API that works as a drop-in
 replacement for applications using OpenAI's text-to-speech API.
 

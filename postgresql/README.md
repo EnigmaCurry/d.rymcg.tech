@@ -6,6 +6,8 @@ to run on the public internet, with TLS encrypted connections and mutual
 (self-signed) certificate based authentication. Simple TLS configuration is
 provided by [step-cli](https://github.com/smallstep/cli).
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 This configuration is also suitable for private/offline networks, and will still
 enforce mutual TLS.
 

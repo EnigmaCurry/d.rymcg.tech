@@ -6,6 +6,8 @@ downstream applications via Traefik's `forwardAuth` middleware. It is the
 d.rymcg.tech replacement for the older, unmaintained
 [traefik-forward-auth](https://github.com/thomseddon/traefik-forward-auth).
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 By default, it delegates authentication to a self-hosted
 [Authentik](../authentik) instance via OIDC discovery. The config wizard
 also offers `forgejo` (the provider this project used before Authentik)

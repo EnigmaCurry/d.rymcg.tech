@@ -5,6 +5,8 @@ S3 (compatible) services. This allows your regular web clients to upload and
 download content in S3 buckets. HTTP indexes are created for directories, so you
 can easily list your buckets from your web browser.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 Consider installing [minio](../minio) as a self-hosted S3 server to test in,
 follow the instructions there for creating a bucket and user credentials. Put
 these into your `.env_${DOCKER_CONTEXT}_default` file.

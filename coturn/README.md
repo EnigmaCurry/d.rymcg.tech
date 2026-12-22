@@ -4,6 +4,8 @@
 to facilitate NAT traversal, useful for peer to peer VoIP, video, and
 gaming services.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Configure firewall
 
 Coturn will share the TCP port of your Traefik entrypoint (websecure,

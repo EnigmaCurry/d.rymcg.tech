@@ -2,6 +2,8 @@
 
 [Baikal](https://sabre.io/baikal/) is a lightweight CalDAV+CardDAV server. 
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 Run `make config` or copy `.env-dist` to `.env_${DOCKER_CONTEXT}_default`, and edit variables
 accordingly.
 

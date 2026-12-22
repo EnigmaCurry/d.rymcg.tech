@@ -2,6 +2,8 @@
 
 [InspIRCd](https://www.inspircd.org/) is an Internet Relay Chat (IRC) server.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 See also:
  - [Soju](../soju#readme)
  - [TheLounge](../thelounge#readme)

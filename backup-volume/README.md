@@ -6,6 +6,8 @@ upload your archives to an offsite S3 storage provider. It can
 coordinate automatic shutdown of containers before backups take place
 and restarting them after the backup is done.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 > **ℹ️ Info:** backup-volume is designed to be simple to use,
 > especially at the time when you need to restore a volume from
 > backup. Each backup iteration is a full complete backup contained in

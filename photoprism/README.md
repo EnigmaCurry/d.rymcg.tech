@@ -3,6 +3,8 @@
 [PhotoPrism®](https://hub.docker.com/r/photoprism/photoprism) is an
 AI-Powered Photos App for the Decentralized Web.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Config
 
 ```

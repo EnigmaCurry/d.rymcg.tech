@@ -3,6 +3,8 @@
 [Jupyterlab](https://jupyter-docker-stacks.readthedocs.io/en/latest/) is a
 progamming notebook, for Python and other languages.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 Run `make config` and set the jupyterlab domain name.
 
 ## Authentication and Authorization

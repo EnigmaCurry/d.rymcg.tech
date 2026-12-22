@@ -4,6 +4,8 @@
 and federated video platform developed as an alternative to other platforms
 that centralize our data and attention, such as YouTube, Dailymotion or Vimeo.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 Peertube is a video streaming service, and while you don't need super beefy
 hardware to run it, you do want hardware that can handle it. Read Peertube's
 hardware recommendations [here](https://joinpeertube.org/faq#should-i-have-a-big-server-to-run-peertube).

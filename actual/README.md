@@ -5,6 +5,8 @@ finance tool, with functionality for envelope-style or tracking-style budgeting.
 It has a synchronization element so that all your changes can move between
 devices without any heavy lifting.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Config
 
 ```

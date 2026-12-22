@@ -5,6 +5,8 @@ platform (a fork of HashiCorp Vault, API-compatible with the v1 API).
 It provides centralized secrets storage, dynamic credentials, and
 identity-based access.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 In this d.rymcg.tech deployment, OpenBao serves as:
 
 - **SSH Certificate Authority** — issues short-lived SSH certificates

@@ -3,6 +3,8 @@
 [Maubot](https://github.com/maubot/maubot#readme) is a plugin-based Matrix bot
 written in Python.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 Run `make config`
 
 Run `make install`

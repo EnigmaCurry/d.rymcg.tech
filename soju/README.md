@@ -3,6 +3,8 @@
 [Soju](https://codeberg.org/emersion/soju) is an IRC bouncer with
 modern [IRCv3](https://ircv3.net/) features.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 See also:
  - [InspIRCd](../inspircd#readme)
  - [TheLounge](../thelounge#readme)

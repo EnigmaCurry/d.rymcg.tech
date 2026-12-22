@@ -3,6 +3,8 @@
 [Pairdrop](https://github.com/schlagmichdoch/PairDrop) is a webapp
 (PWA) to send files and messages from peer to peer.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Requirements
 
 For full connectivity between peers on diverse networks (behind
