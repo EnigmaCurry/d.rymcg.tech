@@ -18,22 +18,30 @@ set -euo pipefail
 make_arg() {
     local key="$1"
     local pid=$$
-    local cmd arg
+    local cmd arg value
+    local found
     local _
     for _ in 1 2 3 4 5 6; do
         pid=$(awk '/^PPid:/ {print $2}' "/proc/${pid}/status" 2>/dev/null || true)
         if [[ -z "${pid}" || "${pid}" == "0" || ! -r "/proc/${pid}/cmdline" ]]; then
             return 1
         fi
-        cmd=$(tr '\0' '\n' < "/proc/${pid}/cmdline" | head -n 1)
+        cmd=
+        IFS= read -r -d '' cmd < "/proc/${pid}/cmdline" || true
         case "${cmd}" in
             make|*/make)
+                found=false
+                value=
                 while IFS= read -r -d '' arg; do
                     if [[ "${arg}" == "${key}="* ]]; then
-                        printf '%s' "${arg#"${key}="}"
-                        return 0
+                        value="${arg#"${key}="}"
+                        found=true
                     fi
                 done < "/proc/${pid}/cmdline"
+                if [[ "${found}" == "true" ]]; then
+                    printf '%s' "${value}"
+                    return 0
+                fi
                 return 1
                 ;;
         esac
@@ -117,7 +125,10 @@ if ! grep -qx tuwunel <<< "${services_out}"; then
 fi
 
 running=false
-state=$("${compose[@]}" ps -a --format '{{.State}}' tuwunel || true)
+if ! state=$("${compose[@]}" ps -a --format '{{.State}}' tuwunel); then
+    echo "Error: could not read Tuwunel container state." >&2
+    exit 1
+fi
 if [[ "${state}" == "running" || "${state}" == "restarting" ]]; then
     running=true
 fi
