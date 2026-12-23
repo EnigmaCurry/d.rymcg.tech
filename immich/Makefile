@@ -11,6 +11,10 @@ config-hook:
 	@echo
 	@${BIN}/reconfigure_choose ${ENV_FILE} IMMICH_ML_HWACCEL_TYPE "Select the hardware acceleration to use for machine learning" "None" "CPU" "ArmNN" "Cuda" "ROCm" "OpenVINO" "OpenVINO-WSL"
 	@echo
+	@ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} IMMICH_ML_MEM_LIMIT "Enter the maximum memory to be used by the machine-learning container (e.g., 16g), or leave blank for no limit."
+	@echo
+	@ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} IMMICH_ML_MEMSWAP_LIMIT "Enter the maximum memory + swap the machine-learning container may use before it gets OOM-killed (e.g., 16g), or leave blank for no limit."
+	@echo
 	@${BIN}/reconfigure_choose ${ENV_FILE} IMMICH_TRANSCODE_HWACCEL_TYPE "Select the hardware acceleration to use for transcoding" "None" "CPU" "NVENC" "QSV" "RKMPP" "VAAPI" "VAAPI-WSL"
 	@echo
 	@choices=('bind mount' 'Docker volume'); \

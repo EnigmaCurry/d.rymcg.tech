@@ -6,7 +6,12 @@ source ${BIN}/funcs.sh
 ROOT_DOMAIN=$(get_root_domain)
 DOCKER_CONTEXT=$(${BIN}/docker_context)
 
-PUBLIC_HTTPS_PORT=$(${BIN}/dotenv -f ../.env_${DOCKER_CONTEXT} get PUBLIC_HTTPS_PORT);
+if [[ -n "${DRT_ENV_DIR:-}" ]]; then
+    _root_env="${DRT_ENV_DIR}/.env_${DOCKER_CONTEXT}"
+else
+    _root_env="${ROOT_DIR}/.env_${DOCKER_CONTEXT}"
+fi
+PUBLIC_HTTPS_PORT=$(${BIN}/dotenv -f "${_root_env}" get PUBLIC_HTTPS_PORT);
 if [[ "$PUBLIC_HTTPS_PORT" == "443" ]]; then
     PUBLIC_HTTPS_PORT=""
 else

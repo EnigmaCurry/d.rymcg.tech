@@ -6,6 +6,8 @@ advanced stable diffusion pipelines using a graph/nodes/flowchart
 based interface. It can create/edit images, videos, audio, and 3D
 models starting from text, audio, or image prompts.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Config
 
 ```

@@ -8,6 +8,8 @@ indexers - it's self-contained, connected via
 [DHT](https://bitmagnet.io/#dht-what-now) to a global network of peers
 and constantly discovering new content.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## WireGuard VPN Integration
 
 Bitmagnet is designed to route all traffic through a WireGuard VPN
@@ -72,6 +74,20 @@ make open
 This will automatically open the page in your web browser, and will
 prefill the HTTP Basic Authentication password if you enabled it
 (and chose to store it in `passwords.json`).
+
+## Backups
+
+`backup-volume` runs a `backup-volume.archive-pre` command in the `postgres`
+container that writes `bitmagnet.dump` and `globals.sql` to the
+`bitmagnet_postgres_dump` volume. This works whether
+`BITMAGNET_USE_EXTERNAL_VOLUME` is false (named `bitmagnet_postgres` volume)
+or true (host bind mount at `BITMAGNET_EXTERNAL_VOLUME`), which backup-volume
+cannot mount. Include `bitmagnet_postgres_dump` in `BACKUP_VOLUMES` and do
+**not** include the raw `bitmagnet_postgres` volume. Restore with
+`psql -f globals.sql` followed by
+`pg_restore -Fc -d bitmagnet bitmagnet.dump`. Restore into a new, empty
+database: `pg_restore` into an existing one reports duplicate-object errors
+(add `--clean --if-exists` to overwrite).
 
 ## Destroy
 

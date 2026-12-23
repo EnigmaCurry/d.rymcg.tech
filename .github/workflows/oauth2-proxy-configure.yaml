@@ -1,0 +1,21 @@
+## configure_authentik.sh must keep OAUTH2_PROXY_CLIENT_SECRET.
+## dotenv set deletes a key when the value is a separate argument.
+
+name: oauth2-proxy configure
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  configure-authentik:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authentik client secret survives config
+        run: oauth2-proxy/configure_authentik_test.sh

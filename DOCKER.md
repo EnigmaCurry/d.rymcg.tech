@@ -21,10 +21,8 @@ This guide shows you how to install a Docker server and setup the firewall.
      * [nixos-vm-template](https://github.com/EnigmaCurry/nixos-vm-template) -
        Create a NixOS VM with Docker on libvirt/KVM or Proxmox VE.
      * [DIGITALOCEAN.md](DIGITALOCEAN.md) - Create a DigitalOcean
-       droplet to run Docker in the cloud.
-     * [DIGITALOCEAN_DRT.md](DIGITALOCEAN_DRT.md) - Quick start: create
-       a DigitalOcean droplet with DNS, Traefik and TLS in one step,
-       managed from drt.
+       droplet to run Docker in the cloud. `d droplet quick` adds DNS,
+       Traefik, and TLS in one step.
      * [AWS.md](AWS.md) - Create an AWS EC2 instance to run Docker in
        the cloud.
 
@@ -32,7 +30,6 @@ This guide shows you how to install a Docker server and setup the firewall.
 
    * [WORKSTATION_LINUX.md](WORKSTATION_LINUX.md) - Setup your workstation on Linux.
    * [WORKSTATION_WSL.md](WORKSTATION_WSL.md) - Setup your workstation on Windows (WSL)
-   * [WORKSTATION_CONTAINER.md](WORKSTATION_CONTAINER.md) - Setup your workstation in an ephemeral container encrypted at rest (Also see [DIGITALOCEAN_DRT.md](DIGITALOCEAN_DRT.md) for quick start).
  
 ## Setup SSH and Docker context
 
@@ -150,8 +147,9 @@ ROOT_DOMAIN: Enter the root domain for this context (eg. d.example.com)
 ```
 
 This will write the `.env_{CONTEXT}` file in the root of the
-d.rymcg.tech source directory, containing the the global environment
-files per context.
+d.rymcg.tech source directory, containing the global environment
+files per context. If `DRT_ENV_DIR` is set, the file is
+`$DRT_ENV_DIR/.env_{CONTEXT}` instead.
 ## Configure Docker bridge networks (optional)
 
 By default, Docker will only reserve enough IP addresses for a total

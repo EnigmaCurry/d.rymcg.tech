@@ -10,7 +10,7 @@ include _scripts/Makefile.cd
 
 .PHONY: check-deps # Check dependencies
 check-deps:
-	_scripts/check_deps docker sed awk xargs openssl htpasswd jq curl inotifywait git envsubst uv ipcalc
+	_scripts/check_deps docker sed awk gawk column xargs openssl htpasswd jq curl inotifywait git envsubst uv ipcalc
 
 .PHONY: check-docker # Check if Docker is running
 check-docker:
@@ -102,10 +102,6 @@ python-deps:
 .PHONY: readme # Open the README.md in your web browser
 readme:
 	xdg-open "https://github.com/EnigmaCurry/d.rymcg.tech/tree/master#readme"
-
-.PHONY: agent-readiness # Run agent readiness tool
-agent-readiness:
-	@_scripts/agent_readiness.py
 
 .PHONY: install-cli # Install CLI
 install-cli:

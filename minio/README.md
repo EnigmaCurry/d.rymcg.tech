@@ -3,6 +3,8 @@
 [Minio](https://github.com/minio/minio) is an object storage server,
 compatible with AWS S3 protocol.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 This configuration is for a *single* server backed by a *single*
 docker volume. So, **this is not a production-ready S3 service**, but
 only intended for development or other light/unimportant storage

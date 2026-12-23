@@ -1,0 +1,17 @@
+<clickhouse>
+    <!-- A local disk used by BACKUP/RESTORE. backup-volume mounts the
+         events_dump volume at /dumps, and the archive-pre label writes
+         plausible_events_db.zip there. -->
+    <storage_configuration>
+        <disks>
+            <backups>
+                <type>local</type>
+                <path>/dumps/</path>
+            </backups>
+        </disks>
+    </storage_configuration>
+    <!-- ClickHouse refuses to use a disk for BACKUP unless it is allowed: -->
+    <backups>
+        <allowed_disk>backups</allowed_disk>
+    </backups>
+</clickhouse>

@@ -4,6 +4,8 @@
 platform. This config includes automated and encrypted backups of the database
 and all data to S3 cloud storage (or compatible S3 API endpoint.)
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Config
 
 First, you need to create the S3 bucket that will be used for backups, and you
@@ -55,6 +57,9 @@ Storage):
  1. The PostgreSQL database is stored in the `nextcloud_postgres` Docker volume.
    This config creates the `postgres_backup` container to automatically backup
    the PostgreSQL database (nightly) to S3.
+   If you use `backup-volume` as well, its `archive-pre` label writes a
+   logical dump to `nextcloud_postgres_dump`; include that volume in
+   `BACKUP_VOLUMES` and **not** the raw `nextcloud_postgres` volume.
  2. The application data is stored in the `nextcloud_data` Docker volume
    (mounted as `/var/www/html` in the `nextcloud_app` container). This config
    creates the `data_backup` container which creates a backup (nightly) to S3.

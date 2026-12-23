@@ -1,0 +1,789 @@
+#!/bin/bash
+## drtctl - administer a d.rymcg.tech sworkstation.
+##
+## The checkout and every .env file live on the host. This script runs on
+## the operator's machine. Per-server state stays in DRTCTL_STATE_DIR
+## (default ~/.local/share/drtctl). The provider (default digitalocean)
+## is providers/<name>.sh. Bootstrap reuses _e2e/lib/remote_bootstrap.sh.
+##
+## Safety: mutating infra verbs need --yes. destroy also needs
+## --confirm-name. Deleting backups needs --delete-backups. up-infra
+## requires confirm-user-key. export-env requires USER_AGE_RECIPIENT.
+## DRTCTL_DRY_RUN=1 prints mutating commands instead of running them.
+## Local verbs (init, confirm-user-key, keygen) still write state.
+
+set -eEo pipefail
+DRTCTL_HOME=$(readlink -f "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")
+# shellcheck source=SCRIPTDIR/lib/common.sh
+source "${DRTCTL_HOME}/lib/common.sh"
+
+TIMEOUT="${DRTCTL_TIMEOUT:-300}"
+CERT_TIMEOUT="${DRTCTL_CERT_TIMEOUT:-600}"
+
+usage() {
+    cat <<'USAGE'
+Usage: drtctl <verb> <name> [options]
+
+Setup (local only, no provider changes):
+  init <name> [--provider digitalocean]
+              [--user-pubkey FILE|"ssh-ed25519 AAAA..."] [--git-url U] [--git-ref REF]
+              [--timezone TZ] [--acme-ca staging|production|HOST] [--acme-email E]
+              [--app-sourcerange CIDRS]
+              [--s3-bucket B --s3-endpoint URL --s3-region R --s3-prefix P --s3-creds-file F]
+              [--user-age-recipient age1...] [--bot-age-recipient age1...]
+              plus provider options (digitalocean: --domain/--dns-zone --subdomain
+              --region --size --image --backup-weekday --backup-hour
+              --backup-window WEEKDAY:HOUR --backups
+              --spaces-bucket --spaces-region)
+                              Create/update the non-secret inventory in
+                              $DRTCTL_STATE_DIR/inventory (default ~/.local/share/drtctl).
+                              --user-age-recipient is required before export-env.
+  confirm-user-key <name> --fingerprint SHA256:...
+                              Record that the user confirmed their own public key
+                              (fingerprint must match). Required before up-infra.
+  keygen <name>               Create the bot SSH key (ssh/<name>/) if missing.
+  rekey <name> [--update-do --yes]
+                              Retire the bot key, make a new one, print it for the
+                              user to install with their own key. --update-do updates
+                              the copy stored at the provider.
+  plan <name>                 Print what up-infra would create. Read-only.
+  show <name>                 Print the inventory.
+  list                        List inventories.
+
+Build (mutating; need --yes):
+  up-infra <name> --yes       SSH keys, tag, firewall, droplet (weekly backups), DNS,
+                              wait for cloud-init.
+  bootstrap <name>            Sworkstation on the droplet (uploads this checkout's
+                              _e2e/lib/remote_bootstrap.sh) and the root .env config.
+  up-core <name> --yes        acme-dns + Traefik (acme.sh wildcard via acme-dns),
+                              _acme-challenge CNAME, live cert, whoami.
+
+Apps (on the droplet; never overwrite an existing .env):
+  app-add <name> <project> [instance] [KEY=VAL ...]
+  app-set <name> <project> [instance] KEY=VAL ... [--no-install] [--yes]
+                              (--yes needed for auth/TLS/routing/source-range keys)
+  upgrade <name> [--apply --yes]
+                              Show upstream changes; --apply pulls and syncs image
+                              versions, reinstalling changed apps.
+
+Operate:
+  status <name> [--offline]   Provider resources + server state. Read-only.
+  health <name>               status + HTTPS/cert probe of every installed app.
+  ssh <name> [command...]     Interactive shell (or one command) as the admin user.
+  run <name> -- command...    Run in the repo dir with the server's docker context.
+  backup-now <name> --yes     On-demand provider snapshot.
+  export-env <name> --yes     Encrypted `d export-env` uploaded to S3.
+                              Skipped unless S3_BUCKET is set. Refuses unless
+                              the inventory has the user's age public key.
+  destroy <name> --yes --confirm-name <name> [--delete-backups] [--keep-dns]
+              [--delete-user-key]
+                              Tear down the host. --delete-backups is required
+                              when the provider reports backups.
+  storage-destroy <name> --yes --delete-backups
+  spaces-destroy <name> --yes --delete-backups
+                              Empty and delete the export bucket when the
+                              provider can. Clears S3_BUCKET, S3_ENDPOINT, S3_REGION.
+
+Environment: DRTCTL_STATE_DIR (default ~/.local/share/drtctl, or
+$XDG_DATA_HOME/drtctl), DRTCTL_DRY_RUN=1 (print mutating commands instead
+of running them), DRTCTL_DRY_RUN_READS=1 (dry-run still performs read-only
+lookups), DRTCTL_TIMEOUT, DRTCTL_CERT_TIMEOUT,
+S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY or SPACES_ACCESS_KEY_ID /
+SPACES_SECRET_ACCESS_KEY or S3_CREDS_FILE (export-env only).
+USAGE
+}
+
+## ----------------------------------------------------------------- init
+cmd_init() {
+    load_inventory soft
+    local was_new=false; [[ -f "$(inv_file)" ]] || was_new=true
+    local args=("$@") i
+    for ((i=0; i<${#args[@]}; i++)); do
+        if [[ "${args[$i]}" == --provider && -n "${args[$((i+1))]:-}" ]]; then PROVIDER="${args[$((i+1))]}"; fi
+    done
+    PROVIDER="${PROVIDER:-digitalocean}"
+    provider_load
+    local old_pubkey="${USER_SSH_KEY:-}"
+    local set_user_age=false set_bot_age=false set_extra_age=false
+    local user_age_raw="" bot_age_raw="" extra_age_raw=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --provider) shift 2 ;;
+            --admin-user) ADMIN_USER="$2"; shift 2 ;;
+            --user-pubkey|--user-ssh-key)
+                if [[ -f "$2" ]]; then USER_SSH_KEY=$(awk 'NR==1{print $1, $2}' "$2"); else USER_SSH_KEY=$(awk '{print $1, $2}' <<< "$2"); fi
+                shift 2 ;;
+            --host) HOST="$2"; shift 2 ;;
+            --git-url) GIT_URL="$2"; shift 2 ;;
+            --git-ref) GIT_REF="$2"; shift 2 ;;
+            --timezone) TIMEZONE="$2"; shift 2 ;;
+            --acme-ca)
+                case "$2" in
+                    production|prod) ACME_CA=acme-v02.api.letsencrypt.org ;;
+                    staging) ACME_CA=acme-staging-v02.api.letsencrypt.org ;;
+                    *) ACME_CA="$2" ;;
+                esac; shift 2 ;;
+            --acme-email) ACME_EMAIL="$2"; shift 2 ;;
+            --app-sourcerange) APP_SOURCERANGE="${2// /}"; shift 2 ;;
+            --s3-bucket) S3_BUCKET="$2"; shift 2 ;;
+            --s3-endpoint) S3_ENDPOINT="$2"; shift 2 ;;
+            --s3-region) S3_REGION="$2"; shift 2 ;;
+            --s3-prefix) S3_PREFIX="$2"; shift 2 ;;
+            --s3-creds-file) S3_CREDS_FILE="$2"; shift 2 ;;
+            --user-age-recipient) set_user_age=true; user_age_raw+=" $2"; shift 2 ;;
+            --bot-age-recipient) set_bot_age=true; bot_age_raw+=" $2"; shift 2 ;;
+            --age-recipients) set_extra_age=true; extra_age_raw+=" $2"; shift 2 ;;
+            *)
+                if provider_init_args "$@"; then shift "${PROVIDER_ARG_SHIFT}"; else fault "init: unknown option $1"; fi
+                ;;
+        esac
+    done
+    ADMIN_USER="${ADMIN_USER:-admin}"
+    GIT_URL="${GIT_URL:-https://github.com/EnigmaCurry/d.rymcg.tech.git}"; GIT_REF="${GIT_REF:-master}"
+    TIMEZONE="${TIMEZONE:-Etc/UTC}"; ACME_CA="${ACME_CA:-acme-v02.api.letsencrypt.org}"
+    APP_SOURCERANGE="${APP_SOURCERANGE:-0.0.0.0/0}"
+    S3_PREFIX="${S3_PREFIX:-d-ry/${NAME}/}"
+    provider_init_validate
+    ${set_user_age} && USER_AGE_RECIPIENT=$(normalize_age_pubs "${user_age_raw}" "--user-age-recipient")
+    ${set_bot_age} && BOT_AGE_RECIPIENT=$(normalize_age_pubs "${bot_age_raw}" "--bot-age-recipient")
+    ${set_extra_age} && AGE_RECIPIENTS=$(normalize_age_pubs "${extra_age_raw}" "--age-recipients")
+    if [[ -n "${USER_SSH_KEY:-}" ]]; then
+        [[ -n "$(pubkey_sha_fpr "${USER_SSH_KEY}")" ]] || fault "--user-pubkey is not a valid SSH public key."
+        [[ "${USER_SSH_KEY}" != "${old_pubkey}" ]] && USER_SSH_FINGERPRINT=""
+    fi
+    SAVE_INVENTORY_KEEP=1 save_inventory
+    ${was_new} && echo "Created $(inv_file) (provider ${PROVIDER})" || echo "Updated $(inv_file) (provider ${PROVIDER})"
+    cmd_keygen
+    print_missing
+}
+
+print_missing() {
+    local missing=()
+    [[ -n "${USER_SSH_KEY:-}" ]] || missing+=(--user-pubkey)
+    if declare -F provider_print_missing >/dev/null; then provider_print_missing; fi
+    if (( ${#missing[@]} )); then echo "Still needed before up-infra: ${missing[*]}"; fi
+    if [[ -n "${USER_SSH_KEY:-}" && "${USER_SSH_FINGERPRINT:-}" != "$(pubkey_sha_fpr "${USER_SSH_KEY}")" ]]; then
+        echo "User key NOT yet confirmed. Show the user this fingerprint and, after they agree, run:"
+        echo "  drtctl confirm-user-key ${NAME} --fingerprint $(pubkey_sha_fpr "${USER_SSH_KEY}")"
+    fi
+    if [[ -z "${USER_AGE_RECIPIENT:-}" ]]; then
+        echo "No user age public key yet. export-env will refuse until the user creates an age key,"
+        echo "backs up the private key in their password manager, and you record only the public key:"
+        echo "  drtctl init ${NAME} --user-age-recipient age1..."
+    fi
+    return 0
+}
+
+## age1 public keys only. Reject AGE-SECRET-KEY so a private key never lands
+## in the inventory. $1 is raw text or a path to a public-key file.
+normalize_age_pubs() {
+    local raw="$1"
+    local label="$2"
+    local token
+    local -a pubs=() tokens=()
+    read -ra tokens <<< "${raw//,/ }"
+    if [[ ${#tokens[@]} -eq 1 && -f "${tokens[0]}" ]]; then
+        if grep -q 'AGE-SECRET-KEY-' "${tokens[0]}"; then
+            fault "${label}: that file contains an age private key. Keep it in the user's password manager. Pass only the public key (age1...)."
+        fi
+        raw=$(grep -oE 'age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]+' "${tokens[0]}" || true)
+        read -ra tokens <<< "${raw}"
+    elif grep -q 'AGE-SECRET-KEY-' <<<"${raw}"; then
+        fault "${label}: that is an age private key. Do not paste it into chat or the inventory. The user runs 'age-keygen -y key.txt' and shares only the age1... line."
+    fi
+    pubs=()
+    for token in "${tokens[@]}"; do
+        [[ -z "${token}" ]] && continue
+        [[ "${token}" =~ ^age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}$ ]] \
+            || fault "${label}: not an age public key (expected age1...): ${token}"
+        pubs+=("${token}")
+    done
+    (( ${#pubs[@]} )) || fault "${label}: need at least one age public key (age1...)."
+    printf '%s' "${pubs[*]}"
+}
+
+## Comma-separated SOPS recipients: the user's key first, then optional extras.
+sops_age_recipient_csv() {
+    local part seen="" blob
+    local -a parts=() recip_list=()
+    blob="${USER_AGE_RECIPIENT} ${BOT_AGE_RECIPIENT:-} ${AGE_RECIPIENTS:-}"
+    read -ra parts <<< "${blob}"
+    for part in "${parts[@]}"; do
+        [[ -z "${part}" ]] && continue
+        case " ${seen} " in
+            *" ${part} "*) ;;
+            *) recip_list+=("${part}"); seen+=" ${part}" ;;
+        esac
+    done
+    local IFS=,
+    printf '%s' "${recip_list[*]}"
+}
+
+cmd_confirm_user_key() {
+    load_inventory
+    local fpr=""
+    [[ "${1:-}" == "--fingerprint" ]] && fpr="$2"
+    [[ -n "${USER_SSH_KEY:-}" ]] || fault "No user key in the inventory (init --user-pubkey)."
+    local actual; actual=$(pubkey_sha_fpr "${USER_SSH_KEY}")
+    [[ "${fpr}" == "${actual}" ]] || fault "Fingerprint mismatch (inventory key is ${actual})."
+    USER_SSH_FINGERPRINT="${actual}"
+    SAVE_INVENTORY_KEEP=1 save_inventory
+    echo "User key confirmed: ${actual}"
+}
+
+cmd_keygen() {
+    local k; k=$(bot_key)
+    ensure_state_dirs
+    mkdir -p "$(dirname "${k}")"
+    chmod 700 "$(dirname "${k}")"
+    if [[ -f "${k}" ]]; then
+        echo "Bot key exists: ${k}.pub ($(sha_fpr "${k}.pub"))"
+    else
+        ssh-keygen -q -t ed25519 -N "" -C "drtctl-${NAME}-bot" -f "${k}"
+        echo "Created bot key: ${k}.pub ($(sha_fpr "${k}.pub"))"
+    fi
+    BOT_SSH_KEY=$(awk '{print $1, $2}' "${k}.pub")
+    SAVE_INVENTORY_KEEP=1 save_inventory
+}
+
+cmd_rekey() {
+    load_inventory
+    local update_do=false
+    while [[ $# -gt 0 ]]; do case "$1" in --update-do|--update-provider) update_do=true; shift ;; *) fault "rekey: unknown option $1" ;; esac; done
+    local k; k=$(bot_key)
+    if [[ -f "${k}" ]]; then
+        local old; old="$(dirname "${k}")/retired-$(date +%Y%m%d-%H%M%S)"
+        if is_dry; then echo "DRY-RUN mv ${k}{,.pub} -> ${old}/" >&2; else mkdir -p "${old}"; mv "${k}" "${k}.pub" "${old}/"; fi
+    fi
+    is_dry || cmd_keygen
+    local pub; pub=$(cat "${k}.pub" 2>/dev/null || echo "<new key>")
+    cat <<MSG
+New bot public key (ask the user to install it; they log in with THEIR key):
+
+  ${pub}
+
+The user can run, from their own machine:
+  ssh ${ADMIN_USER}@${HOST:-<host>} 'cat >> ~/.ssh/authorized_keys' <<< '${pub}'
+  ssh root@${HOST:-<host>} 'cat >> ~/.ssh/authorized_keys' <<< '${pub}'
+Then verify with: drtctl status ${NAME}
+MSG
+    if ${update_do}; then
+        require_yes "rekey --update-do"
+        declare -F provider_rekey_account >/dev/null || fault "Provider '${PROVIDER}' cannot update its stored bot key."
+        provider_rekey_account "${k}"
+    fi
+    export BOT_SSH_KEY="${pub}"
+    [[ "${pub}" == "<new key>" ]] || { SAVE_INVENTORY_KEEP=1 save_inventory; }
+}
+
+## ----------------------------------------------------------------- plan / infra
+cmd_plan() {
+    load_inventory
+    if declare -F provider_plan >/dev/null; then provider_plan; else
+        echo "PLAN for '${NAME}' provider=${PROVIDER} host=${HOST:-none} root=${ROOT_DOMAIN:-none}"
+        echo "S3: ${S3_BUCKET:-not configured} ${S3_ENDPOINT:-}"
+    fi
+    echo "  user age recipient: $( [[ -n "${USER_AGE_RECIPIENT:-}" ]] && echo "set (required to encrypt)" || echo "MISSING (export-env will refuse)" )"
+    echo "  bot age recipient: $( [[ -n "${BOT_AGE_RECIPIENT:-}${AGE_RECIPIENTS:-}" ]] && echo "set (optional extra)" || echo "not configured" )"
+    print_missing
+}
+
+cmd_up_infra() {
+    load_inventory
+    require_yes "up-infra"
+    provider_up_infra
+}
+
+## ------------------------------------------------------------ bootstrap
+cmd_bootstrap() {
+    load_inventory
+    [[ -f "${E2E_BOOTSTRAP}" ]] || fault "Missing e2e bootstrap script: ${E2E_BOOTSTRAP}"
+    [[ -n "${HOST:-}" ]] || is_dry || fault "No HOST in the inventory (run up-infra first)."
+    info "Bootstrapping sworkstation as '${ADMIN_USER}' (context ${NAME}, ${GIT_URL} @ ${GIT_REF})"
+    ## Upload the checkout's _e2e bootstrap, then execute it in a separate
+    ## session (never `bash -s`: see e2e phase_bootstrap):
+    if is_dry; then
+        echo "DRY-RUN scp ${E2E_BOOTSTRAP} -> ${ADMIN_USER}@${HOST:-${DRY_IP}}:~/.drtctl_remote_bootstrap.sh" >&2
+    else
+        # shellcheck disable=SC2046
+        ssh $(ssh_opts) "${ADMIN_USER}@${HOST}" "cat > ~/.drtctl_remote_bootstrap.sh" < "${E2E_BOOTSTRAP}"
+    fi
+    remote_admin "CONTEXT=$(printf '%q' "${NAME}") GIT_URL=$(printf '%q' "${GIT_URL}") GIT_REF=$(printf '%q' "${GIT_REF}") CONTEXT_SSH_USER=root CONTEXT_DESCRIPTION=$(printf '%q' "Created by drtctl bootstrap") WORKSTATION_ONLY=false bash ~/.drtctl_remote_bootstrap.sh"
+
+    ## Root config, non-interactive (never `make config`, never YES=yes):
+    remote_sh "test -f .env_${NAME} || make -C . config-dist"
+    remote_sh "_scripts/batch-reconfigure .env_${NAME} \
+ROOT_DOMAIN=$(root_domain) \
+DEFAULT_TIMEZONE=$(printf '%q' "${TIMEZONE}") \
+DEFAULT_CLI_ROUTE_LAYER_7_PROXY_PROTOCOL=false \
+DEFAULT_CLI_ROUTE_LAYER_4_PROXY_PROTOCOL=false \
+DEFAULT_SAVE_CLEARTEXT_PASSWORDS_JSON=false"
+    remote_make . dotenv_get var=ROOT_DOMAIN
+    mark_phase_done bootstrap
+    echo "bootstrap done. Next: drtctl up-core ${NAME} --yes"
+}
+
+## -------------------------------------------------------------- up-core
+versions_snippet() {
+    ## versions_snippet <app> <apply|check> (from e2e; see its comments):
+    local app="$1" mode="$2"
+    cat <<SNIP
+for f in ${app}/.env_${NAME}_*; do
+  [ -f "\${f}" ] || continue
+  inst=\${f##*/.env_${NAME}_}; changed=
+  for v in \$(grep -oP '^[A-Z0-9_]*(IMAGE|VERSION|_TAG)[A-Z0-9_]*(?==)' ${app}/.env-dist | grep -v GFX_VERSION || true); do
+    want=\$(_scripts/dotenv -f ${app}/.env-dist get "\${v}" || true)
+    have=\$(_scripts/dotenv -f "\${f}" get "\${v}" || true)
+    [ "\${want}" = "\${have}" ] && continue
+SNIP
+    if [[ "${mode}" == apply ]]; then
+        cat <<SNIP
+    echo "## \${f}: \${v}=\${have} -> \${want}"
+    _scripts/dotenv -f "\${f}" set "\${v}=\${want}"; changed=1
+  done
+  if [ -n "\${changed}" ]; then echo "CHANGED \${inst}"; fi
+done
+SNIP
+    else
+        cat <<SNIP
+    echo "OUTDATED \${f} \${v} \${have} -> \${want}"
+  done
+done
+SNIP
+    fi
+}
+
+cmd_up_core() {
+    load_inventory
+    require_yes "up-core (creates the _acme-challenge CNAME)"
+    list_has PHASES_DONE bootstrap || is_dry || fault "Run bootstrap first."
+    local root zone hm; root=$(root_domain)
+    if declare -F provider_dns_zone >/dev/null; then zone=$(provider_dns_zone); else zone="${root}"; fi
+    if declare -F provider_acme_hostmaster >/dev/null; then hm=$(provider_acme_hostmaster); else hm="${root}"; fi
+
+    ## acme-dns (self-hosted DNS-01 responder), from e2e phase_acme_dns:
+    remote_sh "created=
+test -f acme-dns/.env_${NAME}_default || { make -C acme-dns config-dist instance=default; created=1; }
+prefix=\$(grep -oP '^# PREFIX=\\K.*' acme-dns/.env-dist || true)
+if [ -n \"\${prefix}\" ] && grep -q \"^\${prefix}_INSTANCE=\" acme-dns/.env-dist; then
+  _cur=\$(_scripts/dotenv -f acme-dns/.env_${NAME}_default get \${prefix}_INSTANCE || true)
+  if [ -n \"\${created}\" ] || [ -z \"\${_cur}\" ]; then
+    _scripts/reconfigure acme-dns/.env_${NAME}_default \${prefix}_INSTANCE=default >/dev/null && echo \"## set \${prefix}_INSTANCE\"
+  fi
+fi"
+    remote_sh "$(versions_snippet acme-dns apply)"
+    remote_sh "_scripts/batch-reconfigure acme-dns/.env_${NAME}_default \
+ACME_DNS_SUBDOMAIN=acme-dns.${root} \
+ACME_DNS_LISTEN_IP_ADDRESS=${HOST:-${DRY_IP}} \
+ACME_DNS_PUBLIC_IP_ADDRESS=${HOST:-${DRY_IP}} \
+ACME_DNS_HOSTMASTER=hostmaster@${hm}"
+    remote_make acme-dns override
+    remote_make acme-dns install "TIMEOUT=${TIMEOUT}"
+    if ! is_dry; then
+        info "Waiting for acme-dns to answer DNS on ${HOST}:53 ..."
+        local deadline=$((SECONDS + TIMEOUT))
+        until [[ -n "$(dig +short +time=3 +tries=1 "@${HOST}" "auth.acme-dns.${root}" A)" ]]; do
+            (( SECONDS < deadline )) || fault "acme-dns did not answer DNS on ${HOST}:53."; sleep 5
+        done
+        info "Waiting for the acme-dns API (port 2890, checked from the droplet) ..."
+        deadline=$((SECONDS + CERT_TIMEOUT))
+        until [[ "$(remote_admin "curl -s -o /dev/null -w '%{http_code}' --max-time 10 --resolve acme-dns.${root}:2890:${HOST} https://acme-dns.${root}:2890/health" || true)" =~ ^[1-5][0-9][0-9]$ ]]; do
+            (( SECONDS < deadline )) || { remote_make acme-dns logs-out || true; fault "acme-dns API is not serving valid TLS on 2890."; }
+            sleep 10
+        done
+    fi
+    mark_phase_done acme-dns
+
+    ## Traefik with acme.sh + acme-dns wildcard, from e2e phase_traefik:
+    remote_sh "created=
+test -f traefik/.env_${NAME}_default || { make -C traefik config-dist instance=default; created=1; }
+prefix=\$(grep -oP '^# PREFIX=\\K.*' traefik/.env-dist || true)
+if [ -n \"\${prefix}\" ] && grep -q \"^\${prefix}_INSTANCE=\" traefik/.env-dist; then
+  _cur=\$(_scripts/dotenv -f traefik/.env_${NAME}_default get \${prefix}_INSTANCE || true)
+  if [ -n \"\${created}\" ] || [ -z \"\${_cur}\" ]; then
+    _scripts/reconfigure traefik/.env_${NAME}_default \${prefix}_INSTANCE=default >/dev/null && echo \"## set \${prefix}_INSTANCE\"
+  fi
+fi"
+    remote_sh "$(versions_snippet traefik apply)"
+    remote_make traefik traefik-user
+    local cert_domains="[[\"${root}\",[\"*.${root}\"]]]"
+    remote_sh "_scripts/batch-reconfigure traefik/.env_${NAME}_default \
+TRAEFIK_ROOT_DOMAIN=${root} \
+TRAEFIK_ACME_ENABLED=false \
+TRAEFIK_ACME_CHALLENGE=dns \
+TRAEFIK_ACME_SH_ENABLED=true \
+TRAEFIK_ACME_SH_ACME_CA=${ACME_CA} \
+TRAEFIK_ACME_SH_ACME_DIRECTORY=/directory \
+TRAEFIK_ACME_SH_TRUST_SYSTEM_STORE=true \
+TRAEFIK_ACME_SH_ACME_DNS_BASE_URL=https://acme-dns.${root}:2890 \
+TRAEFIK_ACME_SH_DNS_RESOLVER=1.1.1.1 \
+TRAEFIK_DOCKER_COMPOSE_PROFILES=default,error_pages,acme-sh \
+$(printf '%q' "TRAEFIK_ACME_CERT_DOMAINS=${cert_domains}")${ACME_EMAIL:+ TRAEFIK_ACME_CA_EMAIL=${ACME_EMAIL}}"
+    remote_make traefik install
+
+    info "Registering with acme-dns; creating _acme-challenge CNAMEs ..."
+    local reg_out fqdn target rname
+    reg_out=$(remote_make traefik acme-sh-register)
+    echo "${reg_out}"
+    if is_dry; then
+        local apex="${root}"
+        if [[ -n "${zone}" && "${root}" == "${zone}" ]]; then apex="@"
+        elif [[ -n "${zone}" && "${root}" == *".${zone}" ]]; then apex="${root%."${zone}"}"; fi
+        dns_record CNAME "_acme-challenge.${apex}" "<uuid>.acme-dns.${root}."
+    else
+        while read -r fqdn _ target; do
+            [[ -z "${fqdn}" || -z "${target}" ]] && continue
+            rname="${fqdn%.}"; rname="${rname%."${zone}"}"; rname="${rname%.}"
+            dns_record CNAME "${rname}" "${target%.}."
+        done < <(grep -P '^\s*_acme-challenge\.' <<< "${reg_out}" | awk '{print $1, $2, $3}' | sort -u)
+    fi
+    remote_make traefik restart service=acme-sh
+
+    if ! is_dry; then
+        info "Waiting for the wildcard certificate (*.${root}, CA ${ACME_CA}) ..."
+        local deadline=$((SECONDS + CERT_TIMEOUT)) cert
+        while :; do
+            cert=$(tls_probe "whoami.${root}" || true)
+            if grep -q "${root}" <<< "${cert}" && { [[ "${ACME_CA}" == *staging* ]] || ! grep -qi staging <<< "${cert}"; }; then
+                echo "Certificate is live:"; echo "${cert}"; break
+            fi
+            (( SECONDS < deadline )) || { remote_sh "make -C traefik logs-out service=acme-sh | tail -n 60" || true; fault "Timed out waiting for the certificate."; }
+            sleep 10
+        done
+    fi
+    mark_phase_done traefik
+    app_add whoami default
+    mark_phase_done core
+    echo "up-core done: https://whoami.${root}"
+}
+
+## ----------------------------------------------------------------- apps
+app_host() { ## default hostname: <project>.<root>, or <project>-<instance>.<root>
+    local project="$1" inst="$2"
+    if [[ "${inst}" == default ]]; then echo "${project}.$(root_domain)"; else echo "${project}-${inst}.$(root_domain)"; fi
+}
+
+parse_app_args() {
+    ## Sets PROJECT, INSTANCE, KVS (array), FLAGS from "<project> [instance] [K=V ...] [--flags]"
+    PROJECT="${1:-}"; shift || true
+    [[ "${PROJECT}" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || fault "Bad or missing project name."
+    INSTANCE=default; KVS=(); NO_INSTALL=false
+    if [[ $# -gt 0 && "$1" != *=* && "$1" != --* ]]; then INSTANCE="$1"; shift; fi
+    [[ "${INSTANCE}" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || fault "Bad instance name."
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --no-install) NO_INSTALL=true ;;
+            --yes) YES=true ;;
+            *=*) [[ "${1%%=*}" =~ ^[A-Z_][A-Z0-9_]*$ ]] || fault "Bad variable: ${1%%=*}"; KVS+=("$1") ;;
+            *) fault "Unexpected argument: $1" ;;
+        esac; shift
+    done
+}
+
+kv_reconfigure_lines() {
+    local kv env_file="$1"
+    for kv in "${KVS[@]}"; do
+        ## Values may be secrets: never echo them back.
+        echo "_scripts/reconfigure ${env_file} $(printf '%q' "${kv}") >/dev/null && echo '## set ${kv%%=*}'"
+    done
+}
+
+app_add() {
+    ## app_add PROJECT INSTANCE (uses KVS): adapted from e2e install_app.
+    local project="$1" inst="$2" host env_file
+    host=$(app_host "${project}" "${inst}")
+    env_file="${project}/.env_${NAME}_${inst}"
+    remote_sh "test -d ${project} && test -f ${project}/.env-dist || { echo 'ERROR: no such project: ${project}' >&2; exit 1; }
+prefix=\$(grep -oP '^# PREFIX=\\K.*' ${project}/.env-dist || true)
+test -n \"\${prefix}\" || { echo \"ERROR: no # PREFIX= META in ${project}/.env-dist\" >&2; exit 1; }
+if [ -f ${env_file} ]; then
+  echo '## ${env_file} exists: keeping it (KEY=VAL applied; a blank <PREFIX>_INSTANCE is filled)'
+  new=
+else
+  new=1
+  make -C ${project} config-dist instance=${inst}
+  ## config-dist skips the interactive config-hook; generate the secrets it would have made:
+  { grep -oP 'reconfigure_password \\S+ \\K[A-Z0-9_]+( [0-9]+)?' ${project}/Makefile || true; } | sort -u | \\
+    while read -r var len; do _scripts/reconfigure_password ${env_file} \${var} \${len} >/dev/null && echo \"## generated \${var}\"; done
+  host_var=\${prefix}_TRAEFIK_HOST
+  grep -q \"^\${host_var}=\" ${project}/.env-dist || host_var=\$(grep -oP \"^\${prefix}_\\w*TRAEFIK_HOST(?==)\" ${project}/.env-dist | head -n 1 || true)
+  test -n \"\${host_var}\" || host_var=\${prefix}_HOST
+  if grep -q \"^\${host_var}=\" ${project}/.env-dist; then _scripts/reconfigure ${env_file} \${host_var}=${host}; fi
+  if grep -q \"^\${prefix}_PUBLIC_IP_ADDRESS=\" ${project}/.env-dist; then _scripts/reconfigure ${env_file} \${prefix}_PUBLIC_IP_ADDRESS=${HOST:-${DRY_IP}}; fi
+  if grep -q \"^\${prefix}_ACME_CA=\" ${project}/.env-dist; then _scripts/reconfigure ${env_file} \${prefix}_ACME_CA=${ACME_CA}; fi
+  ## Traefik ipallowlist (apps doing their own ACME stay open for TLS-ALPN):
+  range=${APP_SOURCERANGE}
+  if grep -q \"^\${prefix}_ACME_CA=\" ${project}/.env-dist; then range=0.0.0.0/0; fi
+  for v in \$(grep -oP \"^\${prefix}_\\w*SOURCERANGE(?==)\" ${project}/.env-dist || true); do _scripts/reconfigure ${env_file} \${v}=\${range}; done
+fi
+## make config's hook sets <PREFIX>_INSTANCE to the instance name.
+## config-dist copies the blank .env-dist value and skips that hook.
+## A new file is always set; an existing file is filled only when blank,
+## so a re-run repairs this without clobbering a value the operator chose.
+## Other *_INSTANCE keys (for example a wireguard instance) are left alone.
+if grep -q \"^\${prefix}_INSTANCE=\" ${project}/.env-dist; then
+  _cur=\$(_scripts/dotenv -f ${env_file} get \${prefix}_INSTANCE || true)
+  if [ -n \"\${new}\" ] || [ -z \"\${_cur}\" ]; then
+    _scripts/reconfigure ${env_file} \${prefix}_INSTANCE=${inst} >/dev/null && echo \"## set \${prefix}_INSTANCE\"
+  fi
+fi
+$(kv_reconfigure_lines "${env_file}")
+make -C ${project} override instance=${inst}
+make -C ${project} install instance=${inst}
+make -C ${project} wait TIMEOUT=${TIMEOUT} instance=${inst}
+if [ \"\$(df --output=pcent / | tail -n 1 | tr -dc 0-9)\" -ge 80 ]; then docker builder prune -af | tail -n 1; fi"
+    list_add APPS "${project}:${inst}"; save_inventory
+    if ! is_dry; then echo "Installed ${project} (${inst}). Probe: HTTP $(probe_url "https://${host}")"; fi
+}
+
+cmd_app_add() {
+    load_inventory
+    parse_app_args "$@"
+    list_has PHASES_DONE bootstrap || is_dry || fault "Run bootstrap first."
+    app_add "${PROJECT}" "${INSTANCE}"
+}
+
+SENSITIVE_RE='(AUTH|OAUTH|OIDC|MTLS|TLS|ACME|CERT|SOURCERANGE|HOST|ENTRYPOINT|ROUTER|PORT|PUBLIC|MIDDLEWARE|PROFILES)'
+cmd_app_set() {
+    load_inventory
+    parse_app_args "$@"
+    (( ${#KVS[@]} )) || fault "app-set needs at least one KEY=VAL."
+    local kv sensitive=()
+    for kv in "${KVS[@]}"; do [[ "${kv%%=*}" =~ ${SENSITIVE_RE} ]] && sensitive+=("${kv%%=*}"); done
+    if (( ${#sensitive[@]} )) && [[ "${YES:-false}" != true ]] && ! is_dry; then
+        fault "app-set changes auth/TLS/routing/exposure (${sensitive[*]}). Confirm with the user, then add --yes."
+    fi
+    local env_file="${PROJECT}/.env_${NAME}_${INSTANCE}"
+    remote_sh "test -f ${env_file} || { echo 'ERROR: ${env_file} does not exist (use app-add)' >&2; exit 1; }
+$(kv_reconfigure_lines "${env_file}")
+$( ${NO_INSTALL} && echo "echo '## --no-install: config changed, not applied'" || echo "make -C ${PROJECT} override instance=${INSTANCE} && make -C ${PROJECT} install instance=${INSTANCE} && make -C ${PROJECT} wait TIMEOUT=${TIMEOUT} instance=${INSTANCE}")"
+}
+
+cmd_upgrade() {
+    load_inventory
+    local apply=false
+    while [[ $# -gt 0 ]]; do case "$1" in --apply) apply=true ;; --yes) YES=true ;; *) fault "upgrade: unknown option $1" ;; esac; shift; done
+    remote_sh "git fetch --tags origin
+echo '## Current:'; git log -1 --oneline
+if git show-ref --verify --quiet refs/remotes/origin/${GIT_REF}; then
+  echo '## Upstream commits not yet applied:'; git log --oneline HEAD..origin/${GIT_REF} | head -n 50
+  echo '## Changed files (env-dist / compose):'; git diff --stat HEAD origin/${GIT_REF} -- '*/.env-dist' '*/docker-compose*.yaml' | tail -n 40
+fi"
+    if ! ${apply}; then echo "Review the above with the user, then: drtctl upgrade ${NAME} --apply --yes"; return 0; fi
+    [[ "${YES:-false}" == true ]] || is_dry || fault "upgrade --apply restarts services; confirm with the user and add --yes."
+    local snippet="" a p i
+    for a in ${APPS//,/ } traefik:default acme-dns:default; do
+        p="${a%%:*}"; i="${a##*:}"
+        snippet+="$(versions_snippet "${p}" apply) | while read -r tag inst; do if [ \"\${tag}\" = CHANGED ]; then make -C ${p} override instance=\${inst} && make -C ${p} install instance=\${inst}; else echo \"\${tag} \${inst}\"; fi; done"$'\n'
+    done
+    remote_sh "if git show-ref --verify --quiet refs/remotes/origin/${GIT_REF}; then git checkout -B ${GIT_REF} origin/${GIT_REF}; else git checkout --detach ${GIT_REF}; fi
+make python-deps >/dev/null
+${snippet}"
+}
+
+## -------------------------------------------------------------- operate
+probe_url() {
+    ## probe_url URL - print the HTTP status, then a trust note when the
+    ## certificate is not one curl will accept.
+    ## Capture the code once. curl -w prints 000 when the handshake fails
+    ## (staging issuer, exit 60) and `|| echo 000` used to append a second
+    ## 000, so health showed HTTP 000000. -k gets the real status; a second
+    ## curl without -k only decides the trust note.
+    local url="$1" host code trust=""
+    if is_dry; then echo "000"; return 0; fi
+    host=$(sed -E 's#https?://([^/:]+).*#\1#' <<< "${url}")
+    code=$(curl -sk -o /dev/null --max-time 15 -w '%{http_code}' \
+              --resolve "${host}:443:${HOST}" "${url}" 2>/dev/null || true)
+    code=${code:-000}
+    [[ "${code}" =~ ^[0-9]{3}$ ]] || code=000
+    if [[ "${code}" != 000 ]] && ! curl -s -o /dev/null --max-time 15 \
+            --resolve "${host}:443:${HOST}" "${url}" >/dev/null 2>&1; then
+        if [[ "${ACME_CA:-}" == *staging* ]]; then
+            trust="staging/untrusted issuer"
+        else
+            trust="untrusted issuer"
+        fi
+    fi
+    if [[ -n "${trust}" ]]; then echo "${code} ${trust}"; else echo "${code}"; fi
+}
+cmd_status() {
+    load_inventory
+    local offline=false; [[ "${1:-}" == --offline ]] && offline=true
+    echo "== ${NAME}: $(root_domain) provider=${PROVIDER} host=${HOST:-none} phases=${PHASES_DONE:-none}"
+    echo "   apps: ${APPS:-none}"
+    provider_status
+    ${offline} && return 0
+    [[ -n "${HOST:-}" ]] || return 0
+    echo "-- server:"
+    remote_sh "git log -1 --format='repo: %h %s (%cr)'
+d.rymcg.tech status 2>/dev/null || docker compose ls
+echo '-- resources:'; free -m | head -n 2; df -h / | tail -n 1
+echo '-- restarting/unhealthy containers:'; docker ps --filter health=unhealthy --filter status=restarting --format '{{.Names}} {{.Status}}' || true
+echo '-- OOM kills (24h):'; sudo journalctl -k --since -24h 2>/dev/null | grep -ci 'killed process' || true" \
+        || warn "SSH failed. If the bot key was lost: drtctl rekey ${NAME}"
+}
+
+cmd_health() {
+    cmd_status "$@"
+    local a p i host code cert
+    echo "-- routes:"
+    for a in ${APPS//,/ }; do
+        p="${a%%:*}"; i="${a##*:}"; host=$(app_host "${p}" "${i}")
+        if is_dry; then echo "DRY-RUN probe https://${host}" >&2; continue; fi
+        code=$(probe_url "https://${host}")
+        cert=$(tls_probe "${host}" | tr '\n' ' ')
+        printf '  %-30s HTTP %s  %s\n' "${host}" "${code}" "${cert}"
+    done
+}
+
+cmd_ssh() {
+    load_inventory
+    if is_dry; then echo "DRY-RUN ssh ${ADMIN_USER}@${HOST:-${DRY_IP}} $*" >&2; return 0; fi
+    [[ -n "${HOST:-}" ]] || fault "No HOST in the inventory."
+    # shellcheck disable=SC2046
+    if [[ $# -eq 0 ]]; then exec ssh $(ssh_opts | sed 's/-o BatchMode=yes//') -t "${ADMIN_USER}@${HOST}"; fi
+    remote_admin "$*"
+}
+
+cmd_run() {
+    load_inventory
+    [[ "${1:-}" == -- ]] && shift
+    [[ $# -gt 0 ]] || fault "run needs a command."
+    remote_sh "$*"
+}
+
+cmd_backup_now() {
+    load_inventory
+    require_yes "backup-now"
+    provider_backup_now
+}
+
+cmd_export_env() {
+    load_inventory
+    ## The user's own public key is required whenever an upload would happen.
+    ## A missing bucket is a skip, and that check comes first. A bot or extra
+    ## recipient is not enough when a bucket is configured.
+    if [[ -z "${S3_BUCKET:-}" ]]; then echo "export-env: S3_BUCKET is not set; skipped (provider backups still cover the host)."; return 0; fi
+    if [[ -z "${USER_AGE_RECIPIENT:-}" ]]; then
+        fault "export-env refuses to encrypt: the inventory has no user-owned age recipient.
+The user creates the key (age-keygen -o key.txt) and backs up the private key in their password manager.
+They share only the public key. Record it with:
+  drtctl init ${NAME} --user-age-recipient age1...
+--bot-age-recipient and --age-recipients are optional extras and do not satisfy this check."
+    fi
+    require_yes "export-env (uploads to Spaces)"
+    if ! is_dry; then
+        s3_load_creds
+        [[ -n "${S3_ACCESS_KEY:-}" && -n "${S3_SECRET_KEY:-}" ]] || fault "Set S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY, SPACES_ACCESS_KEY_ID / SPACES_SECRET_ACCESS_KEY, or S3_CREDS_FILE."
+    fi
+    local out stamp recipients
+    recipients=$(sops_age_recipient_csv)
+    stamp=$(date +%Y%m%d-%H%M%S)
+    out="${LOG_DIR}/${NAME}-env-${stamp}.sops.env"
+    mkdir -p "${LOG_DIR}"
+    ## Ciphertext only leaves the droplet. sops is installed on demand.
+    ## Recipients are public keys: the user's age1 key first, then any optional extra.
+    local remote_export
+    remote_export="command -v sops >/dev/null || { curl -fsSL -o /tmp/sops https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64 && sudo install -m 0755 /tmp/sops /usr/local/bin/sops; }
+_scripts/dotenv -f .env_${NAME} set SOPS_AGE_RECIPIENTS=$(printf '%q' "${recipients}")
+d.rymcg.tech export-env --context ${NAME} --encrypt"
+    if is_dry; then remote_sh "${remote_export}"; echo "DRY-RUN save ciphertext to ${out}" >&2
+    else remote_sh "${remote_export}" > "${out}"; fi
+    grep -q '^sops_' "${out}" 2>/dev/null || is_dry || { rm -f "${out}"; fault "Export does not look SOPS-encrypted; not uploading."; }
+    [[ -n "${S3_ENDPOINT:-}" ]] || fault "export-env needs S3_ENDPOINT (for Spaces, https://<region>.digitaloceanspaces.com)."
+    local key; key="${S3_PREFIX}$(basename "${out}")"
+    local url; url=$(s3_object_url "$(basename "${out}")")
+    ## Not through rw/show_cmd: that would echo the S3 secret.
+    local sig_region="${S3_REGION:-us-east-1}"
+    if is_dry; then echo "DRY-RUN curl --aws-sigv4 aws:amz:${sig_region}:s3 --user <redacted> -T ${out} ${url}" >&2
+    else
+        s3_load_creds
+        echo "+ curl --aws-sigv4 ... --user <redacted> -T ${out} ${url}" >&2
+        curl -fsS --aws-sigv4 "aws:amz:${sig_region}:s3" --user "${S3_ACCESS_KEY}:${S3_SECRET_KEY}" -T "${out}" "${url}"
+    fi
+    is_dry || { rm -f "${out}"; echo "Uploaded s3://${S3_BUCKET}/${key}"; }
+}
+
+cmd_destroy() {
+    load_inventory
+    local confirm=""
+    export KEEP_DNS=false DELETE_USER_KEY=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --confirm-name) confirm="$2"; shift 2 ;;
+            --keep-dns) KEEP_DNS=true; shift ;;
+            --delete-user-key) DELETE_USER_KEY=true; shift ;;
+            *) fault "destroy: unknown option $1" ;;
+        esac
+    done
+    [[ "${confirm}" == "${NAME}" ]] || fault "destroy requires --confirm-name ${NAME} (typed by the user in chat)."
+    require_yes "destroy"
+    local backup_note=""
+    if backup_note=$(provider_has_backups); then
+        require_delete_backups "${backup_note}
+Take a snapshot (drtctl backup-now ${NAME} --yes) or an export-env first if you need a copy that survives.
+This needs its own confirmation, separate from --yes and --confirm-name. Re-run with --delete-backups only after the user explicitly agrees to lose those backups."
+    fi
+    provider_destroy
+    PHASES_DONE=""; APPS=""; save_inventory
+    echo "Destroyed ${NAME}. Inventory kept (settings) at $(inv_file)."
+}
+
+cmd_storage_destroy() {
+    load_inventory
+    [[ $# -eq 0 ]] || fault "storage-destroy: unknown option $1"
+    require_yes "storage-destroy"
+    declare -F provider_storage_destroy >/dev/null \
+        || fault "Provider '${PROVIDER}' cannot destroy object storage."
+    require_delete_backups "storage-destroy deletes the export bucket ${S3_BUCKET:-?} and the provider keys for ${NAME}.
+Those objects are backups. Download anything you still need first.
+Re-run with --yes and --delete-backups only after the user explicitly agrees."
+    provider_storage_destroy
+}
+
+cmd_show() { load_inventory; cat "$(inv_file)"; }
+cmd_list() { local f; for f in "${INV_DIR}"/*.env; do [[ -f "${f}" ]] && basename "${f}" .env; done; return 0; }
+
+## ----------------------------------------------------------------- main
+main() {
+    local verb="${1:-}"; shift || true
+    case "${verb}" in ""|-h|--help|help) usage; return 0 ;; list) cmd_list; return 0 ;; esac
+    NAME="${1:-}"; shift || true
+    valid_name "${NAME}" || fault "Missing or invalid <name> (lowercase letters, digits, dashes)."
+    YES=false
+    DELETE_BACKUPS=false
+    local args=() a
+    for a in "$@"; do
+        case "${a}" in
+            --yes) YES=true ;;
+            --delete-backups) DELETE_BACKUPS=true ;;
+            *) args+=("${a}") ;;
+        esac
+    done
+    set -- "${args[@]}"
+    ensure_state_dirs
+    case "${verb}" in
+        init) cmd_init "$@" ;;
+        confirm-user-key) cmd_confirm_user_key "$@" ;;
+        keygen) load_inventory soft; cmd_keygen ;;
+        rekey) cmd_rekey "$@" ;;
+        plan) cmd_plan ;;
+        show) cmd_show ;;
+        up-infra) cmd_up_infra ;;
+        bootstrap) cmd_bootstrap ;;
+        up-core) cmd_up_core ;;
+        app-add) cmd_app_add "$@" ;;
+        app-set) cmd_app_set "$@" ;;
+        upgrade) cmd_upgrade "$@" ;;
+        status) cmd_status "$@" ;;
+        health) cmd_health "$@" ;;
+        ssh) cmd_ssh "$@" ;;
+        run) cmd_run "$@" ;;
+        backup-now) cmd_backup_now ;;
+        export-env) cmd_export_env ;;
+        destroy) cmd_destroy "$@" ;;
+        storage-destroy|spaces-destroy) cmd_storage_destroy "$@" ;;
+        *) usage >&2; fault "Unknown verb: ${verb}" ;;
+    esac
+}
+[[ "${DRTCTL_SOURCE_ONLY:-0}" == 1 ]] || main "$@"

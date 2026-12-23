@@ -4,6 +4,8 @@
 speed test service. This configuration is setup to test the performace
 of TCP and/or UDP _through [Traefik](../traefik)_.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Enable entrypoint(s)
 
 You must configure [traefik](../traefik) to enable the stock

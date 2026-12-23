@@ -2,6 +2,8 @@
 
 This is the [wordpress](https://wordpress.org) CMS/blogging platform.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Setup
 
 ```
@@ -55,6 +57,19 @@ You must immediately configure the wordpress instance in your browser,
 setting the site title, and creating the admin account and password.
 Try to login (you might need to wait a minute). You should then be
 granted into the wordpress dashboard.
+
+## Backups
+
+`backup-volume` runs a `backup-volume.archive-pre` command in the `db`
+container that writes `wordpress.sql.gz` to the `db_dump` volume. Docker
+names it `<compose project>_db_dump`: `wordpress_db_dump` for the `default`
+instance, or `wordpress_<instance>_db_dump` otherwise. Include that volume in
+`BACKUP_VOLUMES` and do **not** include the raw `db_data` volume. Restore
+with:
+
+```
+gunzip -c wordpress.sql.gz | mariadb -u root -p
+```
 
 ## Testing / Destroying
 

@@ -24,9 +24,81 @@ GUMDROP_SSH_KEY_NAME="${GUMDROP_SSH_KEY_NAME:-gumdrop}"
 GUMDROP_IMAGES="${GUMDROP_IMAGES:-}"
 GUMDROP_PRESET_DIR="${HOME}/.config/d.rymcg.tech/gumdrop-presets"
 
+## Available droplet sizes in REGION, one TSV row per size:
+## slug, vcpus, memory_mb, disk_gb, price_monthly
+## Sorted by monthly price, then RAM, then slug. Uses the live doctl catalog
+## so current slugs (s-*, s5-*, and disk variants) show up without a code change.
+_gumdrop_sizes_tsv() {
+    local region="$1"
+    doctl compute size list --output json \
+        | jq -r --arg r "${region}" '
+            [.[] | select(.available == true and (.regions | index($r)))]
+            | sort_by(.price_monthly, .memory, .slug)
+            | .[]
+            | [.slug, .vcpus, .memory, .disk, .price_monthly] | @tsv'
+}
+
+_gumdrop_size_offered() {
+    local region="$1" slug="$2"
+    _gumdrop_sizes_tsv "${region}" | awk -v s="${slug}" '$1 == s { found=1 } END { exit !found }'
+}
+
+## Prefer GUMDROP_DEFAULT_SIZE when that slug is offered in REGION.
+## Otherwise the cheapest size with at least 2 GiB RAM, else the cheapest size.
+_gumdrop_default_size() {
+    local region="$1" tsv slug
+    tsv=$(_gumdrop_sizes_tsv "${region}")
+    if awk -v s="${GUMDROP_DEFAULT_SIZE}" '$1 == s { found=1 } END { exit !found }' <<< "${tsv}"; then
+        echo "${GUMDROP_DEFAULT_SIZE}"
+        return 0
+    fi
+    slug=$(awk '$3+0 >= 2048 { print $1; exit }' <<< "${tsv}")
+    if [[ -n "${slug}" ]]; then
+        echo "${slug}"
+        return 0
+    fi
+    awk 'NR == 1 { print $1 }' <<< "${tsv}"
+}
+
+_gumdrop_size_option_lines() {
+    local region="$1" slug vcpus mem disk price opt
+    while IFS=$'\t' read -r slug vcpus mem disk price; do
+        [[ -n "${slug}" ]] || continue
+        opt=$(printf "%-25s  %-3s vCPUs  %6sMB RAM  %5sGB disk  \$%s/mo" \
+            "${slug}" "${vcpus}" "${mem}" "${disk}" "${price}")
+        echo "${opt}"
+    done < <(_gumdrop_sizes_tsv "${region}")
+}
+
+gumdrop_help() {
+    cat <<'EOF'
+Usage: d.rymcg.tech droplet [OPTIONS] [COMMAND]
+       d droplet [OPTIONS] [COMMAND]
+
+Manage DigitalOcean droplets (alias: gumdrop).
+
+Commands:
+  (none)              Open the interactive menu
+  quick [OPTIONS]     Build a Docker server in one go (see: d droplet quick --help)
+  help, --help, -h    Show this help
+
+Options:
+  --tag TAG           Only operate on droplets with this tag
+  --name NAME         Droplet name (preset spawn)
+  --preset NAME       Spawn from a saved preset
+  --create-preset NAME
+                      Create a preset
+
+Unknown commands are rejected. They are never executed as shell commands.
+EOF
+}
+
 gumdrop_check_doctl() {
     command -v doctl >/dev/null || fault "doctl is not installed. See https://docs.digitalocean.com/reference/doctl/how-to/install/"
     if ! doctl account get >/dev/null 2>&1; then
+        if [[ ! -t 0 ]]; then
+            fault "doctl is not authenticated. Run 'doctl auth init' first."
+        fi
         confirm yes "doctl is not authenticated. Login now" "?" || fault "doctl is not authenticated."
         local context_name
         ask "Enter a name for this account" context_name "default"
@@ -670,19 +742,16 @@ gumdrop_create() {
     REGION_CHOICE=$(wizard choose "Select region" "${REGION_OPTIONS[@]}" --default "${REGION_DEFAULT}")
     REGION=$(echo "${REGION_CHOICE}" | awk '{print $1}')
 
-    ## Select size:
-    readarray -t SIZE_SLUGS < <(doctl compute size list --format Slug --no-header)
-    readarray -t SIZE_PRICES < <(doctl compute size list --format PriceHourly --no-header)
-    readarray -t SIZE_DISKS < <(doctl compute size list --format Disk --no-header)
-    readarray -t SIZE_VCPUS < <(doctl compute size list --format VCPUs --no-header)
-    SIZE_OPTIONS=()
-    SIZE_DEFAULT=""
-    for i in "${!SIZE_SLUGS[@]}"; do
-        local opt=$(printf "%-25s  %-3s vCPUs  \$%-10s  %sGB disk" "${SIZE_SLUGS[$i]}" "${SIZE_VCPUS[$i]}" "${SIZE_PRICES[$i]}/hr" "${SIZE_DISKS[$i]}")
+    ## Select size (only those offered in the chosen region):
+    local SIZE_OPTIONS=() SIZE_DEFAULT="" SIZE_DEFAULT_SLUG opt
+    SIZE_DEFAULT_SLUG=$(_gumdrop_default_size "${REGION}")
+    while IFS= read -r opt; do
+        [[ -n "${opt}" ]] || continue
         SIZE_OPTIONS+=("${opt}")
-        [[ "${SIZE_SLUGS[$i]}" == "${GUMDROP_DEFAULT_SIZE}" ]] && SIZE_DEFAULT="${opt}"
-    done
-    SIZE_CHOICE=$(wizard choose "Select size" "${SIZE_OPTIONS[@]}" --default "${SIZE_DEFAULT}")
+        [[ "$(awk '{print $1}' <<< "${opt}")" == "${SIZE_DEFAULT_SLUG}" ]] && SIZE_DEFAULT="${opt}"
+    done < <(_gumdrop_size_option_lines "${REGION}")
+    [[ ${#SIZE_OPTIONS[@]} -gt 0 ]] || fault "No droplet sizes are available in ${REGION}."
+    SIZE_CHOICE=$(wizard choose "Select size (sizes available in ${REGION})" "${SIZE_OPTIONS[@]}" --default "${SIZE_DEFAULT:-${SIZE_OPTIONS[0]}}")
     SIZE=$(echo "${SIZE_CHOICE}" | awk '{print $1}')
 
     ## Select image:
@@ -1127,19 +1196,16 @@ gumdrop_create_preset() {
     REGION_CHOICE=$(wizard choose "Select region" "${REGION_OPTIONS[@]}" --default "${REGION_DEFAULT}")
     local REGION=$(echo "${REGION_CHOICE}" | awk '{print $1}')
 
-    ## Select size:
-    readarray -t SIZE_SLUGS < <(doctl compute size list --format Slug --no-header)
-    readarray -t SIZE_PRICES < <(doctl compute size list --format PriceHourly --no-header)
-    readarray -t SIZE_DISKS < <(doctl compute size list --format Disk --no-header)
-    readarray -t SIZE_VCPUS < <(doctl compute size list --format VCPUs --no-header)
-    SIZE_OPTIONS=()
-    SIZE_DEFAULT=""
-    for i in "${!SIZE_SLUGS[@]}"; do
-        local opt=$(printf "%-25s  %-3s vCPUs  \$%-10s  %sGB disk" "${SIZE_SLUGS[$i]}" "${SIZE_VCPUS[$i]}" "${SIZE_PRICES[$i]}/hr" "${SIZE_DISKS[$i]}")
+    ## Select size (only those offered in the chosen region):
+    local SIZE_OPTIONS=() SIZE_DEFAULT="" SIZE_DEFAULT_SLUG opt
+    SIZE_DEFAULT_SLUG=$(_gumdrop_default_size "${REGION}")
+    while IFS= read -r opt; do
+        [[ -n "${opt}" ]] || continue
         SIZE_OPTIONS+=("${opt}")
-        [[ "${SIZE_SLUGS[$i]}" == "${GUMDROP_DEFAULT_SIZE}" ]] && SIZE_DEFAULT="${opt}"
-    done
-    SIZE_CHOICE=$(wizard choose "Select size" "${SIZE_OPTIONS[@]}" --default "${SIZE_DEFAULT}")
+        [[ "$(awk '{print $1}' <<< "${opt}")" == "${SIZE_DEFAULT_SLUG}" ]] && SIZE_DEFAULT="${opt}"
+    done < <(_gumdrop_size_option_lines "${REGION}")
+    [[ ${#SIZE_OPTIONS[@]} -gt 0 ]] || fault "No droplet sizes are available in ${REGION}."
+    SIZE_CHOICE=$(wizard choose "Select size (sizes available in ${REGION})" "${SIZE_OPTIONS[@]}" --default "${SIZE_DEFAULT:-${SIZE_OPTIONS[0]}}")
     local SIZE=$(echo "${SIZE_CHOICE}" | awk '{print $1}')
 
     ## Select image:
@@ -2838,20 +2904,17 @@ _gumdrop_create_from_snapshot() {
     if ! region_choice=$(wizard choose "Select region" "${REGION_OPTIONS[@]}" --default "${REGION_DEFAULT}"); then return; fi
     local region=$(echo "${region_choice}" | awk '{print $1}')
 
-    ## Select size:
-    readarray -t SIZE_SLUGS < <(doctl compute size list --format Slug --no-header)
-    readarray -t SIZE_PRICES < <(doctl compute size list --format PriceHourly --no-header)
-    readarray -t SIZE_DISKS < <(doctl compute size list --format Disk --no-header)
-    readarray -t SIZE_VCPUS < <(doctl compute size list --format VCPUs --no-header)
-    local SIZE_OPTIONS=()
-    local SIZE_DEFAULT=""
-    for i in "${!SIZE_SLUGS[@]}"; do
-        local opt=$(printf "%-25s  %-3s vCPUs  \$%-10s  %sGB disk" "${SIZE_SLUGS[$i]}" "${SIZE_VCPUS[$i]}" "${SIZE_PRICES[$i]}/hr" "${SIZE_DISKS[$i]}")
+    ## Select size (only those offered in the chosen region):
+    local SIZE_OPTIONS=() SIZE_DEFAULT="" SIZE_DEFAULT_SLUG opt
+    SIZE_DEFAULT_SLUG=$(_gumdrop_default_size "${region}")
+    while IFS= read -r opt; do
+        [[ -n "${opt}" ]] || continue
         SIZE_OPTIONS+=("${opt}")
-        [[ "${SIZE_SLUGS[$i]}" == "${GUMDROP_DEFAULT_SIZE}" ]] && SIZE_DEFAULT="${opt}"
-    done
+        [[ "$(awk '{print $1}' <<< "${opt}")" == "${SIZE_DEFAULT_SLUG}" ]] && SIZE_DEFAULT="${opt}"
+    done < <(_gumdrop_size_option_lines "${region}")
+    [[ ${#SIZE_OPTIONS[@]} -gt 0 ]] || fault "No droplet sizes are available in ${region}."
     local size_choice
-    if ! size_choice=$(wizard choose "Select size" "${SIZE_OPTIONS[@]}" --default "${SIZE_DEFAULT}"); then return; fi
+    if ! size_choice=$(wizard choose "Select size (sizes available in ${region})" "${SIZE_OPTIONS[@]}" --default "${SIZE_DEFAULT:-${SIZE_OPTIONS[0]}}"); then return; fi
     local size=$(echo "${size_choice}" | awk '{print $1}')
 
     ## Select SSH key:
@@ -3658,6 +3721,7 @@ gumdrop_main() {
 
 ## Parse CLI args when run directly:
 _gumdrop_parse_args() {
+    GUMDROP_HELP=false
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --tag)
@@ -3677,9 +3741,15 @@ _gumdrop_parse_args() {
                 export GUMDROP_CREATE_PRESET=true
                 shift 2
                 ;;
+            help|--help|-h)
+                GUMDROP_HELP=true
+                shift
+                ;;
             quick)
                 export GUMDROP_QUICK=true
                 shift
+                GUMDROP_REMAINING_ARGS=("$@")
+                return 0
                 ;;
             *)
                 break
@@ -3689,14 +3759,42 @@ _gumdrop_parse_args() {
     GUMDROP_REMAINING_ARGS=("$@")
 }
 
+## Run a wizard menu callback. Only gumdrop functions may be invoked this way;
+## unknown names (including bash builtins such as `help`) are rejected.
+_gumdrop_dispatch_remaining() {
+    local cmd="${1:-}"
+    shift || true
+    if [[ -z "${cmd}" ]]; then
+        gumdrop_main
+        return
+    fi
+    case "${cmd}" in
+        help|--help|-h)
+            gumdrop_help
+            ;;
+        quick)
+            gumdrop_quick "$@"
+            ;;
+        *)
+            if [[ "${cmd}" =~ ^_?gumdrop_[A-Za-z0-9_]+$ ]] && declare -F "${cmd}" >/dev/null; then
+                "${cmd}" "$@"
+            else
+                fault "Unknown droplet command: ${cmd}. Run 'd droplet help' for usage."
+            fi
+            ;;
+    esac
+}
+
 ## Quick start (gumdrop_quick):
 source "${SCRIPT_DIR}/gumdrop_quick"
 
 ## Direct execution dispatch:
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     _gumdrop_parse_args "$@"
-    if [[ "${GUMDROP_QUICK:-}" == "true" ]]; then
-        gumdrop_quick
+    if [[ "${GUMDROP_HELP:-}" == "true" && "${GUMDROP_QUICK:-}" != "true" ]]; then
+        gumdrop_help
+    elif [[ "${GUMDROP_QUICK:-}" == "true" ]]; then
+        gumdrop_quick "${GUMDROP_REMAINING_ARGS[@]}"
     elif [[ "${GUMDROP_CREATE_PRESET:-}" == "true" ]]; then
         gumdrop_check_doctl
         gumdrop_create_preset
@@ -3707,7 +3805,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
         gumdrop_check_doctl
         gumdrop_spawn_preset
     elif [[ ${#GUMDROP_REMAINING_ARGS[@]} -gt 0 ]]; then
-        "${GUMDROP_REMAINING_ARGS[@]}"
+        _gumdrop_dispatch_remaining "${GUMDROP_REMAINING_ARGS[@]}"
     else
         gumdrop_main
     fi

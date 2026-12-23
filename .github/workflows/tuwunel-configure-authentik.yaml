@@ -1,0 +1,21 @@
+## configure-authentik must keep the Tuwunel OIDC client secret off
+## stdout and store it in the instance env file.
+
+name: tuwunel configure authentik
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  configure-authentik:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tuwunel Authentik client secret survives config
+        run: tuwunel/configure_authentik_test.sh

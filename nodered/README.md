@@ -3,6 +3,8 @@
 [Node-RED](https://nodered.org/) is a programming tool for wiring together
 hardware devices, APIs and online services in new and interesting ways.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ```
 make config
 ```

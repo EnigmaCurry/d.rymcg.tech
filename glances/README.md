@@ -9,6 +9,8 @@ different container management systems such as Docker, LXC. The information
 is presented in an easy to read dashboard and can also be used for remote
 monitoring of systems via a web interface or command line interface. 
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Warning
 
 This container uses the docker flag `network_mode: host`, which gives

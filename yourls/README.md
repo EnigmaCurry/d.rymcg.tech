@@ -4,6 +4,8 @@
 **URL** **S**hortener which includes detailed stats, analytics, plugins, and
 more.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Config
 
 ```
@@ -63,6 +65,17 @@ create shortened URLs, if you allow them to). You can create additional admin
 users by running `make add-admin-user`. You can also delete admin users by
 running `make delete-admin-user`, and you can list the existing admin users
 by running `make list-admin-users`.
+
+## Backups
+
+`backup-volume` runs a `backup-volume.archive-pre` command in the `mysql`
+container that writes `yourls.sql.gz` to the `yourls_mysql_dump` volume.
+Include that volume in `BACKUP_VOLUMES` and do **not** include the raw
+`yourls_mysql_data` volume. Restore with:
+
+```
+gunzip -c yourls.sql.gz | mysql -u root -p
+```
 
 ## Destroy
 

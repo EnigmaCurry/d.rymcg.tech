@@ -5,6 +5,8 @@ platform (a fork of HashiCorp Vault, API-compatible with the v1 API).
 It provides centralized secrets storage, dynamic credentials, and
 identity-based access.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 In this d.rymcg.tech deployment, OpenBao serves as:
 
 - **SSH Certificate Authority** — issues short-lived SSH certificates
@@ -169,12 +171,6 @@ The path structure is `sops/<deployment-repo>/<context>`, where
 AppRole policy to grant access only to its own keys
 (`sops/d2-admin/*`).
 
-In your Woodpecker pipeline, set `BAO_AGE_KEY_PATH` to the path
-used above (e.g., `sops/d2-admin/myserver-production`).
-
-The d.rymcg.tech container entrypoint will retrieve this key
-automatically when `BAO_ADDR` is set.
-
 ## AppRole Authentication and Woodpecker CI Secrets
 
 Each deployment repo gets its own policy, AppRole, and credentials.
@@ -210,6 +206,3 @@ d.rymcg.tech make openbao create-approle repo=d2-admin
 d.rymcg.tech make openbao get-role-id repo=d2-admin
 d.rymcg.tech make openbao generate-secret-id repo=d2-admin
 ```
-
-See the [Woodpecker templates](../woodpecker/templates/) for example
-pipeline configurations.

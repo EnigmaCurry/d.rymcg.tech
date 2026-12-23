@@ -3,6 +3,8 @@
 This configuration deploys a VPN client gateway to create private
 routes across subnets.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 If you have several network devices that all need access to the same
 WireGuard network, you don't need to install WireGuard clients on all
 of them. You can create one gateway, and then give those other devices

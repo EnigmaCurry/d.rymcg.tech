@@ -65,4 +65,11 @@ cat <<EOF > ${OVERRIDE}
 EOF
 ytt "${YTT_DATA_ARGS[@]}" < docker-compose.instance.yaml >> ${OVERRIDE}
 
+## App routers name strip-oauth2-cookie@file. If Traefik is already
+## running on this context, refuse to leave a missing middleware in
+## the override: reinstall Traefik first.
+if grep -q 'strip-oauth2-cookie@file' "${OVERRIDE}"; then
+    "${BIN}/check_traefik_strip_oauth2_cookie_file.sh"
+fi
+
 echo "Created docker-compose override: ${OVERRIDE}"

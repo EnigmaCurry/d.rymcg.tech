@@ -3,6 +3,8 @@
 [PhotoPrism®](https://hub.docker.com/r/photoprism/photoprism) is an
 AI-Powered Photos App for the Decentralized Web.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Config
 
 ```
@@ -44,6 +46,18 @@ to store it in `passwords.json`).
 Photoprism also has it's own authentication, and the initial password for
 the "admin" account (whatever you entered for `PHOTOPRISM_ADMIN_USER`)
 is "password". You should change this from within Photoprism.
+
+## Backups
+
+`backup-volume` runs a `backup-volume.archive-pre` command in the `mariadb`
+container that writes `photoprism.sql.gz` to the
+`photoprism_photoprism-mariadb-dump` volume. Include that volume in
+`BACKUP_VOLUMES` and do **not** include the raw
+`photoprism_photoprism-mariadb` volume. Restore with:
+
+```
+gunzip -c photoprism.sql.gz | mariadb -u root -p
+```
 
 ## Destroy
 

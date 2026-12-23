@@ -1,23 +1,54 @@
 #!/bin/bash
 
-## reconfigure_auth ENV_FILE VAR_PREFIX [CUSTOM_PROMPT] [ALLOWED_METHODS]
+## reconfigure_auth ENV_FILE VAR_PREFIX [CUSTOM_PROMPT] [ALLOWED_METHODS] [--require]
 ## Subsume all the authentication and authorization configurations in 1 script
 ## CUSTOM_PROMPT: optional custom prompt string (default: generic sentry auth prompt)
 ## ALLOWED_METHODS: optional comma-separated whitelist of auth methods (http,oauth,mtls)
 ##   If omitted, all methods supported by the .env file are available.
+## --require: omit the "No" option so an auth method must be chosen.
+##   http, oauth, and mtls stay available unless filtered by ALLOWED_METHODS.
+##   When none is configured yet, the default is the first enabled method.
+##   The flag may appear anywhere on the command line. Omitting it keeps the
+##   historical wizard: "No" is first, and it is the default when nothing is set.
 
 BIN=$(dirname ${BASH_SOURCE})
 source ${BIN}/funcs.sh
 set -eo pipefail
 
-ENV_FILE=$1
-VAR_PREFIX=$2
-CUSTOM_PROMPT=$3
-ALLOWED_METHODS=$4
+REQUIRE=false
+POSITIONAL=()
+for arg in "$@"; do
+    case "${arg}" in
+        --require)
+            REQUIRE=true
+            ;;
+        --*)
+            echo "Unknown option: ${arg}" >&2
+            echo "Usage: reconfigure_auth ENV_FILE VAR_PREFIX [CUSTOM_PROMPT] [ALLOWED_METHODS] [--require]" >&2
+            exit 1
+            ;;
+        *)
+            POSITIONAL+=("${arg}")
+            ;;
+    esac
+done
+
+ENV_FILE=${POSITIONAL[0]:-}
+VAR_PREFIX=${POSITIONAL[1]:-}
+CUSTOM_PROMPT=${POSITIONAL[2]:-}
+ALLOWED_METHODS=${POSITIONAL[3]:-}
 export __D_RY_CONFIG_ENTRY=reconfigure_auth
 
-prompt="${CUSTOM_PROMPT:-Do you want to enable sentry authorization in front of this app (effectively making the entire site private)?}"
-options=("No")
+if [[ -z "${ENV_FILE}" || -z "${VAR_PREFIX}" ]]; then
+    echo "Usage: reconfigure_auth ENV_FILE VAR_PREFIX [CUSTOM_PROMPT] [ALLOWED_METHODS] [--require]" >&2
+    exit 1
+fi
+
+if [[ "${REQUIRE}" == "true" ]]; then
+    prompt="${CUSTOM_PROMPT:-Choose a sentry authorization method. One is required; this app will not be left open.}"
+else
+    prompt="${CUSTOM_PROMPT:-Do you want to enable sentry authorization in front of this app (effectively making the entire site private)?}"
+fi
 ## Set default based on current auth settings in ENV_FILE
 
 DISABLE_HTTP=false
@@ -69,6 +100,11 @@ unset_mtls_auth() {
 }
 
 
+options=()
+## "No" stays the first choice for every existing caller. --require drops it.
+if [[ "${REQUIRE}" != "true" ]]; then
+    options+=("No")
+fi
 if [[ "${DISABLE_HTTP}" == "false" ]]; then
     options+=("Yes, with HTTP Basic Authentication")
 fi
@@ -79,6 +115,16 @@ if [[ "${DISABLE_MTLS}" == "false" ]]; then
     options+=("Yes, with Mutual TLS (mTLS)")
 fi
 
+if [[ ${#options[@]} -eq 0 ]]; then
+    echo "Error: no authentication methods are available for ${VAR_PREFIX}." >&2
+    if [[ "${REQUIRE}" == "true" ]]; then
+        echo "Authentication is required (--require), but every method is disabled or missing from ${ENV_FILE}." >&2
+    fi
+    exit 1
+fi
+
+## First option is the default until a configured method overrides it.
+## Without --require that is "No". With --require it is the first enabled method.
 default="${options[0]}"
 if [[ -n "${http_auth}" ]]; then
     for opt in "${options[@]}"; do [[ "$opt" == *HTTP* ]] && default="$opt" && break; done

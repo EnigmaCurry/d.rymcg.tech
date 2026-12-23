@@ -4,6 +4,8 @@
 This is a hardened configuration that uses Mutual TLS with
 [Step-CA](../step-ca) and per-context ACL.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 Example use cases:
 
  * Use it in combination with [node-red](../nodered) to create easy task

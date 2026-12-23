@@ -7,6 +7,8 @@ with minimal coding effort. It offers features like text inputs, image
 uploads, data tables, and real-time feedback outputs, allowing users
 to interactively explore ML models in their web browsers.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 This configuration includes the following prebuilt apps:
 
  * [hello](gradio/hello) - a simple greeting app.

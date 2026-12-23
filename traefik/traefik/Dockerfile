@@ -28,6 +28,9 @@ RUN git clone https://${CERT_AUTH_MODULE}.git /plugins-local/src/github.com/fame
       --depth 1 --single-branch --branch ${CERT_AUTH_GIT_BRANCH}
 RUN git clone https://${MTLS_HEADER_MODULE}.git /plugins-local/src/github.com/pnxs/traefik-plugin-mtls-header \
       --depth 1 --single-branch --branch ${MTLS_HEADER_GIT_BRANCH}
+## Vendored in this repository so Traefik can load it offline, with no
+## catalog download at startup. COPY happens before the module-name check.
+COPY plugins/strip-oauth2-cookie /plugins-local/src/github.com/enigmacurry/traefik-plugin-strip-oauth2-cookie
 ## Validate each cloned plugin matches the module name that traefik expects.
 ## The directory name under /plugins-local/src must equal the module declared
 ## in go.mod, the .traefik.yml import must start with that module name, and

@@ -53,7 +53,7 @@ if [[ "${#missing_in_dist}" != "0" ]]; then
     for var in "${missing_in_dist[@]}"; do
         echo "${var}"
     done
-    if ${BIN}/confirm no "Would you like to automatically remove these variables from ${ENV_FILE}? (Note: this only removes the variables, it may still leave old/invalid comments in your .env file)" "?"; then
+    if ${BIN}/confirm no "Would you like to automatically remove these variables from ${ENV_FILE}? (Note: this only removes the variables, it may still leave old/invalid comments in your .env file)"; then
         tmpfile=$(mktemp)
         for var in "${missing_in_dist[@]}"; do
             grep -v -P "^${var}=.*" "${ENV_FILE}" > ${tmpfile}

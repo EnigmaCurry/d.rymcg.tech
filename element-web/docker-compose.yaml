@@ -1,0 +1,38 @@
+services:
+  element-web:
+    environment:
+      - TZ=${DEFAULT_TIMEZONE:-Etc/UTC}
+      # The official image defaults to port 80. The process runs as the
+      # unprivileged nginx user, so listen on 8080 and drop capabilities.
+      - ELEMENT_WEB_PORT=8080
+      # The image ignores these values. They are present so Compose
+      # recreates the container when config.json inputs change: a Compose
+      # config content update alone does not recreate the service.
+      - ELEMENT_WEB_HOMESERVER_BASE_URL=${ELEMENT_WEB_HOMESERVER_BASE_URL}
+      - ELEMENT_WEB_HOMESERVER_SERVER_NAME=${ELEMENT_WEB_HOMESERVER_SERVER_NAME}
+      - ELEMENT_WEB_DISABLE_CUSTOM_URLS=${ELEMENT_WEB_DISABLE_CUSTOM_URLS}
+      - ELEMENT_WEB_DISABLE_GUESTS=${ELEMENT_WEB_DISABLE_GUESTS}
+      - ELEMENT_WEB_DISABLE_3PID_LOGIN=${ELEMENT_WEB_DISABLE_3PID_LOGIN}
+      - ELEMENT_WEB_BRAND=${ELEMENT_WEB_BRAND}
+    image: ${ELEMENT_WEB_IMAGE}
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    sysctls:
+      - net.ipv4.ip_unprivileged_port_start=1024
+    volumes:
+      - ${HOST_ZONEINFO:-/usr/share/zoneinfo}:/usr/share/zoneinfo:ro
+    configs:
+      # Delivered as a Compose config so the file exists on a remote
+      # ssh:// Docker host. A workstation bind mount would not.
+      - source: element_web_config
+        target: /app/config.json
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:8080/config.json"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    labels: []

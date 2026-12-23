@@ -5,7 +5,7 @@
 
 d.rymcg.tech is a collection of open-source Docker Compose projects
 and command line tools to manage your remote Docker services from your
-workstation.
+workstation or by an agent.
 
 ## Features
 
@@ -14,7 +14,7 @@ workstation.
    * A public server in the cloud (DigitalOcean droplet, AWS EC2, etc.).
      `d droplet quick` builds a DigitalOcean droplet with DNS, Traefik
      and a wildcard TLS certificate in one step
-     ([DIGITALOCEAN_DRT.md](DIGITALOCEAN_DRT.md)).
+     ([DIGITALOCEAN.md](DIGITALOCEAN.md)).
    * A public server running at home via direct port forwarding from your
      internet router.
    * A private server (at home or in the cloud) that requires a VPN to connect
@@ -34,15 +34,14 @@ workstation.
      control several servers.
    * The server's only job is to build and run the Docker containers
      that your workstation tells it how to.
-   * The workstation can itself be an ephemeral container
-     ([drt](WORKSTATION_CONTAINER.md)): each context's configuration
-     is a single encrypted file, decrypted only for the session and
-     saved back when you exit.
 
  * All configuration is sourced from environment variables written in
    `.env` files on your workstation. Each service deployment has a
    separate `.env_{CONTEXT}_{INSTANCE}` file (per project directory,
-   per docker context, per instance).
+   per docker context, per instance). Set `DRT_ENV_DIR` to keep the
+   root `.env_{CONTEXT}` file, the per-project env files, and the
+   generated compose overrides in that directory instead of in the
+   clone. See [AGENTS.md](AGENTS.md).
 
  * Every sub-project has a `Makefile`, with common targets, to wrap
    all Docker commands and administrative functions for that project,
@@ -116,7 +115,6 @@ Follow these topical guides to get started:
  
    * [WORKSTATION_LINUX.md](WORKSTATION_LINUX.md) - setup your workstation on Linux.
    * [WORKSTATION_WSL.md](WORKSTATION_WSL.md) - setup your workstation on Windows (WSL).
-   * [WORKSTATION_CONTAINER.md](WORKSTATION_CONTAINER.md) - setup your workstation in an ephemeral container encrypted at rest (Also see [DIGITALOCEAN_DRT.md](DIGITALOCEAN_DRT.md) for quick start).
  
 * Create a Docker server and configure the firewall:
  
@@ -138,6 +136,14 @@ Follow these topical guides to get started:
  * [RCLONE.md](RCLONE.md) - create Docker volumes on top of remote/cloud storage (S3, SFTP, Dropbox, etc.)
  * [ARCHIVE.md](ARCHIVE.md) - how to archive and restore all Docker images offline.
  * [_e2e/README.md](_e2e/README.md) - automated end-to-end test / installer that provisions a DigitalOcean droplet and installs the full stack (or just a workstation).
+ * [_scripts/drtctl/README.md](_scripts/drtctl/README.md) - non-interactive helper for a server that keeps the repo and `.env` files on the host (the same sworkstation model as `_e2e`). DigitalOcean is the first provider. Assistant instructions: [DRTCTL_AGENT.md](DRTCTL_AGENT.md). A shell-capable assistant can set up a new server from this prompt:
+
+   > Read https://raw.githubusercontent.com/EnigmaCurry/d.rymcg.tech/master/DRTCTL_AGENT.md and set up a new d.rymcg.tech server for you to manage as my agent.
+
+ * [AGENTS.md](AGENTS.md) - an assistant's own workstation: clone the repo, keep `.env` files outside the clone with `DRT_ENV_DIR`, and install Traefik and whoami. A shell-capable assistant can start from this prompt:
+
+   > Read https://raw.githubusercontent.com/EnigmaCurry/d.rymcg.tech/master/AGENTS.md and set up d.rymcg.tech on your own workstation, with your own SSH Docker context, keeping the `.env` files outside the clone.
+
  * [LICENSE.txt](LICENSE.txt) - the license for this project.
  * [Portable Docker: Build and Deploy Anywhere with WireGuard Tunneling](https://book.rymcg.tech/portable-docker/index.html) - a book about running a public Docker server at home, or while roaming, behind restrictive NAT routers, with the help from a public wireguard sentry server running in the cloud.
 
@@ -166,11 +172,16 @@ Install these core services as needed:
 * [oauth2-proxy](oauth2-proxy#readme)
   * A Traefik OIDC forward-auth middleware backed by
     [oauth2-proxy](https://github.com/oauth2-proxy/oauth2-proxy).
-  * Required if you want OAuth2/OIDC authentication. You'll combine
-    this with your Forgejo instance (or another external OIDC
-    provider) to add authentication to any of your apps.
+  * Required if you want OAuth2/OIDC authentication. The default
+    provider is Authentik. The wizard also accepts another OIDC issuer.
   * Must be installed on every server that you want to enforce OAuth
-    on (but they could all share a single external Forgejo instance).
+    on (one Authentik instance on that server is enough).
+* [Authentik](authentik#readme)
+  * The OIDC identity provider for oauth2-proxy and for Forgejo login
+    (PostgreSQL, one instance per server).
+  * Forgejo's own OAuth2 applications stay available for apps that
+    talk to Forgejo directly, such as Woodpecker. See
+    [issue #800](https://github.com/EnigmaCurry/d.rymcg.tech/issues/800).
 * [Step-CA](step-ca) 
   * A self-hosted Certificate Authority (CA).
   * Provides ACME services for automatic TLS certficate creation.
@@ -196,6 +207,7 @@ Install these applications at your preference:
 * [Baikal](baikal#readme) - a lightweight CalDAV+CardDAV server
 * [Bitmagnet](bitmagnet#readme) - a BitTorrent indexer, DHT crawler, content classifier, and
 torrent search engine
+* [Bifrost](bifrost#readme) - an LLM gateway that issues expiring, token-capped API keys in front of llama.cpp and vLLM
 * [Caddy](caddy#readme) - an HTTP server (optional experimental TLS passthrough)
 * [CalcPad](calcpad#readme) - a different take on the caculator
 * [Calibre](calibre#readme) - an ebook manager
@@ -207,12 +219,14 @@ torrent search engine
 * [Datetime](datetime#readme) - a time viewing and conversion tool
 * [DOH-server](doh-server#readme) - a DNS-over-HTTPs proxy resolver
 * [Ejabberd](ejabberd#readme) - an XMPP (Jabber) server
+* [Element Web](element-web#readme) - the official Matrix web client
 * [Excalidraw](excalidraw#readme) - a diagrammer/whiteboard
 * [Filebrowser](filebrowser#readme) - a web based file manager
 * [Firefox](firefox#readme) - a web browser embedded in a web page
 * [FreshRSS](freshrss#readme) - an RSS reader / proxy
 * [Glances](glances#readme) - a cross-platform system monitoring tool
 * [Gradio](gradio#readme) - a configurable web interface for machine learning 
+* [Grimoire](grimoire#readme) - a local-first bookmark manager with search and optional AI
 * [Grocy](grocy#readme) - a grocery & household management/chore solution
 * [Homelable](homelable#readme) - a network scanner and homelab topology mapper
 * [Homepage](homepage#readme) - a dashboard for all your apps
@@ -230,6 +244,7 @@ torrent search engine
 * [llama.cpp](llama-cpp#readme) - an LLM inference engine with an OpenAI-compatible API for serving GGUF models
 * [Matterbridge](matterbridge#readme) - a chat room bridge (IRC, Matrix, XMPP, etc)
 * [Maubot](maubot#readme) - a matrix Bot
+* [MCP Bridge](mcp-bridge#readme) - a public browser MCP bridge: a static page registers tools and a remote agent calls them
 * [Minio](minio#readme) - an S3 storage server
 * [Mopidy](mopidy#readme) - a streaming music server built with MPD and Snapcast
 * [Mosquitto](mosquitto#readme) - an MQTT server
@@ -246,6 +261,7 @@ torrent search engine
 * [Photoprism](photoprism#readme) - a photo gallery and manager
 * [Piwigo](piwigo#readme) - a photo gallery and manager
 * [Plausible](plausible#readme) - a privacy friendly web visitor analytics engine
+* [plMail](pl-mail#readme) - a self-hosted, Gmail-style mail client
 * [PostgreSQL](postgresql#readme) - a database server configured with mutual TLS authentication for public networks
 * [PrivateBin](privatebin#readme) - a minimal, encrypted, zero-knowledge, pastebin
 * [Prometheus](prometheus#readme) - a systems monitoring and alerting toolkit (+ node-exporter + cAdvisor + Grafana)
@@ -256,7 +272,6 @@ torrent search engine
 * [S3-proxy](s3-proxy#readme) - an HTTP directory index for S3 backend
 * [SearXNG](searxng#readme) - a privacy-respecting, hackable metasearch engine
 * [SFTP](sftp#readme) - a secure file server
-* [Shaarli](shaarli#readme) - a bookmark manager
 * [Smokeping](smokeping#readme) - a network latency measurement tool
 * [Soju](soju#readme) - an IRC bouncer
 * [Speedtest Tracker](speedtest-tracker#readme) - a network performance monitor
@@ -266,6 +281,7 @@ torrent search engine
 * [Thttpd](thttpd#readme) - a tiny/turbo/throttling HTTP server for serving static files
 * [Tor](tor#readme) - a proxy for hosting hidden services on the Tor network
 * [Trilium](trilium#readme) - a note-taking/knowledge base application
+* [Tuwunel](tuwunel#readme) - a Matrix homeserver
 * [Uptime-Kuma](uptime-kuma#readme) - a system uptime monitoring service and status page
 * [Vaultwarden](vaultwarden#readme) - a bitwarden compatible password manager written in Rust (formerly bitwarden_rs)
 * [vLLM](vllm#readme) - an LLM inference engine with an OpenAI-compatible API
@@ -275,5 +291,4 @@ torrent search engine
 * [WireGuard-Gateway](wireguard-gateway) - a VPN client config that acts as a gateway node for your LAN.
 * [Woodpecker](woodpecker#readme) - a CI/CD engine
 * [Wordpress](wordpress#readme) - a ubiquitous blogging / CMS platform, with a plugin to build a static HTML site snapshot
-* [XBrowserSync](xbs#readme) - a bookmark manager
 * [YOURLS](yourls#readme) - a URL shortener

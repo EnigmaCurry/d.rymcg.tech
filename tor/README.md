@@ -4,6 +4,8 @@
 to improve the privacy and security of the Internet. This particular
 configuration is designed for deploying Tor hidden services.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 To access your hidden services, you need a Tor client. The
 [Tor Browser](https://www.torproject.org/download/) can browse hidden
 websites directly, and it also provides a SOCKS proxy on

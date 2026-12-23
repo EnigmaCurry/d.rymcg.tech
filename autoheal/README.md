@@ -14,6 +14,8 @@ socket, and so it receives health notices for all containers, and can
 automatically restart those that are unhealthy, based upon
 configuration applied in those container's Docker labels.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Setup
 
 ```

@@ -5,6 +5,8 @@ collaboration suite: pads, sheets, documents, presentations, forms,
 whiteboards, kanbans, polls, and more. All content is end-to-end 
 encrypted; the server only ever stores ciphertext.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Two domains: main + sandbox
 
 CryptPad is designed to serve its content over two domains. Account

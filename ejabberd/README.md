@@ -3,6 +3,8 @@
 [ejabberd](https://github.com/processone/ejabberd) is an XMPP server written in
 erlang.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 Since Traefik does not understand the XMPP protocol, TLS must be handled by the
 service container (ejabberd) directly. In this configuration, Traefik forwards
 raw TCP port 5222 to the container, and ejabberd handles TLS itself via

@@ -37,11 +37,23 @@ config-hook:
 	@echo
 	@ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} LLAMA_MODELS_MAX "Enter the maximum number of models loaded simultaneously (LRU eviction, 0 for unlimited, default 4)." 4
 	@echo
-	@${BIN}/confirm $$(test -n "$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_API_TOKEN)" && echo yes || echo no) "Do you want to require an API token to access this service" "?" && ( \
-	    ${BIN}/reconfigure_password ${ENV_FILE} LLAMA_API_TOKEN 45 \
+	@ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} LLAMA_MEM_LIMIT "Enter the maximum memory to be used by the Docker container (e.g., 32g), or leave blank for no limit."
+	@echo
+	@ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} LLAMA_MEMSWAP_LIMIT "Enter the maximum memory + swap the container may use before it gets OOM-killed (e.g., 32g), or leave blank for no limit."
+	@echo
+	@${BIN}/confirm $$([[ "$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_PUBLIC_ROUTE)" == "false" ]] && echo no || echo yes) "Publish llama.cpp through Traefik (no hides the web UI and the API)" "?" && ( \
+	    ${BIN}/reconfigure ${ENV_FILE} LLAMA_PUBLIC_ROUTE=true \
 	) || ( \
-	    ${BIN}/reconfigure ${ENV_FILE} "LLAMA_API_TOKEN=" \
+	    ${BIN}/reconfigure ${ENV_FILE} LLAMA_PUBLIC_ROUTE=false \
 	)
+	@echo
+	@echo "llama.cpp always requires LLAMA_API_TOKEN. An existing token is kept."
+	@${BIN}/reconfigure_password ${ENV_FILE} LLAMA_API_TOKEN 45
+	@echo
+	@echo "To put Bifrost in front of this server, join a shared Docker network and set LLAMA_PUBLIC_ROUTE=false."
+	@echo "Copy LLAMA_API_TOKEN into BIFROST_LLAMA_API_TOKEN."
+	@ALLOW_BLANK=1 ${BIN}/reconfigure_ask ${ENV_FILE} LLAMA_BACKEND_NETWORK "Enter an external Docker network to join (for example llm-backends), or leave blank"
+	@${BIN}/reconfigure_ask ${ENV_FILE} LLAMA_BACKEND_ALIAS "Enter the DNS alias for this backend on that network" llama
 	@echo
 
 .PHONY: override-hook
@@ -56,36 +68,56 @@ override-hook:
 ####                         # (this hardcodes the string into docker-compose.override.yaml)
 ####   name=@VARIABLE_NAME   # sets the template 'name' field to the literal string '${VARIABLE_NAME}'
 ####                         # (used for regular docker-compose expansion of env vars by name.)
-	@${BIN}/docker_compose_override ${ENV_FILE} project=:llama instance=@LLAMA_INSTANCE traefik_host=@LLAMA_TRAEFIK_HOST http_auth=LLAMA_HTTP_AUTH http_auth_var=@LLAMA_HTTP_AUTH ip_sourcerange=@LLAMA_IP_SOURCERANGE oauth2=LLAMA_OAUTH2 authorized_group=LLAMA_OAUTH2_AUTHORIZED_GROUP enable_mtls_auth=LLAMA_MTLS_AUTH mtls_authorized_certs=LLAMA_MTLS_AUTHORIZED_CERTS models_host_path=LLAMA_MODELS_HOST_PATH compose_profile=LLAMA_DOCKER_COMPOSE_PROFILES api_token=LLAMA_API_TOKEN server_port=LLAMA_SERVER_PORT initial_model=LLAMA_INITIAL_MODEL n_gpu_layers=LLAMA_N_GPU_LAYERS context_length=LLAMA_CONTEXT_LENGTH image_variant=LLAMA_IMAGE_VARIANT models_max=LLAMA_MODELS_MAX models_preset_enabled=LLAMA_MODELS_PRESET_ENABLED jinja=LLAMA_JINJA tools=LLAMA_TOOLS sleep_idle_seconds=LLAMA_SLEEP_IDLE_SECONDS parallel=LLAMA_PARALLEL ubatch_size=LLAMA_UBATCH_SIZE traefik_entrypoint=LLAMA_TRAEFIK_ENTRYPOINT
+	@${BIN}/docker_compose_override ${ENV_FILE} project=:llama instance=@LLAMA_INSTANCE traefik_host=@LLAMA_TRAEFIK_HOST http_auth=LLAMA_HTTP_AUTH http_auth_var=@LLAMA_HTTP_AUTH ip_sourcerange=@LLAMA_IP_SOURCERANGE oauth2=LLAMA_OAUTH2 authorized_group=LLAMA_OAUTH2_AUTHORIZED_GROUP enable_mtls_auth=LLAMA_MTLS_AUTH mtls_authorized_certs=LLAMA_MTLS_AUTHORIZED_CERTS models_host_path=LLAMA_MODELS_HOST_PATH compose_profile=LLAMA_DOCKER_COMPOSE_PROFILES api_token=LLAMA_API_TOKEN server_port=LLAMA_SERVER_PORT initial_model=LLAMA_INITIAL_MODEL n_gpu_layers=LLAMA_N_GPU_LAYERS context_length=LLAMA_CONTEXT_LENGTH image_variant=LLAMA_IMAGE_VARIANT models_max=LLAMA_MODELS_MAX models_preset_enabled=LLAMA_MODELS_PRESET_ENABLED jinja=LLAMA_JINJA tools=LLAMA_TOOLS sleep_idle_seconds=LLAMA_SLEEP_IDLE_SECONDS parallel=LLAMA_PARALLEL ubatch_size=LLAMA_UBATCH_SIZE traefik_entrypoint=LLAMA_TRAEFIK_ENTRYPOINT public_route=LLAMA_PUBLIC_ROUTE backend_network=LLAMA_BACKEND_NETWORK backend_alias=LLAMA_BACKEND_ALIAS
 
 .PHONY: shell
 shell:
 	@make --no-print-directory docker-compose-shell SERVICE=llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES)
 
 .PHONY: add-models # Download models from HuggingFace or direct URLs and add them to llama.cpp
+add-models: export LLAMA_HF_TOKEN := $(shell ${BIN}/dotenv -f ${ENV_FILE} get LLAMA_HF_TOKEN 2>/dev/null)
 add-models:
-	@${ROOT_DIR}/llama-cpp/llama-add-models llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES) $$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_HF_TOKEN) ${ENV_FILE}
+	@${ROOT_DIR}/llama-cpp/llama-add-models llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES) ${ENV_FILE} $(ARGS)
 
 .PHONY: list-models # List all models in /models/
 list-models:
 	@${ROOT_DIR}/llama-cpp/llama-list-models llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES) ${ENV_FILE}
 
-.PHONY: list-models-json # List all models llama.cpp has detected and their configs (JSON output)
+.PHONY: organize-models # Move flat models into per-model subdirectories and update models.ini
+organize-models:
+	@${ROOT_DIR}/llama-cpp/llama-organize-models llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES) ${ENV_FILE} $(ARGS)
+
+.PHONY: list-models-json # List models in /models/ as JSON (same inventory as list-models)
 list-models-json:
 	@${ROOT_DIR}/llama-cpp/llama-list-models --json llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES) ${ENV_FILE}
 
 .PHONY: delete-models # Delete selected models from /models/
 delete-models:
-	@${ROOT_DIR}/llama-cpp/llama-delete-models llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES) ${ENV_FILE}
+	@${ROOT_DIR}/llama-cpp/llama-delete-models llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES) ${ENV_FILE} $(ARGS)
 
 .PHONY: manage-model-configs # Edit per-model INI configuration in models.ini
 manage-model-configs:
-	@${ROOT_DIR}/llama-cpp/llama-manage-model-configs llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES) ${ENV_FILE}
+	@${ROOT_DIR}/llama-cpp/llama-manage-model-configs llama-$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_DOCKER_COMPOSE_PROFILES) ${ENV_FILE} $(ARGS)
 
 .PHONY: install-hook
 install-hook:
 	@echo
 
+.PHONY: check-private-token # Refuse to install when LLAMA_API_TOKEN is empty
+check-private-token:
+	@token="$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_API_TOKEN 2>/dev/null || true)"; \
+	if [[ -z "$$token" ]]; then \
+		echo "LLAMA_API_TOKEN is empty. Run make config (it generates one and keeps an existing token), or: make reconfigure var=LLAMA_API_TOKEN=..." >&2; \
+		exit 1; \
+	fi
+
+.PHONY: ensure-network # Create LLAMA_BACKEND_NETWORK when it is set and missing
+ensure-network:
+	@name="$$(${BIN}/dotenv -f ${ENV_FILE} get LLAMA_BACKEND_NETWORK 2>/dev/null || true)"; \
+	if [[ -n "$$name" ]]; then \
+		docker network inspect "$$name" >/dev/null 2>&1 || docker network create "$$name" >/dev/null; \
+		echo "Docker network $$name is present"; \
+	fi
+
 .PHONY: install-hook-pre
-install-hook-pre:
-	@echo
+install-hook-pre: check-private-token ensure-network

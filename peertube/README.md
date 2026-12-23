@@ -4,6 +4,8 @@
 and federated video platform developed as an alternative to other platforms
 that centralize our data and attention, such as YouTube, Dailymotion or Vimeo.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 Peertube is a video streaming service, and while you don't need super beefy
 hardware to run it, you do want hardware that can handle it. Read Peertube's
 hardware recommendations [here](https://joinpeertube.org/faq#should-i-have-a-big-server-to-run-peertube).
@@ -78,6 +80,17 @@ make open
 This will automatically open the page in your web browser, and will
 prefill the HTTP Basic Authentication password if you enabled it
 (and chose to store it in `passwords.json`).
+
+## Backups
+
+`backup-volume` runs a `backup-volume.archive-pre` command in the
+`postgres` container that writes `peertube.dump` and `globals.sql` to the
+`peertube_postgres_dump` volume. Include `peertube_postgres_dump` in
+`BACKUP_VOLUMES` and do **not** include the raw `peertube_postgres`
+volume. Restore with `psql -f globals.sql` followed by
+`pg_restore -Fc -d peertube peertube.dump`. Restore into a new, empty
+database: `pg_restore` into an existing one reports duplicate-object errors
+(add `--clean --if-exists` to overwrite).
 
 ## Destroy
 

@@ -3,6 +3,8 @@
 [Commentario](https://gitlab.com/comentario/comentario) is a comment
 platform for your websites.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Config
 
 ```
@@ -80,3 +82,14 @@ comentario-comments .comentario-root * {
 </style>
 
 ```
+
+## Backups
+
+`backup-volume` runs a `backup-volume.archive-pre` command in the `postgres`
+container that writes `commentario.dump` and `globals.sql` to the
+`commentario_database_dump` volume. Include `commentario_database_dump` in
+`BACKUP_VOLUMES` and do **not** include the raw `commentario_database` volume.
+Restore with `psql -f globals.sql` followed by
+`pg_restore -Fc -d <db> commentario.dump`. Restore into a new, empty
+database: `pg_restore` into an existing one reports duplicate-object errors
+(add `--clean --if-exists` to overwrite).

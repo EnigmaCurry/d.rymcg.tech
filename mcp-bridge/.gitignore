@@ -1,0 +1,6 @@
+.env_*
+docker-compose.override*.yaml
+client/node_modules
+client/dist
+*.exe
+/mcp-bridge

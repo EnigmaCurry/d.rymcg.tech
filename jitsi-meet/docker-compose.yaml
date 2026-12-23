@@ -35,6 +35,7 @@ services:
             - "traefik.enable=true"
             - "traefik.http.routers.jitsi-meet.rule=Host(`${JITSIMEET_TRAEFIK_HOST}`)"
             - "traefik.http.routers.jitsi-meet.entrypoints=websecure"
+            - "traefik.http.routers.jitsi-meet.middlewares=strip-oauth2-cookie@file"
         environment:
             - AMPLITUDE_ID
             - ANALYTICS_SCRIPT_URLS

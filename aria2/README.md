@@ -3,6 +3,8 @@
 [Aria2](https://aria2.github.io/) is a multi-protocol downloader tool
 for HTTP, FTP, SFTP, BitTorrent, and Metalink URLs.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 [WebUI-Aria2](https://github.com/ziahamza/webui-aria2) is a web app
 frontend for the Aria2 JSON RPC interface.
 

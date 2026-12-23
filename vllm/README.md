@@ -3,9 +3,7 @@
 [vLLM](https://github.com/vllm-project/vllm) is a high-throughput LLM
 inference engine with an OpenAI-compatible API server.
 
-This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech)
-project. If you are new to d.rymcg.tech, make sure to read the
-[main README.md](../README.md) first.
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
 
 ## Config
 
@@ -30,13 +28,36 @@ By default vLLM uses the pre-built
 You can set `VLLM_IMAGE` during configuration to use a different
 image or tag.
 
-### Authentication and Authorization
+### Access
 
-You may add an API token to secure your service by setting
-`VLLM_API_TOKEN` in the `.env_{CONTEXT}_{INSTANCE}` file.
+Two checks control who can call vLLM. `VLLM_IP_SOURCERANGE` limits
+which source addresses Traefik accepts on the public route.
+`VLLM_API_TOKEN` is required on every request: vLLM starts with
+`--api-key`, so a caller sends `Authorization: Bearer <token>`. That
+includes a container on the Docker network, such as Bifrost. While
+the public route is on, Traefik matches that same header, and a
+request without it does not reach vLLM.
 
-See [AUTH.md](../AUTH.md) for information on adding external
-authentication on top of your app.
+`make config` generates a token when `VLLM_API_TOKEN` is empty and
+keeps one that is already set. `make install` stops until it is set.
+An existing install with a blank token stops on the next `make
+install`. Run `make config`, or `make reconfigure
+var=VLLM_API_TOKEN=...`, then `make install` again.
+
+### Gateway lockdown
+
+`VLLM_PUBLIC_ROUTE` defaults to `true`. Blank counts as true and keeps
+the Traefik router. `false`, `0`, or `no` removes every Traefik label
+for this service. The API token is required either way.
+
+`VLLM_BACKEND_NETWORK` joins an extra Docker network. `make install`
+creates it when the name is set. The container keeps its own compose
+network, so Traefik can still reach it while the public route is on.
+`VLLM_BACKEND_ALIAS` (default `vllm`) is the DNS name on the extra
+network, and only there. Point [Bifrost](../bifrost#readme) at `http://vllm:8000`. `make config`
+in bifrost copies `VLLM_API_TOKEN` into that backend's record.
+`--api-key` checks that token on every
+request. Traefik checks it as well while the public route is on.
 
 ### HuggingFace Token
 
@@ -91,6 +112,28 @@ caching, which can speed up repeated prompts with shared prefixes.
 
 Set `VLLM_TENSOR_PARALLEL_SIZE` to split a model across multiple
 GPUs. The default is 1 (single GPU).
+
+### GPU Memory Utilization
+
+`VLLM_GPU_MEMORY_UTILIZATION` sets the fraction of total GPU memory
+vLLM reserves for weights and KV cache (vLLM default `0.9`). vLLM
+refuses to start if that much memory isn't free, so lower it when
+other containers (ComfyUI, etc.) share the GPU.
+
+### Max Concurrent Sequences
+
+`VLLM_MAX_NUM_SEQS` caps how many requests are batched together
+(`--max-num-seqs`). Lowering it shrinks warmup and activation memory,
+which can free enough KV cache to fit a very long `VLLM_MAX_MODEL_LEN`.
+
+### Speculative Decoding
+
+Set `VLLM_SPECULATIVE_CONFIG` to compact JSON for `--speculative-config`.
+For example, Inkling-2-Mini ships a DSpark drafter in its checkpoint:
+
+```
+VLLM_SPECULATIVE_CONFIG={"method":"dspark","num_speculative_tokens":7,"draft_sample_method":"probabilistic"}
+```
 
 ## Install
 
@@ -156,8 +199,7 @@ ANTHROPIC_DEFAULT_HAIKU_MODEL=qwen3 \
 claude
 ```
 
-If you configured `VLLM_API_TOKEN`, use that value for
-`ANTHROPIC_API_KEY` instead of `xxxxxxx`.
+Use `VLLM_API_TOKEN` for `ANTHROPIC_API_KEY` instead of `xxxxxxx`.
 
 You can add these variables to your shell profile or to
 `~/.claude/settings.json` for convenience.

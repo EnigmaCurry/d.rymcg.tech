@@ -6,6 +6,8 @@ containers on the same host and have them join this same Docker
 network, routing all traffic through this instance. A multi-layered
 kill switch has been implemented to prevent traffic leakage.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Config
 ### Gather your VPN client config
 

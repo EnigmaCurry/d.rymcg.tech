@@ -18,7 +18,7 @@ let
 in
 {
   environment.systemPackages = with pkgs; [
-    # === d.rymcg.tech REQUIRED_COMMANDS (agent_readiness.py:359-362) ===
+    # Workstation commands. See WORKSTATION_LINUX.md and `make check-deps`.
     bashInteractive   # bash
     gnumake           # make
     git               # git

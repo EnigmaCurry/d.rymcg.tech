@@ -49,4 +49,4 @@ services:
       - "traefik.http.routers.icecast-${ICECAST_INSTANCE:-default}.rule=Host(`${ICECAST_TRAEFIK_HOST}`)"
       - "traefik.http.routers.icecast-${ICECAST_INSTANCE:-default}.entrypoints=websecure"
       - "traefik.http.middlewares.icecast-${ICECAST_INSTANCE:-default}-whitelist.ipallowlist.sourcerange=${ICECAST_IP_SOURCERANGE}"
-      - "traefik.http.routers.icecast-${ICECAST_INSTANCE:-default}.middlewares=icecast-${ICECAST_INSTANCE:-default}-whitelist"
+      - "traefik.http.routers.icecast-${ICECAST_INSTANCE:-default}.middlewares=icecast-${ICECAST_INSTANCE:-default}-whitelist,strip-oauth2-cookie@file"

@@ -1,0 +1,33 @@
+#@ load("@ytt:data", "data")
+#! Always define this middleware so app routers can attach
+#! strip-oauth2-cookie@file without reading TRAEFIK_PLUGINS.
+#! Plugins on: strip the oauth2-proxy session cookie.
+#! Plugins off: a no-op headers middleware, so the reference still loads.
+#!
+#! The probe router always references the middleware, including on the
+#! first Traefik install before any app router does. Traefik then
+#! evaluates the middleware at startup, and a failed plugin load shows
+#! up on the localhost-only traefik entrypoint.
+http:
+  routers:
+    strip-oauth2-cookie-probe:
+      entryPoints:
+        - traefik
+      rule: Path(`/strip-oauth2-cookie-probe`)
+      service: ping@internal
+      middlewares:
+        - strip-oauth2-cookie@file
+  middlewares:
+    strip-oauth2-cookie:
+      #@ if data.values.plugins == "true":
+      plugin:
+        stripoauth2cookie:
+          cookieName: #@ data.values.strip_oauth2_cookie_name
+      #@ else:
+      headers:
+        customRequestHeaders:
+          #! Empty value deletes this header if a client sent it, and
+          #! otherwise leaves the request unchanged. Traefik rejects an
+          #! empty customRequestHeaders map.
+          X-Drt-Strip-Oauth2-Cookie: ""
+      #@ end

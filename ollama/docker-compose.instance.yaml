@@ -45,6 +45,9 @@
 #@   labels.append("traefik.http.routers.{}.entrypoints={}".format(router, traefik_entrypoint))
 #@   middlewares.append("{}-ipallowlist".format(router))
 #@   labels.append("traefik.http.middlewares.{}-ipallowlist.ipallowlist.sourcerange={}".format(router, ip_sourcerange))
+#@   if "strip-oauth2-cookie@file" not in middlewares:
+#@     middlewares.append("strip-oauth2-cookie@file")
+#@   end
 #@   labels.append("traefik.http.routers.{}.middlewares={}".format(router, ",".join(middlewares)))
 #@   volumes = []
 #@   if models_host_path != "":

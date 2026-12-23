@@ -5,6 +5,8 @@ services:
     profiles:
       - rocm
     restart: unless-stopped
+    mem_limit: ${OLLAMA_MEM_LIMIT:-0}
+    memswap_limit: ${OLLAMA_MEMSWAP_LIMIT:-0}
     build:
       context: ollama-rocm
       args:
@@ -41,6 +43,8 @@ services:
     sysctls:
       - net.ipv4.ip_unprivileged_port_start=1024
     restart: unless-stopped
+    mem_limit: ${OLLAMA_MEM_LIMIT:-0}
+    memswap_limit: ${OLLAMA_MEMSWAP_LIMIT:-0}
     devices:
       - nvidia.com/gpu=all
 
@@ -52,6 +56,8 @@ services:
     profiles:
       - cpu
     restart: unless-stopped
+    mem_limit: ${OLLAMA_MEM_LIMIT:-0}
+    memswap_limit: ${OLLAMA_MEMSWAP_LIMIT:-0}
     image: ${OLLAMA_IMAGE}
     cap_drop:
       - ALL

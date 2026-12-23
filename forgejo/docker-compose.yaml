@@ -4,7 +4,13 @@ networks:
 
 services:
   forgejo:
-    image: ${FORGEJO_IMAGE}
+    ## Built from the upstream rootless image so outbound OIDC can trust a
+    ## staging or Step-CA certificate (FORGEJO_EXTRA_CA_CERT_URLS).
+    build:
+      context: .
+      args:
+        FORGEJO_IMAGE: ${FORGEJO_IMAGE}
+        EXTRA_CA_CERT_URLS: ${FORGEJO_EXTRA_CA_CERT_URLS:-}
     restart: unless-stopped
     environment:
       - FORGEJO__server__ROOT_URL
@@ -18,6 +24,13 @@ services:
       - FORGEJO__service__REQUIRE_SIGNIN_VIEW
       - FORGEJO__service__REGISTER_EMAIL_CONFIRM
       - FORGEJO__service__ENABLE_NOTIFY_MAIL
+      ## Local accounts stay available (the install-created root user is
+      ## break-glass). Authentik is an additional OIDC source, not a
+      ## replacement for that account. See auth_source.sh.
+      - FORGEJO__service__ENABLE_INTERNAL_SIGNIN
+      - FORGEJO__oauth2_client__ENABLE_AUTO_REGISTRATION
+      - FORGEJO__oauth2_client__ACCOUNT_LINKING
+      - FORGEJO__oauth2_client__USERNAME
       - FORGEJO__service__ALLOW_ONLY_EXTERNAL_REGISTRATION
       - FORGEJO__service__ENABLE_CAPTCHA
       - FORGEJO__service__DEFAULT_KEEP_EMAIL_PRIVATE
@@ -37,6 +50,8 @@ services:
       - FORGEJO__mailer__USER
       - FORGEJO__mailer__PASSWD
       - TZ=${FORGEJO_TIMEZONE:-${DEFAULT_TIMEZONE:-Etc/UTC}}
+      ## Go's cert pool. The image appends FORGEJO_EXTRA_CA_CERT_URLS to this file.
+      - SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
     security_opt:
       - no-new-privileges:true
     cap_drop:

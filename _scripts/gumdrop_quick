@@ -8,6 +8,9 @@
 ##
 ## Sourced by _scripts/gumdrop. Run it as `d droplet quick`, or choose
 ## "Quick start" from the `d droplet` main menu.
+##
+## Non-interactive: `d droplet quick --yes --name NAME --domain DOMAIN ...`
+## Flags override GUMDROP_QUICK_* env vars. See `d droplet quick --help`.
 
 ## Run make for a project (or "." for the root) against the new context.
 ## stdin is /dev/null so every `confirm` takes its non-interactive path, the
@@ -89,7 +92,298 @@ _gq_agent_keys() {
     done
 }
 
+_gq_truthy() {
+    case "${1,,}" in
+        1|y|yes|true|on) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+_gq_falsey() {
+    case "${1,,}" in
+        0|n|no|false|off) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+_gq_help() {
+    cat <<'EOF'
+Usage: d.rymcg.tech droplet quick [OPTIONS]
+       d droplet quick [OPTIONS]
+
+Build a Docker server (droplet, DNS, Traefik, optional whoami) in one go.
+With no options, asks every question interactively.
+
+Non-interactive mode (no prompts; stdin may be a pipe):
+  --yes, --non-interactive
+                      Skip prompts and the final confirmation.
+                      Also accepted: YES=yes
+
+Options (flags override GUMDROP_QUICK_* environment variables):
+  --name NAME                 Droplet / Docker context name
+                              (GUMDROP_QUICK_NAME)
+  --region SLUG               DigitalOcean region (GUMDROP_QUICK_REGION)
+                              Default: GUMDROP_DEFAULT_REGION (nyc2)
+  --size SLUG                 Droplet size slug (GUMDROP_QUICK_SIZE)
+                              Any slug offered in the region, including
+                              current names such as s-2vcpu-4gb or
+                              s5-2vcpu-2gb. Default: GUMDROP_DEFAULT_SIZE
+                              if offered, otherwise the cheapest 2 GiB size.
+  --image SLUG                Image slug (GUMDROP_QUICK_IMAGE)
+                              Default: debian-13-x64
+  --domain DOMAIN             DigitalOcean DNS domain (GUMDROP_QUICK_DOMAIN)
+  --subdomain SUB             Subdomain, or @ for the domain itself
+                              (GUMDROP_QUICK_SUBDOMAIN). Default: droplet name
+  --tls acmedns|dns|tls|none  Certificate method (GUMDROP_QUICK_TLS)
+                              Default: acmedns
+  --timezone TZ               Container timezone (GUMDROP_QUICK_TIMEZONE)
+  --whoami yes|no             Install the whoami test app (GUMDROP_QUICK_WHOAMI)
+                              Default: yes
+  --ssh-key-id ID             DigitalOcean SSH key id (GUMDROP_QUICK_SSH_KEY_ID)
+                              Default: a doctl key that is also in ssh-agent,
+                              or upload the first ssh-agent key
+  --ssh-source SRC            anywhere, or an IPv4 address / CIDR
+                              (GUMDROP_QUICK_SSH_SOURCE). Default: anywhere
+  --reserved-ip yes|no        Allocate a reserved IP (GUMDROP_QUICK_RESERVED_IP)
+  --backups none|daily|weekly (GUMDROP_QUICK_BACKUPS)
+  --backup-hour HOUR          UTC hour for backups (GUMDROP_QUICK_BACKUP_HOUR)
+  --backup-weekday DAY        SUN..SAT for weekly backups
+  --acme-email EMAIL          Let's Encrypt notice address
+  --acme-resolver production|staging
+  --reuse                     Resume setup on an existing droplet of this name
+  --reuse-doctl-token         For --tls dns, reuse doctl's token
+  --do-token TOKEN            For --tls dns (prefer GUMDROP_QUICK_DO_TOKEN)
+  --dry-run                   Resolve options, print them, and exit without
+                              creating DigitalOcean resources
+  --help, -h                  Show this help
+
+Required for --yes: --name and --domain (or the matching env vars).
+EOF
+}
+
+## Parse `d droplet quick` flags. CLI values win over env vars.
+_gq_parse_args() {
+    GQ_HELP=false
+    GQ_YES=false
+    GQ_DRY_RUN=false
+    GQ_REUSE_REQUESTED=false
+    GQ_REUSE_DOCTL_TOKEN=false
+    GQ_OPT_NAME="${GUMDROP_QUICK_NAME:-${GUMDROP_DROPLET_NAME:-}}"
+    GQ_OPT_REGION="${GUMDROP_QUICK_REGION:-}"
+    GQ_OPT_SIZE="${GUMDROP_QUICK_SIZE:-}"
+    GQ_OPT_IMAGE="${GUMDROP_QUICK_IMAGE:-}"
+    GQ_OPT_DOMAIN="${GUMDROP_QUICK_DOMAIN:-}"
+    GQ_OPT_SUBDOMAIN="${GUMDROP_QUICK_SUBDOMAIN:-}"
+    GQ_OPT_TLS="${GUMDROP_QUICK_TLS:-}"
+    GQ_OPT_TIMEZONE="${GUMDROP_QUICK_TIMEZONE:-}"
+    GQ_OPT_WHOAMI="${GUMDROP_QUICK_WHOAMI:-}"
+    GQ_OPT_SSH_KEY_ID="${GUMDROP_QUICK_SSH_KEY_ID:-}"
+    GQ_OPT_SSH_SOURCE="${GUMDROP_QUICK_SSH_SOURCE:-}"
+    GQ_OPT_RESERVED_IP="${GUMDROP_QUICK_RESERVED_IP:-}"
+    GQ_OPT_BACKUPS="${GUMDROP_QUICK_BACKUPS:-}"
+    GQ_OPT_BACKUP_HOUR="${GUMDROP_QUICK_BACKUP_HOUR:-}"
+    GQ_OPT_BACKUP_WEEKDAY="${GUMDROP_QUICK_BACKUP_WEEKDAY:-}"
+    GQ_OPT_ACME_EMAIL="${GUMDROP_QUICK_ACME_EMAIL:-}"
+    GQ_OPT_ACME_RESOLVER="${GUMDROP_QUICK_ACME_RESOLVER:-}"
+    GQ_OPT_DO_TOKEN="${GUMDROP_QUICK_DO_TOKEN:-}"
+    if _gq_truthy "${GUMDROP_QUICK_YES:-}" || [[ "${YES:-}" == "yes" ]]; then
+        GQ_YES=true
+    fi
+    if _gq_truthy "${GUMDROP_QUICK_NONINTERACTIVE:-}"; then
+        GQ_YES=true
+    fi
+    if _gq_truthy "${GUMDROP_QUICK_DRY_RUN:-}"; then
+        GQ_DRY_RUN=true
+    fi
+    if _gq_truthy "${GUMDROP_QUICK_REUSE:-}"; then
+        GQ_REUSE_REQUESTED=true
+    fi
+    if _gq_truthy "${GUMDROP_QUICK_REUSE_DOCTL_TOKEN:-}"; then
+        GQ_REUSE_DOCTL_TOKEN=true
+    fi
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --help|-h|help)
+                GQ_HELP=true
+                shift
+                ;;
+            --yes|-y|--non-interactive)
+                GQ_YES=true
+                shift
+                ;;
+            --dry-run)
+                GQ_DRY_RUN=true
+                shift
+                ;;
+            --reuse)
+                GQ_REUSE_REQUESTED=true
+                shift
+                ;;
+            --reuse-doctl-token)
+                GQ_REUSE_DOCTL_TOKEN=true
+                shift
+                ;;
+            --name)
+                GQ_OPT_NAME="${2:-}"; shift 2 ;;
+            --name=*)
+                GQ_OPT_NAME="${1#--name=}"; shift ;;
+            --region)
+                GQ_OPT_REGION="${2:-}"; shift 2 ;;
+            --region=*)
+                GQ_OPT_REGION="${1#--region=}"; shift ;;
+            --size)
+                GQ_OPT_SIZE="${2:-}"; shift 2 ;;
+            --size=*)
+                GQ_OPT_SIZE="${1#--size=}"; shift ;;
+            --image)
+                GQ_OPT_IMAGE="${2:-}"; shift 2 ;;
+            --image=*)
+                GQ_OPT_IMAGE="${1#--image=}"; shift ;;
+            --domain)
+                GQ_OPT_DOMAIN="${2:-}"; shift 2 ;;
+            --domain=*)
+                GQ_OPT_DOMAIN="${1#--domain=}"; shift ;;
+            --subdomain)
+                GQ_OPT_SUBDOMAIN="${2:-}"; shift 2 ;;
+            --subdomain=*)
+                GQ_OPT_SUBDOMAIN="${1#--subdomain=}"; shift ;;
+            --tls)
+                GQ_OPT_TLS="${2:-}"; shift 2 ;;
+            --tls=*)
+                GQ_OPT_TLS="${1#--tls=}"; shift ;;
+            --timezone)
+                GQ_OPT_TIMEZONE="${2:-}"; shift 2 ;;
+            --timezone=*)
+                GQ_OPT_TIMEZONE="${1#--timezone=}"; shift ;;
+            --whoami)
+                GQ_OPT_WHOAMI="${2:-}"; shift 2 ;;
+            --whoami=*)
+                GQ_OPT_WHOAMI="${1#--whoami=}"; shift ;;
+            --ssh-key-id)
+                GQ_OPT_SSH_KEY_ID="${2:-}"; shift 2 ;;
+            --ssh-key-id=*)
+                GQ_OPT_SSH_KEY_ID="${1#--ssh-key-id=}"; shift ;;
+            --ssh-source)
+                GQ_OPT_SSH_SOURCE="${2:-}"; shift 2 ;;
+            --ssh-source=*)
+                GQ_OPT_SSH_SOURCE="${1#--ssh-source=}"; shift ;;
+            --reserved-ip)
+                GQ_OPT_RESERVED_IP="${2:-}"; shift 2 ;;
+            --reserved-ip=*)
+                GQ_OPT_RESERVED_IP="${1#--reserved-ip=}"; shift ;;
+            --backups)
+                GQ_OPT_BACKUPS="${2:-}"; shift 2 ;;
+            --backups=*)
+                GQ_OPT_BACKUPS="${1#--backups=}"; shift ;;
+            --backup-hour)
+                GQ_OPT_BACKUP_HOUR="${2:-}"; shift 2 ;;
+            --backup-hour=*)
+                GQ_OPT_BACKUP_HOUR="${1#--backup-hour=}"; shift ;;
+            --backup-weekday)
+                GQ_OPT_BACKUP_WEEKDAY="${2:-}"; shift 2 ;;
+            --backup-weekday=*)
+                GQ_OPT_BACKUP_WEEKDAY="${1#--backup-weekday=}"; shift ;;
+            --acme-email)
+                GQ_OPT_ACME_EMAIL="${2:-}"; shift 2 ;;
+            --acme-email=*)
+                GQ_OPT_ACME_EMAIL="${1#--acme-email=}"; shift ;;
+            --acme-resolver)
+                GQ_OPT_ACME_RESOLVER="${2:-}"; shift 2 ;;
+            --acme-resolver=*)
+                GQ_OPT_ACME_RESOLVER="${1#--acme-resolver=}"; shift ;;
+            --do-token)
+                GQ_OPT_DO_TOKEN="${2:-}"; shift 2 ;;
+            --do-token=*)
+                GQ_OPT_DO_TOKEN="${1#--do-token=}"; shift ;;
+            --tag)
+                export GUMDROP_TAG="${2:-}"; shift 2 ;;
+            *)
+                fault "Unknown droplet quick option: $1. Run 'd droplet quick --help' for usage."
+                ;;
+        esac
+    done
+}
+
+_gq_noninteractive() {
+    [[ "${GQ_YES}" == true ]]
+}
+
+_gq_require_noninteractive_inputs() {
+    local missing=()
+    [[ -n "${GQ_OPT_NAME}" ]] || missing+=("--name / GUMDROP_QUICK_NAME")
+    [[ -n "${GQ_OPT_DOMAIN}" ]] || missing+=("--domain / GUMDROP_QUICK_DOMAIN")
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        fault "Non-interactive droplet quick is missing: ${missing[*]}. Run 'd droplet quick --help'."
+    fi
+}
+
+## Choose an SSH key without prompting: explicit id, else a doctl key that is
+## also in ssh-agent, else upload the first ssh-agent key.
+_gq_pick_ssh_key_noninteractive() {
+    local agent_keys do_keys fp id name line
+    if [[ -n "${GQ_OPT_SSH_KEY_ID}" ]]; then
+        GQ_SSH_KEY_ID="${GQ_OPT_SSH_KEY_ID}"
+        GQ_UPLOAD_KEY=""
+        return 0
+    fi
+    agent_keys=$(_gq_agent_keys)
+    do_keys=$(doctl compute ssh-key list --format ID,FingerPrint,Name --no-header)
+    while read -r id fp name; do
+        [[ -n "${id}" ]] || continue
+        if grep -q "^${fp} " <<< "${agent_keys}"; then
+            GQ_SSH_KEY_ID="${id}"
+            GQ_UPLOAD_KEY=""
+            return 0
+        fi
+    done <<< "${do_keys}"
+    while read -r fp line; do
+        [[ -n "${fp}" ]] || continue
+        GQ_UPLOAD_KEY="${line}"
+        GQ_SSH_KEY_ID=""
+        return 0
+    done <<< "${agent_keys}"
+    fault "No SSH keys: pass --ssh-key-id, or load one into your ssh-agent (ssh-add)."
+}
+
+_gq_print_resolved() {
+    cat <<EOF
+GQ_NAME=${DROPLET_NAME}
+GQ_REUSE=${GQ_REUSE}
+GQ_REGION=${REGION}
+GQ_SIZE=${SIZE}
+GQ_IMAGE=${IMAGE}
+GQ_SSH_KEY_ID=${GQ_SSH_KEY_ID}
+GQ_UPLOAD_KEY=${GQ_UPLOAD_KEY:+yes}
+GQ_SSH_SOURCE=${GQ_SSH_SOURCE}
+GQ_RESERVED_IP=${GQ_RESERVED_IP}
+GQ_BACKUPS=${BACKUP_SUMMARY}
+GQ_DOMAIN=${GQ_DOMAIN}
+GQ_SUBDOMAIN=${GQ_SUB}
+GQ_ROOT_DOMAIN=${GQ_ROOT_DOMAIN}
+GQ_TLS=${GQ_TLS}
+GQ_ACME_RESOLVER=${GQ_ACME_RESOLVER}
+GQ_ACME_EMAIL=${GQ_ACME_EMAIL}
+GQ_TIMEZONE=${GQ_TZ}
+GQ_WHOAMI=${GQ_WHOAMI}
+GQ_DRY_RUN=${GQ_DRY_RUN}
+EOF
+}
+
 gumdrop_quick() {
+    _gq_parse_args "$@"
+    if [[ "${GQ_HELP}" == true ]]; then
+        _gq_help
+        return 0
+    fi
+
+    if ! _gq_noninteractive && [[ ! -t 0 ]]; then
+        fault "droplet quick needs a terminal for interactive prompts. Re-run with --yes and --name/--domain (see: d droplet quick --help)."
+    fi
+    if _gq_noninteractive; then
+        _gq_require_noninteractive_inputs
+    fi
+
     gumdrop_check_doctl
     gumdrop_show_account
     command -v make >/dev/null || fault "make is not installed."
@@ -97,58 +391,65 @@ gumdrop_quick() {
 
     echo ""
     echo "## Quick start: a Docker server for d.rymcg.tech, with DNS and Traefik."
-    echo "## Answer every question now; after you confirm, the rest runs unattended."
+    if _gq_noninteractive; then
+        echo "## Non-interactive mode: using flags, environment variables, and defaults."
+    else
+        echo "## Answer every question now; after you confirm, the rest runs unattended."
+    fi
     echo ""
 
-    ## The d.rymcg.tech context this droplet becomes. Inside drt it's the
-    ## context you started (drt names an unconnected session 'local', so read
-    ## the real name from the SOPS config's file name):
-    local in_drt=false
+    ## The Docker context this droplet becomes. It takes the droplet's name.
     GQ_CONTEXT=""
-    if [[ -n "${DRT_CONTEXT:-}" ]]; then
-        in_drt=true
-        if [[ "${DOCKER:-}" == "true" ]]; then
-            fault "This drt context (${DRT_CONTEXT}) already has a Docker host (SSH_HOST=${SSH_HOST:-?}). Quick start sets up a new context: on your host, run 'drt --init NEW_NAME', then 'drt NEW_NAME' and run this again."
-        fi
-        if [[ -n "${_SOPS_BIND_PATH:-}" ]]; then
-            GQ_CONTEXT=$(basename "${_SOPS_BIND_PATH}" .sops.env)
-        else
-            fault "Can't tell which drt context this is, or save the result (was drt started with --no-save?). Start it with 'drt CONTEXT' and run this again."
-        fi
-    fi
 
     ## Droplet name (an existing one can be resumed after a failed run):
     local GQ_REUSE=false
     DROPLET_NAME=""
     local _default_name="${GQ_CONTEXT}"
-    while :; do
-        ask_no_blank "Droplet name" DROPLET_NAME "${DROPLET_NAME:-${_default_name}}"
+    if _gq_noninteractive; then
+        DROPLET_NAME="${GQ_OPT_NAME}"
         if [[ ! "${DROPLET_NAME}" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]; then
-            error "Use only letters, digits, dots and dashes."
-            continue
+            fault "Use only letters, digits, dots and dashes in the droplet name."
         fi
         if doctl compute droplet list --format Name --no-header 2>/dev/null | grep -qx "${DROPLET_NAME}"; then
-            if confirm no "A droplet named '${DROPLET_NAME}' already exists. Resume setup on that droplet" "?"; then
+            if [[ "${GQ_REUSE_REQUESTED}" == true ]]; then
                 GQ_REUSE=true
             else
+                fault "A droplet named '${DROPLET_NAME}' already exists. Pass --reuse to resume setup on that droplet."
+            fi
+        elif [[ "${GQ_REUSE_REQUESTED}" == true ]]; then
+            fault "No droplet named '${DROPLET_NAME}' exists to reuse."
+        fi
+        if docker context inspect "${DROPLET_NAME}" >/dev/null 2>&1 && [[ "${GQ_REUSE}" == false ]]; then
+            fault "A Docker context named '${DROPLET_NAME}' already exists on this machine. Choose another name, or remove it with: docker context rm ${DROPLET_NAME}"
+        fi
+        GQ_CONTEXT="${DROPLET_NAME}"
+    else
+        while :; do
+            ask_no_blank "Droplet name" DROPLET_NAME "${DROPLET_NAME:-${_default_name}}"
+            if [[ ! "${DROPLET_NAME}" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]; then
+                error "Use only letters, digits, dots and dashes."
                 continue
             fi
-        fi
-        if [[ "${in_drt}" == false ]]; then
+            if doctl compute droplet list --format Name --no-header 2>/dev/null | grep -qx "${DROPLET_NAME}"; then
+                if confirm no "A droplet named '${DROPLET_NAME}' already exists. Resume setup on that droplet" "?"; then
+                    GQ_REUSE=true
+                else
+                    continue
+                fi
+            fi
             if docker context inspect "${DROPLET_NAME}" >/dev/null 2>&1 && [[ "${GQ_REUSE}" == false ]]; then
                 error "A Docker context named '${DROPLET_NAME}' already exists on this machine. Choose another name, or remove it with: docker context rm ${DROPLET_NAME}"
                 continue
             fi
             GQ_CONTEXT="${DROPLET_NAME}"
-        fi
-        break
-    done
+            break
+        done
+    fi
 
     local REGION="" SIZE="" IMAGE="" GQ_SSH_KEY_ID="" GQ_UPLOAD_KEY=""
     local GQ_SSH_SOURCE="anywhere" GQ_RESERVED_IP=false BACKUP_SUMMARY="none"
     local backup_args=()
     if [[ "${GQ_REUSE}" == false ]]; then
-        ## Region:
         ## Region (only those taking new droplets):
         local REGION_OPTIONS=() REGION_DEFAULT="" opt slug name
         while IFS=$'\t' read -r slug name; do
@@ -159,22 +460,35 @@ gumdrop_quick() {
         done < <(doctl compute region list --output json \
                      | jq -r '.[] | select(.available) | [.slug, .name] | @tsv')
         [[ ${#REGION_OPTIONS[@]} -gt 0 ]] || fault "No DigitalOcean regions are available."
-        REGION=$(wizard choose "Select region" "${REGION_OPTIONS[@]}" --default "${REGION_DEFAULT:-${REGION_OPTIONS[0]}}" | awk '{print $1}')
-        [[ -n "${REGION}" ]] || cancel
+        if _gq_noninteractive; then
+            REGION="${GQ_OPT_REGION:-${GUMDROP_DEFAULT_REGION}}"
+            local region_ok=false
+            for opt in "${REGION_OPTIONS[@]}"; do
+                [[ "$(awk '{print $1}' <<< "${opt}")" == "${REGION}" ]] && region_ok=true
+            done
+            [[ "${region_ok}" == true ]] || fault "Region '${REGION}' is not available for new droplets."
+        else
+            REGION=$(wizard choose "Select region" "${REGION_OPTIONS[@]}" --default "${REGION_DEFAULT:-${REGION_OPTIONS[0]}}" | awk '{print $1}')
+            [[ -n "${REGION}" ]] || cancel
+        fi
 
-        ## Size (only those offered in that region):
-        local SIZE_OPTIONS=() SIZE_DEFAULT="" vcpus mem disk price
-        while IFS=$'\t' read -r slug vcpus mem disk price; do
-            [[ -n "${slug}" ]] || continue
-            opt=$(printf "%-25s  %-3s vCPUs  %6sMB RAM  %5sGB disk  \$%s/mo" "${slug}" "${vcpus}" "${mem}" "${disk}" "${price}")
+        ## Size (only those offered in that region; live catalog, any current slug):
+        local SIZE_OPTIONS=() SIZE_DEFAULT="" SIZE_DEFAULT_SLUG
+        SIZE_DEFAULT_SLUG=$(_gumdrop_default_size "${REGION}")
+        while IFS= read -r opt; do
+            [[ -n "${opt}" ]] || continue
             SIZE_OPTIONS+=("${opt}")
-            [[ "${slug}" == "${GUMDROP_DEFAULT_SIZE}" ]] && SIZE_DEFAULT="${opt}"
-        done < <(doctl compute size list --output json \
-                     | jq -r --arg r "${REGION}" '.[] | select(.available and (.regions | index($r)))
-                           | [.slug, .vcpus, .memory, .disk, .price_monthly] | @tsv')
+            [[ "$(awk '{print $1}' <<< "${opt}")" == "${SIZE_DEFAULT_SLUG}" ]] && SIZE_DEFAULT="${opt}"
+        done < <(_gumdrop_size_option_lines "${REGION}")
         [[ ${#SIZE_OPTIONS[@]} -gt 0 ]] || fault "No droplet sizes are available in ${REGION}."
-        SIZE=$(wizard choose "Select size (sizes available in ${REGION})" "${SIZE_OPTIONS[@]}" --default "${SIZE_DEFAULT:-${SIZE_OPTIONS[0]}}" | awk '{print $1}')
-        [[ -n "${SIZE}" ]] || cancel
+        if _gq_noninteractive; then
+            SIZE="${GQ_OPT_SIZE:-${SIZE_DEFAULT_SLUG}}"
+            _gumdrop_size_offered "${REGION}" "${SIZE}" \
+                || fault "Size '${SIZE}' is not offered in ${REGION}. Pass a slug from: doctl compute size list"
+        else
+            SIZE=$(wizard choose "Select size (sizes available in ${REGION})" "${SIZE_OPTIONS[@]}" --default "${SIZE_DEFAULT:-${SIZE_OPTIONS[0]}}" | awk '{print $1}')
+            [[ -n "${SIZE}" ]] || cancel
+        fi
 
         ## Image: only those the Docker cloud-init supports (its '## images:' header):
         local ud_patterns IMAGE_OPTIONS=() IMAGE_DEFAULT="" slug distro pat
@@ -192,73 +506,123 @@ gumdrop_quick() {
             done
         done < <(doctl compute image list --public --format Slug,Distribution --no-header | awk 'NF>=2 {print $1"\t"$2}' | sort)
         [[ ${#IMAGE_OPTIONS[@]} -gt 0 ]] || fault "No supported (Debian/Ubuntu) images found."
-        IMAGE=$(wizard choose "Select image" "${IMAGE_OPTIONS[@]}" --default "${IMAGE_DEFAULT:-${IMAGE_OPTIONS[0]}}" | awk '{print $1}')
-        [[ -n "${IMAGE}" ]] || cancel
+        if _gq_noninteractive; then
+            IMAGE="${GQ_OPT_IMAGE:-${GUMDROP_DEFAULT_IMAGE}}"
+            local image_ok=false
+            for opt in "${IMAGE_OPTIONS[@]}"; do
+                [[ "$(awk '{print $1}' <<< "${opt}")" == "${IMAGE}" ]] && image_ok=true
+            done
+            [[ "${image_ok}" == true ]] || fault "Image '${IMAGE}' is not a supported Debian/Ubuntu slug."
+        else
+            IMAGE=$(wizard choose "Select image" "${IMAGE_OPTIONS[@]}" --default "${IMAGE_DEFAULT:-${IMAGE_OPTIONS[0]}}" | awk '{print $1}')
+            [[ -n "${IMAGE}" ]] || cancel
+        fi
 
         ## SSH key: DigitalOcean keys that are also in your ssh-agent come
         ## first (those are the ones that can log in); agent keys that aren't
         ## uploaded yet can be uploaded:
-        local agent_keys do_keys key_options=() key_values=() fp id name line
-        agent_keys=$(_gq_agent_keys)
-        do_keys=$(doctl compute ssh-key list --format ID,FingerPrint,Name --no-header)
-        while read -r id fp name; do
-            [[ -n "${id}" ]] || continue
-            if grep -q "^${fp} " <<< "${agent_keys}"; then
-                key_options+=("${name} (${id}) - in your ssh-agent")
-                key_values+=("id:${id}")
-            fi
-        done <<< "${do_keys}"
-        while read -r fp line; do
-            [[ -n "${fp}" ]] || continue
-            if ! grep -q " ${fp} " <<< "${do_keys}"; then
-                key_options+=("Upload ssh-agent key: $(awk '{print $1, substr($2,1,16)"...", $3}' <<< "${line}")")
-                key_values+=("upload:${line}")
-            fi
-        done <<< "${agent_keys}"
-        while read -r id fp name; do
-            [[ -n "${id}" ]] || continue
-            if ! grep -q "^${fp} " <<< "${agent_keys}"; then
-                key_options+=("${name} (${id}) - NOT in your ssh-agent")
-                key_values+=("id:${id}")
-            fi
-        done <<< "${do_keys}"
-        [[ ${#key_options[@]} -gt 0 ]] || fault "No SSH keys: load one into your ssh-agent (ssh-add) and run this again."
-        local key_choice
-        key_choice=$(wizard choose "Which SSH key should log in to the droplet?" "${key_options[@]}" --default "${key_options[0]}") || cancel
-        for i in "${!key_options[@]}"; do
-            [[ "${key_options[$i]}" == "${key_choice}" ]] && GQ_SSH_KEY_ID="${key_values[$i]}"
-        done
-        if [[ "${GQ_SSH_KEY_ID}" == upload:* ]]; then
-            GQ_UPLOAD_KEY="${GQ_SSH_KEY_ID#upload:}"
-            GQ_SSH_KEY_ID=""
+        if _gq_noninteractive; then
+            _gq_pick_ssh_key_noninteractive
         else
-            GQ_SSH_KEY_ID="${GQ_SSH_KEY_ID#id:}"
+            local agent_keys do_keys key_options=() key_values=() fp id name line
+            agent_keys=$(_gq_agent_keys)
+            do_keys=$(doctl compute ssh-key list --format ID,FingerPrint,Name --no-header)
+            while read -r id fp name; do
+                [[ -n "${id}" ]] || continue
+                if grep -q "^${fp} " <<< "${agent_keys}"; then
+                    key_options+=("${name} (${id}) - in your ssh-agent")
+                    key_values+=("id:${id}")
+                fi
+            done <<< "${do_keys}"
+            while read -r fp line; do
+                [[ -n "${fp}" ]] || continue
+                if ! grep -q " ${fp} " <<< "${do_keys}"; then
+                    key_options+=("Upload ssh-agent key: $(awk '{print $1, substr($2,1,16)"...", $3}' <<< "${line}")")
+                    key_values+=("upload:${line}")
+                fi
+            done <<< "${agent_keys}"
+            while read -r id fp name; do
+                [[ -n "${id}" ]] || continue
+                if ! grep -q "^${fp} " <<< "${agent_keys}"; then
+                    key_options+=("${name} (${id}) - NOT in your ssh-agent")
+                    key_values+=("id:${id}")
+                fi
+            done <<< "${do_keys}"
+            [[ ${#key_options[@]} -gt 0 ]] || fault "No SSH keys: load one into your ssh-agent (ssh-add) and run this again."
+            local key_choice
+            key_choice=$(wizard choose "Which SSH key should log in to the droplet?" "${key_options[@]}" --default "${key_options[0]}") || cancel
+            for i in "${!key_options[@]}"; do
+                [[ "${key_options[$i]}" == "${key_choice}" ]] && GQ_SSH_KEY_ID="${key_values[$i]}"
+            done
+            if [[ "${GQ_SSH_KEY_ID}" == upload:* ]]; then
+                GQ_UPLOAD_KEY="${GQ_SSH_KEY_ID#upload:}"
+                GQ_SSH_KEY_ID=""
+            else
+                GQ_SSH_KEY_ID="${GQ_SSH_KEY_ID#id:}"
+            fi
         fi
 
         ## Firewall (HTTP/HTTPS are always open; Traefik needs them):
-        local fw_choice my_ip
-        fw_choice=$(wizard choose "Firewall: allow SSH from" \
-                        "Anywhere" "Only my current public IP address" --default "Anywhere") || cancel
-        if [[ "${fw_choice}" == Only* ]]; then
-            my_ip=$(curl -4 -s --max-time 10 https://ifconfig.me || true)
-            [[ "${my_ip}" =~ ^[0-9.]+$ ]] || fault "Could not determine your public IP address."
-            GQ_SSH_SOURCE="${my_ip}/32"
+        if _gq_noninteractive; then
+            if [[ -n "${GQ_OPT_SSH_SOURCE}" && "${GQ_OPT_SSH_SOURCE}" != "anywhere" ]]; then
+                if [[ "${GQ_OPT_SSH_SOURCE}" =~ ^[0-9.]+$ ]]; then
+                    GQ_SSH_SOURCE="${GQ_OPT_SSH_SOURCE}/32"
+                elif [[ "${GQ_OPT_SSH_SOURCE}" =~ ^[0-9./]+$ ]]; then
+                    GQ_SSH_SOURCE="${GQ_OPT_SSH_SOURCE}"
+                else
+                    fault "Invalid --ssh-source '${GQ_OPT_SSH_SOURCE}'. Use 'anywhere' or an IPv4 address/CIDR."
+                fi
+            fi
+        else
+            local fw_choice my_ip
+            fw_choice=$(wizard choose "Firewall: allow SSH from" \
+                            "Anywhere" "Only my current public IP address" --default "Anywhere") || cancel
+            if [[ "${fw_choice}" == Only* ]]; then
+                my_ip=$(curl -4 -s --max-time 10 https://ifconfig.me || true)
+                [[ "${my_ip}" =~ ^[0-9.]+$ ]] || fault "Could not determine your public IP address."
+                GQ_SSH_SOURCE="${my_ip}/32"
+            fi
         fi
 
         ## Reserved IP:
-        confirm no "Assign a new reserved (static) IP address" "?" && GQ_RESERVED_IP=true
+        if _gq_noninteractive; then
+            _gq_truthy "${GQ_OPT_RESERVED_IP:-no}" && GQ_RESERVED_IP=true
+        else
+            confirm no "Assign a new reserved (static) IP address" "?" && GQ_RESERVED_IP=true
+        fi
 
         ## Backups:
         local backup_plan backup_hour backup_weekday
-        backup_plan=$(wizard choose "Enable DigitalOcean backups?" "No" "Daily" "Weekly" --default "No") || cancel
-        if [[ "${backup_plan}" == "Daily" || "${backup_plan}" == "Weekly" ]]; then
-            backup_hour=$(wizard choose "Backup hour (UTC)" "0" "4" "8" "12" "16" "20" --default "0") || cancel
-            backup_args=(--enable-backups --backup-policy-plan "${backup_plan,,}" --backup-policy-hour "${backup_hour}")
-            BACKUP_SUMMARY="${backup_plan,,} at ${backup_hour}:00 UTC"
-            if [[ "${backup_plan}" == "Weekly" ]]; then
-                backup_weekday=$(wizard choose "Backup weekday" "SUN" "MON" "TUE" "WED" "THU" "FRI" "SAT" --default "SUN") || cancel
-                backup_args+=(--backup-policy-weekday "${backup_weekday}")
-                BACKUP_SUMMARY="weekly on ${backup_weekday} at ${backup_hour}:00 UTC"
+        if _gq_noninteractive; then
+            backup_plan="${GQ_OPT_BACKUPS:-none}"
+            backup_plan="${backup_plan,,}"
+            case "${backup_plan}" in
+                ""|none|no) ;;
+                daily|weekly)
+                    backup_hour="${GQ_OPT_BACKUP_HOUR:-0}"
+                    backup_args=(--enable-backups --backup-policy-plan "${backup_plan}" --backup-policy-hour "${backup_hour}")
+                    BACKUP_SUMMARY="${backup_plan} at ${backup_hour}:00 UTC"
+                    if [[ "${backup_plan}" == "weekly" ]]; then
+                        backup_weekday="${GQ_OPT_BACKUP_WEEKDAY:-SUN}"
+                        backup_args+=(--backup-policy-weekday "${backup_weekday}")
+                        BACKUP_SUMMARY="weekly on ${backup_weekday} at ${backup_hour}:00 UTC"
+                    fi
+                    ;;
+                *)
+                    fault "Invalid --backups '${GQ_OPT_BACKUPS}'. Use none, daily, or weekly."
+                    ;;
+            esac
+        else
+            backup_plan=$(wizard choose "Enable DigitalOcean backups?" "No" "Daily" "Weekly" --default "No") || cancel
+            if [[ "${backup_plan}" == "Daily" || "${backup_plan}" == "Weekly" ]]; then
+                backup_hour=$(wizard choose "Backup hour (UTC)" "0" "4" "8" "12" "16" "20" --default "0") || cancel
+                backup_args=(--enable-backups --backup-policy-plan "${backup_plan,,}" --backup-policy-hour "${backup_hour}")
+                BACKUP_SUMMARY="${backup_plan,,} at ${backup_hour}:00 UTC"
+                if [[ "${backup_plan}" == "Weekly" ]]; then
+                    backup_weekday=$(wizard choose "Backup weekday" "SUN" "MON" "TUE" "WED" "THU" "FRI" "SAT" --default "SUN") || cancel
+                    backup_args+=(--backup-policy-weekday "${backup_weekday}")
+                    BACKUP_SUMMARY="weekly on ${backup_weekday} at ${backup_hour}:00 UTC"
+                fi
             fi
         fi
     fi
@@ -267,16 +631,31 @@ gumdrop_quick() {
     local DOMAINS
     readarray -t DOMAINS < <(doctl compute domain list --format Domain --no-header)
     [[ ${#DOMAINS[@]} -gt 0 ]] || fault "This DigitalOcean account manages no domains. Add one first: d droplet -> Domains -> Add domain."
-    GQ_DOMAIN=$(wizard choose "Which domain?" "${DOMAINS[@]}" --default "${DOMAINS[0]}") || cancel
+    if _gq_noninteractive; then
+        GQ_DOMAIN="${GQ_OPT_DOMAIN}"
+        local domain_ok=false d
+        for d in "${DOMAINS[@]}"; do
+            [[ "${d}" == "${GQ_DOMAIN}" ]] && domain_ok=true
+        done
+        [[ "${domain_ok}" == true ]] || fault "Domain '${GQ_DOMAIN}' is not managed by DigitalOcean DNS in this account."
+    else
+        GQ_DOMAIN=$(wizard choose "Which domain?" "${DOMAINS[@]}" --default "${DOMAINS[0]}") || cancel
+    fi
 
     ## Subdomain. Every app gets a name under it (whoami.SUB.DOMAIN), covered
     ## by one wildcard record:
     local GQ_SUB
-    while :; do
-        ask_no_blank "Subdomain for this server, under ${GQ_DOMAIN} ('@' for ${GQ_DOMAIN} itself)" GQ_SUB "${GQ_SUB:-${GQ_CONTEXT}}"
-        [[ "${GQ_SUB}" == "@" || "${GQ_SUB}" =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$ ]] && break
-        error "Invalid subdomain."
-    done
+    if _gq_noninteractive; then
+        GQ_SUB="${GQ_OPT_SUBDOMAIN:-${GQ_CONTEXT}}"
+        [[ "${GQ_SUB}" == "@" || "${GQ_SUB}" =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$ ]] \
+            || fault "Invalid subdomain: ${GQ_SUB}"
+    else
+        while :; do
+            ask_no_blank "Subdomain for this server, under ${GQ_DOMAIN} ('@' for ${GQ_DOMAIN} itself)" GQ_SUB "${GQ_SUB:-${GQ_CONTEXT}}"
+            [[ "${GQ_SUB}" == "@" || "${GQ_SUB}" =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$ ]] && break
+            error "Invalid subdomain."
+        done
+    fi
     local GQ_REC_NAME GQ_WILD_NAME
     if [[ "${GQ_SUB}" == "@" ]]; then
         GQ_ROOT_DOMAIN="${GQ_DOMAIN}"; GQ_REC_NAME="@"; GQ_WILD_NAME="*"
@@ -288,42 +667,71 @@ gumdrop_quick() {
     local tls_choice GQ_TLS GQ_DO_TOKEN="" GQ_ACME_RESOLVER="production" GQ_ACME_EMAIL=""
     local tls_acmedns="Wildcard *.${GQ_ROOT_DOMAIN} via self-hosted acme-dns (no API token on the server)"
     local tls_dns="Wildcard *.${GQ_ROOT_DOMAIN} via the DigitalOcean DNS API (stores an API token on the server)"
-    tls_choice=$(wizard choose "TLS certificates" \
-        "${tls_acmedns}" \
-        "${tls_dns}" \
-        "One certificate per app name (TLS-ALPN-01; no token, but each new app needs a Traefik cert update)" \
-        "None (self-signed only)" \
-        --default "${tls_acmedns}") || cancel
-    case "${tls_choice}" in
-        "${tls_acmedns}") GQ_TLS=acmedns ;;
-        "${tls_dns}") GQ_TLS=dns ;;
-        One*) GQ_TLS=tls ;;
-        *) GQ_TLS=none ;;
-    esac
+    if _gq_noninteractive; then
+        GQ_TLS="${GQ_OPT_TLS:-acmedns}"
+        case "${GQ_TLS}" in
+            acmedns|dns|tls|none) ;;
+            *) fault "Invalid --tls '${GQ_TLS}'. Use acmedns, dns, tls, or none." ;;
+        esac
+    else
+        tls_choice=$(wizard choose "TLS certificates" \
+            "${tls_acmedns}" \
+            "${tls_dns}" \
+            "One certificate per app name (TLS-ALPN-01; no token, but each new app needs a Traefik cert update)" \
+            "None (self-signed only)" \
+            --default "${tls_acmedns}") || cancel
+        case "${tls_choice}" in
+            "${tls_acmedns}") GQ_TLS=acmedns ;;
+            "${tls_dns}") GQ_TLS=dns ;;
+            One*) GQ_TLS=tls ;;
+            *) GQ_TLS=none ;;
+        esac
+    fi
     if [[ "${GQ_TLS}" == "dns" ]]; then
-        local token_choice
-        token_choice=$(wizard choose "Which DigitalOcean token should Traefik use?" \
-            "Paste a separate token (recommended: custom scopes domain:read + domain:update)" \
-            "Reuse the token doctl is logged in with (full account access on the server)" \
-            --default "Paste a separate token (recommended: custom scopes domain:read + domain:update)") || cancel
-        if [[ "${token_choice}" == Paste* ]]; then
-            while [[ -z "${GQ_DO_TOKEN}" ]]; do
-                read -rsp "Paste the DigitalOcean token for Traefik (hidden): " GQ_DO_TOKEN
-                echo ""
-            done
+        if _gq_noninteractive; then
+            if [[ -n "${GQ_OPT_DO_TOKEN}" ]]; then
+                GQ_DO_TOKEN="${GQ_OPT_DO_TOKEN}"
+            elif [[ "${GQ_REUSE_DOCTL_TOKEN}" == true ]]; then
+                GQ_DO_TOKEN=$(doctl auth token 2>/dev/null) || true
+                [[ -n "${GQ_DO_TOKEN}" ]] || fault "Could not read doctl's token (needs doctl 1.101 or newer)."
+            else
+                fault "TLS method 'dns' needs --do-token, GUMDROP_QUICK_DO_TOKEN, or --reuse-doctl-token."
+            fi
         else
-            GQ_DO_TOKEN=$(doctl auth token 2>/dev/null) || true
-            [[ -n "${GQ_DO_TOKEN}" ]] || fault "Could not read doctl's token (needs doctl 1.101 or newer)."
+            local token_choice
+            token_choice=$(wizard choose "Which DigitalOcean token should Traefik use?" \
+                "Paste a separate token (recommended: custom scopes domain:read + domain:update)" \
+                "Reuse the token doctl is logged in with (full account access on the server)" \
+                --default "Paste a separate token (recommended: custom scopes domain:read + domain:update)") || cancel
+            if [[ "${token_choice}" == Paste* ]]; then
+                require_tty
+                while [[ -z "${GQ_DO_TOKEN}" ]]; do
+                    read -rsp "Paste the DigitalOcean token for Traefik (hidden): " GQ_DO_TOKEN
+                    echo ""
+                done
+            else
+                GQ_DO_TOKEN=$(doctl auth token 2>/dev/null) || true
+                [[ -n "${GQ_DO_TOKEN}" ]] || fault "Could not read doctl's token (needs doctl 1.101 or newer)."
+            fi
         fi
     fi
     if [[ "${GQ_TLS}" != "none" ]]; then
-        local ca_choice
-        ca_choice=$(wizard choose "Let's Encrypt environment" \
-            "Production (trusted certificates)" \
-            "Staging (untrusted test certificates, generous rate limits)" \
-            --default "Production (trusted certificates)") || cancel
-        [[ "${ca_choice}" == Staging* ]] && GQ_ACME_RESOLVER=staging
-        ask "Email address for Let's Encrypt notices (optional, may be blank)" GQ_ACME_EMAIL ""
+        if _gq_noninteractive; then
+            GQ_ACME_RESOLVER="${GQ_OPT_ACME_RESOLVER:-production}"
+            case "${GQ_ACME_RESOLVER}" in
+                production|staging) ;;
+                *) fault "Invalid --acme-resolver '${GQ_ACME_RESOLVER}'. Use production or staging." ;;
+            esac
+            GQ_ACME_EMAIL="${GQ_OPT_ACME_EMAIL}"
+        else
+            local ca_choice
+            ca_choice=$(wizard choose "Let's Encrypt environment" \
+                "Production (trusted certificates)" \
+                "Staging (untrusted test certificates, generous rate limits)" \
+                --default "Production (trusted certificates)") || cancel
+            [[ "${ca_choice}" == Staging* ]] && GQ_ACME_RESOLVER=staging
+            ask "Email address for Let's Encrypt notices (optional, may be blank)" GQ_ACME_EMAIL ""
+        fi
     fi
     ## acme-dns runs on the droplet as the authoritative DNS server for
     ## acme-dns.ROOT, delegated to it by an NS record. Traefik's acme.sh
@@ -342,20 +750,37 @@ gumdrop_quick() {
     ## Timezone for all containers:
     local GQ_TZ _tz_default
     _tz_default="${TZ:-$(cat /etc/timezone 2>/dev/null || timedatectl show -p Timezone --value 2>/dev/null || true)}"
-    while :; do
-        ask_no_blank "Default timezone for containers" GQ_TZ "${GQ_TZ:-${_tz_default:-Etc/UTC}}"
-        [[ ! -d /usr/share/zoneinfo || -f "/usr/share/zoneinfo/${GQ_TZ}" ]] && break
-        error "Unknown timezone: ${GQ_TZ}"
-    done
+    if _gq_noninteractive; then
+        GQ_TZ="${GQ_OPT_TIMEZONE:-${_tz_default:-Etc/UTC}}"
+        if [[ -d /usr/share/zoneinfo && ! -f "/usr/share/zoneinfo/${GQ_TZ}" ]]; then
+            fault "Unknown timezone: ${GQ_TZ}"
+        fi
+    else
+        while :; do
+            ask_no_blank "Default timezone for containers" GQ_TZ "${GQ_TZ:-${_tz_default:-Etc/UTC}}"
+            [[ ! -d /usr/share/zoneinfo || -f "/usr/share/zoneinfo/${GQ_TZ}" ]] && break
+            error "Unknown timezone: ${GQ_TZ}"
+        done
+    fi
 
     ## Test app:
     local GQ_WHOAMI=false
-    confirm yes "Install whoami as a test app (https://whoami.${GQ_ROOT_DOMAIN})" "?" && GQ_WHOAMI=true
+    if _gq_noninteractive; then
+        if [[ -z "${GQ_OPT_WHOAMI}" ]] || _gq_truthy "${GQ_OPT_WHOAMI}"; then
+            GQ_WHOAMI=true
+        elif _gq_falsey "${GQ_OPT_WHOAMI}"; then
+            GQ_WHOAMI=false
+        else
+            fault "Invalid --whoami '${GQ_OPT_WHOAMI}'. Use yes or no."
+        fi
+    else
+        confirm yes "Install whoami as a test app (https://whoami.${GQ_ROOT_DOMAIN})" "?" && GQ_WHOAMI=true
+    fi
 
     ## Summary:
     echo ""
     echo "## Summary:"
-    echo "  Context:        ${GQ_CONTEXT}$([[ "${in_drt}" == true ]] && echo " (this drt session)")"
+    echo "  Context:        ${GQ_CONTEXT}"
     if [[ "${GQ_REUSE}" == true ]]; then
         echo "  Droplet:        ${DROPLET_NAME} (existing - resume setup)"
     else
@@ -385,7 +810,14 @@ gumdrop_quick() {
     echo "  Timezone:       ${GQ_TZ}"
     echo "  Apps:           traefik$([[ "${GQ_WHOAMI}" == true ]] && echo ", whoami")"
     echo ""
-    confirm yes "Create everything now" "?" || cancel
+    if [[ "${GQ_DRY_RUN}" == true ]]; then
+        echo "## Dry run: no DigitalOcean resources will be created."
+        _gq_print_resolved
+        return 0
+    fi
+    if ! _gq_noninteractive; then
+        confirm yes "Create everything now" "?" || cancel
+    fi
 
     ## ---------------------------------------------------------------------
     ## Unattended from here on.
@@ -498,10 +930,7 @@ gumdrop_quick() {
     _gq_ssh "ufw disable >/dev/null 2>&1; systemctl mask ufw >/dev/null 2>&1; true"
 
     _gq_step "Connecting Docker context '${GQ_CONTEXT}'"
-    ## drt rewrites ~/.ssh/config-drt from the saved SSH_HOST at every start,
-    ## so inside drt the block goes there; elsewhere it goes in ~/.ssh/config:
     local ssh_config="${HOME}/.ssh/config"
-    [[ "${in_drt}" == true ]] && ssh_config="${HOME}/.ssh/config-drt"
     mkdir -p "${HOME}/.ssh"
     touch "${ssh_config}"
     chmod 600 "${ssh_config}"
@@ -681,14 +1110,7 @@ gumdrop_quick() {
     if [[ "${GQ_TLS}" == "tls" ]]; then
         echo "## Each new app's name must be added to Traefik's certificates: d make traefik config -> TLS certificates, then reinstall Traefik."
     fi
-    if [[ "${in_drt}" == true ]]; then
-        echo ""
-        echo "## IMPORTANT: none of this is saved yet. When you exit this drt shell, answer Y"
-        echo "## to 'Save changes', so the next 'drt ${GQ_CONTEXT}' connects to the droplet."
-        echo "## (Until then the prompt still shows the old context name.)"
-    else
-        echo "## Docker context '${GQ_CONTEXT}' is now active."
-    fi
+    echo "## Docker context '${GQ_CONTEXT}' is now active."
     if [[ "${GQ_TLS}" == "dns" ]]; then
         echo ""
         echo "## Note: Traefik's DigitalOcean token is stored in $(_gq_env_file traefik)."

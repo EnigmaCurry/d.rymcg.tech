@@ -4,6 +4,8 @@
 solution for backing up, viewing, managing, and sharing photos from your phone
 or existing galleries.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Config
 
 ```
@@ -49,6 +51,18 @@ prefill the HTTP Basic Authentication password if you enabled it
 (and chose to store it in `passwords.json`).
 
 The first person to visit the app will be prompted to create the admin account.
+
+## Backups
+
+`backup-volume` runs a `backup-volume.archive-pre` command in the `database`
+container that writes `immich.dump` and `globals.sql` to the
+`immich_database_dump` volume. Include `immich_database_dump` in
+`BACKUP_VOLUMES` and do **not** include the raw `immich_database` volume.
+Restoring requires the same Immich PostgreSQL image because of the vector
+extensions: `psql -f globals.sql` followed by
+`pg_restore -Fc -d immich immich.dump`. Restore into a new, empty database:
+`pg_restore` into an existing one reports duplicate-object errors (add
+`--clean --if-exists` to overwrite).
 
 ## Destroy
 

@@ -3,6 +3,8 @@
 [Webtop](https://docs.linuxserver.io/images/docker-webtop/) is a
 containerized Linux Desktop accessible in your web browser.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 ## Setup
 
 ### Consider installing WireGuard first

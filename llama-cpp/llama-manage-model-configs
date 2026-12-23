@@ -6,23 +6,46 @@
 ## The server reads this file at startup via --models-preset.
 ##
 ## Flow: download → edit → validate locally → upload if valid
+##
+## Works whether or not the service is running: a temporary container is
+## started from the service definition when it is stopped.
 
-set -eo pipefail
+SCRIPT_DIR=$(dirname "${BASH_SOURCE[0]}")
+ROOT_DIR="${ROOT_DIR:-$(dirname ${SCRIPT_DIR})}"
+source ${ROOT_DIR}/_scripts/funcs.sh
+source "${SCRIPT_DIR}/llama-model-lib.sh"
 
-SERVICE="${1}"
-ENV_FILE="${2:-}"
+SERVICE=""
+ENV_FILE=""
+
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help)
+            awk 'NR > 1 && !found && /^##/ { found=1 } found && /^##/ { sub(/^## ?/, ""); print; next } found { exit }' "${BASH_SOURCE[0]}"
+            exit 0
+            ;;
+        *)
+            if [[ -z "${SERVICE}" ]]; then
+                SERVICE="$arg"
+            elif [[ -z "${ENV_FILE}" ]]; then
+                ENV_FILE="$arg"
+            else
+                fault "Usage: llama-manage-model-configs SERVICE [ENV_FILE]"
+            fi
+            ;;
+    esac
+done
 
 if [[ -z "${SERVICE}" ]]; then
-    echo "Usage: llama-manage-model-configs SERVICE [ENV_FILE]" >&2
-    exit 1
+    fault "Usage: llama-manage-model-configs SERVICE [ENV_FILE]"
 fi
 
-COMPOSE="docker compose"
+llama_tool_init "${SERVICE}" "${ENV_FILE}"
+
 if [[ -n "${ENV_FILE}" ]]; then
-    COMPOSE="docker compose --env-file ${ENV_FILE}"
-    DOTENV="${ROOT_DIR}/_scripts/dotenv -f ${ENV_FILE} get"
+    DOTENV="${BIN}/dotenv -f ${ENV_FILE} get"
 else
-    DOTENV="${ROOT_DIR}/_scripts/dotenv get"
+    DOTENV="${BIN}/dotenv get"
 fi
 
 # Get models_preset_enabled
@@ -33,40 +56,17 @@ if [[ "${MODELS_PRESET_ENABLED}" != "true" ]]; then
     exit 0
 fi
 
-# Verify the service is running
-running_services=$(${COMPOSE} ps --format json 2>/dev/null || true)
-if [[ -z "${running_services}" ]]; then
-    fault "Service '${SERVICE}' is not running. Start it first with 'make install'."
-fi
-
-# Handle both array output (multiple containers) and single object output
-service_found=false
-if echo "${running_services}" | jq -e 'type == "array"' >/dev/null 2>&1; then
-    if echo "${running_services}" | jq -r '.[].Name' 2>/dev/null | grep -q "${SERVICE}"; then
-        service_found=true
-    fi
-else
-    if echo "${running_services}" | jq -r '.Name' 2>/dev/null | grep -q "${SERVICE}"; then
-        service_found=true
-    fi
-fi
-
-if [[ "${service_found}" != "true" ]]; then
-    fault "Service '${SERVICE}' is not running. Start it first with 'make install'."
-fi
-
 TMPDIR=$(mktemp -d)
-trap "rm -rf ${TMPDIR}" EXIT
+trap 'llama_tool_cleanup; rm -rf "${TMPDIR}"' EXIT
 
 LOCAL_INI="${TMPDIR}/models.ini"
 EDITOR_CMD="${EDITOR:-nano}"
 
-# Step 1: docker cp models.ini from the container; if it doesn't exist,
+# Step 1: read models.ini from the container; if it does not exist,
 # create a new empty file with commented-out examples
-if ${COMPOSE} exec -T "${SERVICE}" test -f "/models/models.ini"; then
+if llama_exec_no_stdin test -f "/models/models.ini"; then
     echo "Downloading models.ini from container..."
-    ${COMPOSE} cp "${SERVICE}:/models/models.ini" "${LOCAL_INI}" 2>/dev/null || \
-        ${COMPOSE} exec -T "${SERVICE}" cat "/models/models.ini" > "${LOCAL_INI}"
+    llama_exec_no_stdin cat "/models/models.ini" > "${LOCAL_INI}"
     echo "Existing models.ini downloaded for editing."
 else
     echo "No models.ini found in container. Creating a new empty file with commented-out examples..."
@@ -181,8 +181,7 @@ fi
 # Step 5: upload to container and delete local file
 echo ""
 echo "Uploading models.ini to /models/..."
-${COMPOSE} cp "${LOCAL_INI}" "${SERVICE}:/models/models.ini" 2>/dev/null || \
-    ${COMPOSE} exec -T "${SERVICE}" bash -c "cat > /models/models.ini" < "${LOCAL_INI}"
+llama_exec_stdin sh -c 'cat > /models/models.ini' < "${LOCAL_INI}"
 rm -f "${LOCAL_INI}"
 echo "models.ini saved to /models/models.ini in the container."
 

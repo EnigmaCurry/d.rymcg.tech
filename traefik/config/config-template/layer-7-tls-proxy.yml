@@ -2,6 +2,7 @@
 
 #@ tls_proxy_enabled = data.values.layer_7_tls_proxy_enabled == "true"
 #@ tls_proxy_routes = data.values.layer_7_tls_proxy_routes
+#@ tls_proxy_entrypoints = [e.strip() for e in data.values.layer_7_tls_proxy_entrypoints.split(",") if e.strip()] or ["websecure"]
 
 #@yaml/text-templated-strings
 #@ if tls_proxy_enabled and len(tls_proxy_routes):
@@ -35,7 +36,9 @@ tcp:
     #@ service = domain.replace(".","-")
     (@= service @)-proxy:
       entryPoints:
-        - "websecure"
+        #@ for entrypoint in tls_proxy_entrypoints:
+        - (@= entrypoint @)
+        #@ end
       rule: "HostSNI(`(@= domain @)`)"
       service: "(@= service @)-proxy"
       tls:

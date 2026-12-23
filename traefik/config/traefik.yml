@@ -44,6 +44,8 @@ experimental:
     mtlsheader:
       modulename: github.com/pnxs/traefik-plugin-mtls-header
     #@ end
+    stripoauth2cookie:
+      modulename: github.com/enigmacurry/traefik-plugin-strip-oauth2-cookie
 #@ end
 
 providers:

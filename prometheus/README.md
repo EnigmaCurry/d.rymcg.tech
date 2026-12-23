@@ -3,6 +3,8 @@
 [Prometheus](https://prometheus.io/docs/introduction/overview/) is an
 open-source systems monitoring and alerting toolkit.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 [node-exporter](https://github.com/prometheus/node_exporter) is a
 collector for the Host system metrics, exported via HTTP for
 prometheus to periodically poll.

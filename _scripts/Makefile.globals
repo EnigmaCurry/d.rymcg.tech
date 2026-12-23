@@ -10,7 +10,7 @@ BIN = ${ROOT_DIR}/_scripts
 DOCKER_CONTEXT ?= $(shell docker context ls --format "{{.Current}} {{.Name}}" | grep -oP "^true \K.*")
 
 ## Root environment file (contains ROOT_DOMAIN)
-## When DRT_ENV_DIR is set (bind mount mode), env files are stored there instead of in-tree.
+## When DRT_ENV_DIR is set, env files are stored there instead of in the checkout.
 ifdef DRT_ENV_DIR
 ROOT_ENV = ${DRT_ENV_DIR}/.env_${DOCKER_CONTEXT}
 else

@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 
-# qbittorrent-wrapper – starts qBittorrent and watches
-# ${CONFIG_DIR}/qBittorrent/categories.json for changes.
+# qbittorrent-wrapper – watches ${CONFIG_DIR}/qBittorrent/categories.json
+# and restarts the supervised qBittorrent service when it changes.
+#
+# The base image (linuxserver/qbittorrent) already runs qbittorrent-nox as a
+# supervised s6 service (svc-qbittorrent) under the PUID/PGID user. This
+# wrapper must NOT start a second instance: an extra copy would run as root
+# (ignoring PUID/PGID), fail to bind the WebUI port, and could leave
+# root-owned files in the shared download directory.
 
 set -euo pipefail
 
@@ -9,7 +15,9 @@ set -euo pipefail
 CONFIG_DIR="/config"
 CATS_FILE="${CONFIG_DIR}/qBittorrent/categories.json"
 HASH_FILE="${CONFIG_DIR}/.config_hash"
-export QBT_CONFIG=/config/qBittorrent
+
+# The s6 service that supervises qBittorrent in the base image:
+QBITTORRENT_SERVICE="/run/service/svc-qbittorrent"
 
 # Helper: compute MD5
 hash_file() {
@@ -26,23 +34,13 @@ init_hash() {
     fi
 }
 
-# Start qBittorrent in the background and remember its PID.
-# NOTE: The official image uses the `qbittorrent-nox` binary. We set
-# the location of the config directory in `QBT_CONFIG`, above.
-start_qbittorrent() {
-    export PATH="$PATH:/app"
-    echo "[wrapper] Starting qBittorrent..."
-    /app/qbittorrent-nox &
-    QB_PID=$!
-    echo "[wrapper] qBittorrent PID=${QB_PID}"
-}
-
-# Graceful restart
+# Graceful restart of the supervised qBittorrent service.
+# s6 restarts it as the PUID/PGID user, so we never spawn a root copy.
 restart_qbittorrent() {
-    echo "[wrapper] Restarting qBittorrent (PID ${QB_PID})..."
-    kill -TERM "${QB_PID}" 2>/dev/null || true
-    wait "${QB_PID}" || true   # wait for clean exit (ignore non‑zero)
-    start_qbittorrent
+    echo "[wrapper] Restarting qBittorrent service (${QBITTORRENT_SERVICE})..."
+    if ! s6-svc -r "${QBITTORRENT_SERVICE}"; then
+        echo "[wrapper] WARNING: failed to signal ${QBITTORRENT_SERVICE}" >&2
+    fi
 }
 
 # Background watcher restarts qBittorrent on inotify events.
@@ -71,18 +69,14 @@ watcher() {
 
 main() {
     init_hash
-    start_qbittorrent
 
     # Run the watcher in the background.
     watcher &
 
-    # Wait for the main process (qbittorrent) to exit.
-    # Docker sends SIGTERM/INT to this PID 1 script; we let it
-    # propagate to the child via the `wait` builtin.
-    wait "${QB_PID}"
-    EXIT_CODE=$?
-    echo "[wrapper] qBittorrent exited with code ${EXIT_CODE}"
-    exit ${EXIT_CODE}
+    # qBittorrent itself is supervised by s6, so there is no child process of
+    # our own to wait on. Keep the container's main process alive; Docker
+    # sends SIGTERM/INT to this script, which tears down the container.
+    wait "$!"
 }
 
 main "$@"

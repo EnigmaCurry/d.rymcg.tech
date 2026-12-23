@@ -44,22 +44,17 @@ __help() {
     echo ""
     echo "## Main d.rymcg.tech sub-commands - Optional arguments are printed in brackets [OPTIONAL_ARG]"
     (
-        echo -e "agent-readiness\tRun agent readiness tool"
         echo -e "aliases\tPrint help to setup Bash aliases"
         echo -e "aws [COMMAND]\tManage AWS CloudFormation stacks (login, config, deploy, destroy, ...)"
         echo -e "audit\tPrint security audit of running containers"
         echo -e "cd [SUBDIR]\tEnter a sub-shell and go to the ROOT_DIR directory (or given subdirectory)"
         echo -e "completion\tSetup TAB completion in your shell"
         echo -e "config\tConfigure the current Docker context"
-        echo -e "container-build\tBuild the d-rymcg-tech container image [--docker] [--image TAG] [--push]"
         echo -e "context\tView or set the current Docker context"
         echo -e "daemon-conf\tReconfigures the Docker host's daemon config"
-        echo -e "deploy-pipeline-build\tGuided setup for the d-rymcg-tech Docker image build pipeline"
-        echo -e "deploy-pipeline-template\tScaffold a new deployment pipeline repo with Woodpecker CI"
         echo -e "docker-default-address-pool\tReconfigure the docker daemon network address pool"
         echo -e "dotenv_get\tRetrieve a single env var from the root context config"
         echo -e "droplet\tManage DigitalOcean droplets (alias: gumdrop; 'droplet quick' builds a server in one go)"
-        echo -e "drt [OPTIONS] CONTEXT\tStandalone bootstrap tool (--init/--extract)"
         echo -e "e2e\tEnd-to-end smoke test / installer on a DigitalOcean droplet"
         echo -e "export-env\tExport all .env files for current context as flat env vars"
         echo -e "fail2ban\tConfigure fail2ban on the Docker host"
@@ -240,9 +235,11 @@ __list_projects() {
             echo ""
             set +e
             declare -A descriptions
+            ## 3-argument match() is a GNU awk extension. Invoke gawk by name
+            ## so this parser still works when PATH awk is mawk or BSD awk.
             while IFS=$'\t' read -r dirname desc; do
                 descriptions["$dirname"]="$desc"
-            done < <(awk '
+            done < <(gawk '
                 function output() {
                     if (dirname != "") {
                         sub(/\.$/, "", desc)
@@ -496,7 +493,7 @@ __d.rymcg.tech_completions() {
     if [[ ${COMP_CWORD} == 1 ]]; then
         ## Complete the main command:
         ## d.rymcg.tech <TAB> ...
-        COMMANDS="help create cd make list readme info context new-context tmp-context aliases completion install install-docker status ssh audit sshd-config ssh-expose show-ports s3-volume docker-default-address-pool route routes reconfigure dotenv_get daemon-conf fail2ban networks config image-catalog image-build image-archive image-restore export-env restore-env template-env agent-readiness aws python-deps workstation-usb-image workstation-usb-install workstation-usb-clone workstation-usb-post-install workstation-usb-download-isos workstation-usb-download-docker-packages workstation-usb-test-vm container-build drt deploy-pipeline-template deploy-pipeline-build droplet gumdrop e2e"
+        COMMANDS="help --help -h create cd make list readme info context new-context tmp-context aliases completion install install-docker status ssh audit sshd-config ssh-expose show-ports s3-volume docker-default-address-pool route routes reconfigure dotenv_get daemon-conf fail2ban networks config image-catalog image-build image-archive image-restore export-env restore-env template-env aws python-deps workstation-usb-image workstation-usb-install workstation-usb-clone workstation-usb-post-install workstation-usb-download-isos workstation-usb-download-docker-packages workstation-usb-test-vm droplet gumdrop e2e"
         COMPREPLY=($(compgen -W "${COMMANDS}" "${COMP_WORDS[1]}"))
     elif [[ ${COMP_CWORD} == 2 ]]; then
         ALL_PROJECTS=$(d.rymcg.tech list --raw)
@@ -784,15 +781,7 @@ __export_env() {
         esac
     done
     if [[ -z "${ctx}" ]]; then
-        ctx="${DOCKER_CONTEXT:-${DRT_CONTEXT:-$(${BIN}/docker_context)}}"
-        ## drt names a session with no Docker host 'local'. If a Docker
-        ## context was created and selected during the session (e.g. by
-        ## `d droplet quick`), export that one instead:
-        if [[ "${ctx}" == "local" && -z "${DOCKER_CONTEXT:-}" ]]; then
-            local _current_ctx
-            _current_ctx=$(${BIN}/docker_context 2>/dev/null || true)
-            [[ -n "${_current_ctx}" && "${_current_ctx}" != "default" ]] && ctx="${_current_ctx}"
-        fi
+        ctx="${DOCKER_CONTEXT:-$(${BIN}/docker_context)}"
     fi
     cd "${ROOT_DIR}"
     local _env_base="${DRT_ENV_DIR:-.}"
@@ -1046,7 +1035,7 @@ __export_env() {
         done
     fi
 
-    # Serialize user SSH config if present (excludes auto-generated config-drt)
+    # Serialize user SSH config if present.
     if [[ -r "${HOME}/.ssh/config" ]]; then
         local ssh_data
         ssh_data=$(gzip -cn < "${HOME}/.ssh/config" | base64 -w 0)
@@ -1054,14 +1043,13 @@ __export_env() {
         plaintext+="__ssh_config__=${ssh_data}"$'\n'
     fi
 
-    # Serialize user SSH keys from ~/.ssh (excludes config, known_hosts, auto-generated)
+    # Serialize user SSH keys from ~/.ssh (excludes config and known_hosts)
     local ssh_key_found=false
     for kf in "${HOME}"/.ssh/*; do
         [[ -r "${kf}" ]] || continue
         local kf_name="${kf##*/}"
-        # Skip config files, known_hosts, and auto-generated config-drt
         case "${kf_name}" in
-            config|config-drt|known_hosts|authorized_keys|*.swp) continue ;;
+            config|known_hosts|authorized_keys|*.swp) continue ;;
         esac
         if [[ "${ssh_key_found}" == false ]]; then
             plaintext+=$'\n'"## ssh keys"$'\n'
@@ -1084,7 +1072,7 @@ __export_env() {
                 config/*|keys/*|.git/*|.gitignore|net-mode|*.sops.env) continue ;;
             esac
             if [[ "${drt_config_found}" == false ]]; then
-                plaintext+=$'\n'"## drt user config"$'\n'
+                plaintext+=$'\n'"## workstation config"$'\n'
                 drt_config_found=true
             fi
             local dcf_data
@@ -1319,7 +1307,7 @@ __restore_env() {
             continue
         fi
 
-        # Serialized drt user config: __drt_config__<relative/path>=<base64>
+        # Files under ~/.config/d.rymcg.tech, stored as __drt_config__.
         if [[ "${key}" == __drt_config__* ]]; then
             local dcf_rel="${key#__drt_config__}"
             drt_config_files["${dcf_rel}"]="${val}"
@@ -1597,7 +1585,7 @@ __restore_env() {
         done
     fi
 
-    # Restore drt user config files if present
+    # Restore ~/.config/d.rymcg.tech files if present
     if [[ ${#drt_config_files[@]} -gt 0 ]]; then
         local drt_config_dir="${HOME}/.config/d.rymcg.tech"
         for dcf_rel in "${!drt_config_files[@]}"; do
@@ -1656,7 +1644,7 @@ main() {
     if [[ $# -gt 0 ]]; then
         COMMAND=$1; shift
         case ${COMMAND} in
-            help)
+            help|--help|-h)
                 __help "$@";;
             cd)
                 __change-directory "$@";;
@@ -1748,22 +1736,6 @@ main() {
                 else
                     make --no-print-directory -C "${ROOT_DIR}/_aws" "$@"
                 fi;;
-            agent-readiness)
-                # Auto-detect current Docker context for 'check' command
-                if [[ $# -eq 0 ]]; then
-                    # No args - show help
-                    ${BIN}/agent_readiness.py
-                elif [[ "$1" == "check" ]] && ! echo "$@" | grep -q -- "--context"; then
-                    # 'check' without --context - inject current context
-                    local ctx=$(docker context show 2>/dev/null)
-                    if [[ -n "$ctx" && "$ctx" != "default" ]]; then
-                        ${BIN}/agent_readiness.py check --context "$ctx" "${@:2}"
-                    else
-                        ${BIN}/agent_readiness.py "$@"
-                    fi
-                else
-                    ${BIN}/agent_readiness.py "$@"
-                fi;;
             export-env)
                 __export_env "$@";;
             restore-env)
@@ -1774,18 +1746,10 @@ main() {
                 ${BIN}/gumdrop "$@";;
             e2e)
                 ${ROOT_DIR}/_e2e/e2e.sh "$@";;
-            container-build)
-                ${ROOT_DIR}/_container/container-build.sh "$@";;
-            drt)
-                ${ROOT_DIR}/_container/drt --extract;;
-            deploy-pipeline-template)
-                ${ROOT_DIR}/_container/deploy-pipeline-template.sh "$@";;
             python-deps)
                 make --no-print-directory -C ${ROOT_DIR} python-deps;;
-            deploy-pipeline-build)
-                python3 ${ROOT_DIR}/_container/deploy-pipeline-build.py "$@";;
             *)
-                fault "Invalid command"
+                fault "Invalid command: ${COMMAND}. Run 'd.rymcg.tech help' for usage."
         esac
     else
         __help

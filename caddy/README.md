@@ -7,6 +7,8 @@ terminates TLS, and Caddy serves plain HTTP. This means all of the
 usual Traefik middlewares (IP filtering, HTTP Basic Auth, OAuth2,
 mTLS) are available.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 Optionally, you can enable the experimental TLS passthrough mode,
 where Caddy manages its own certificate (see below).
 

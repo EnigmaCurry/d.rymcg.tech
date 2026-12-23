@@ -2,6 +2,8 @@
 
 [Piwigo](https://piwigo.org/) is an online photo gallery and manager.
 
+This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. If you are new to d.rymcg.tech, read the [main README.md](../README.md) first.
+
 Run `make config` to automatically configure your
 `.env_${DOCKER_CONTEXT}_default` file. 
 
@@ -50,6 +52,17 @@ Enter the Database configuration:
  * User: `piwigo`
  * Password: Use the `MARIADB_PASSWORD` from your `.env_${DOCKER_CONTEXT}_default` file.
  * Database name: `piwigo`
+
+## Backups
+
+`backup-volume` runs a `backup-volume.archive-pre` command in the `db`
+container that writes `piwigo.sql.gz` to the `piwigo_mariadb_dump` volume.
+Include that volume in `BACKUP_VOLUMES` and do **not** include the raw
+`piwigo_mariadb` volume. Restore with:
+
+```
+gunzip -c piwigo.sql.gz | mariadb -u root -p
+```
 
 ## Upgrade
 
