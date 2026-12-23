@@ -529,13 +529,57 @@ layer_7_tls_proxy() {
 ## middlewares (notably oauth2-proxy forward-auth) because Traefik sees
 ## the request at HTTP layer.
 ##
-## Route format: domain:ip:port:scheme:middleware:oauth2_group
+## Route format: domain:ip:port:scheme:middleware:entrypoint:oauth2_group
+##   ip             IPv4, hostname, or bracketed IPv6 such as [fd00::1]
 ##   scheme         "http" (default) or "https" (uses ignorecert@file)
 ##   middleware     one fully-qualified middleware (e.g. "some@file"),
 ##                  or "-" for none — attaches AFTER the oauth2 chain
+##   entrypoint     Traefik entrypoint, or "-" for websecure
 ##   oauth2_group   OIDC group name for auto-injected oauth2 chain,
-##                  or "-" to leave the route unauthenticated
+##                  or "-" to leave the route unauthenticated.
+##                  Last field, so it may contain ':'.
+## Every rendered HTTP router also attaches strip-oauth2-cookie@file.
 ## ------------------------------------------------------------------
+
+layer_7_http_proxy_format_backend() {
+    local addr=$1
+    if [[ "${addr}" == \[*\] ]]; then
+        echo "${addr}"
+    elif [[ "${addr}" == *:* ]]; then
+        echo "[${addr}]"
+    else
+        echo "${addr}"
+    fi
+}
+
+layer_7_http_proxy_split_route() {
+    ## Parse one route into LAYER_7_HTTP_* fields. oauth2_group is last
+    ## so GitHub-style org:team names keep their colon. Bracketed IPv6
+    ## backends keep the colons inside [...].
+    local route=$1
+    local domain rest ip port scheme middleware entrypoint oauth2_group
+    domain=${route%%:*}
+    rest=${route#*:}
+    if [[ "${route}" != *:* ]] || [[ -z "${domain}" ]] || [[ -z "${rest}" ]]; then
+        return 1
+    fi
+    if [[ "${rest}" == \[* ]]; then
+        ip=${rest%%]*}]
+        rest=${rest#*]}
+        rest=${rest#:}
+    else
+        ip=${rest%%:*}
+        rest=${rest#*:}
+    fi
+    IFS=':' read -r port scheme middleware entrypoint oauth2_group <<< "${rest}"
+    LAYER_7_HTTP_DOMAIN=${domain}
+    LAYER_7_HTTP_IP=${ip}
+    LAYER_7_HTTP_PORT=${port}
+    LAYER_7_HTTP_SCHEME=${scheme:--}
+    LAYER_7_HTTP_MIDDLEWARE=${middleware:--}
+    LAYER_7_HTTP_ENTRYPOINT=${entrypoint:--}
+    LAYER_7_HTTP_OAUTH2_GROUP=${oauth2_group:--}
+}
 
 layer_7_http_proxy_get_routes() {
     local ENABLED=$(${BIN}/dotenv -f ${ENV_FILE} get TRAEFIK_LAYER_7_HTTP_PROXY_ENABLED)
@@ -545,19 +589,24 @@ layer_7_http_proxy_get_routes() {
         return
     fi
     echo "## Configured Layer 7 HTTP Routes:" >/dev/stderr
-    (echo "${ROUTES}" | tr ',' '\n' | sed 's/:/\t/g' | sort -u) | column -t
+    echo "${ROUTES}" | tr ',' '\n' | sed '/^$/d' | sort -u
 }
 
 layer_7_http_proxy_list_routes() {
-    local ROUTES="$(layer_7_http_proxy_get_routes)"
+    local ROUTES ROUTE
+    ROUTES="$(layer_7_http_proxy_get_routes)"
     if [[ -z "${ROUTES}" ]]; then
         return
     fi
     (
       echo -e "Domain\tDestination_address\tDestination_port\tScheme\tMiddleware\tEntrypoint\tOAuth2_group"
       echo -e "------\t-------------------\t----------------\t------\t----------\t----------\t------------"
-      echo "${ROUTES}" ) \
-        | column -t
+      while IFS= read -r ROUTE; do
+          [[ -z "${ROUTE}" ]] && continue
+          layer_7_http_proxy_split_route "${ROUTE}" || continue
+          echo -e "${LAYER_7_HTTP_DOMAIN}\t${LAYER_7_HTTP_IP}\t${LAYER_7_HTTP_PORT}\t${LAYER_7_HTTP_SCHEME}\t${LAYER_7_HTTP_MIDDLEWARE}\t${LAYER_7_HTTP_ENTRYPOINT}\t${LAYER_7_HTTP_OAUTH2_GROUP}"
+      done <<< "${ROUTES}"
+    ) | column -t
 }
 
 layer_7_http_proxy_add_ingress_route() {
@@ -570,10 +619,14 @@ layer_7_http_proxy_add_ingress_route() {
     echo
     while
         ask_no_blank "Enter the public domain (Host) for the route:" ROUTE_DOMAIN www.${ROOT_DOMAIN}
-        if layer_7_http_proxy_get_routes 2>/dev/null | grep "^${ROUTE_DOMAIN}\W" >/dev/null 2>&1; then
+        if [[ ! "${ROUTE_DOMAIN}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
+            echo "Domain is invalid."
+            continue
+        fi
+        if layer_7_http_proxy_get_routes 2>/dev/null | grep -E "^${ROUTE_DOMAIN}:" >/dev/null 2>&1; then
             echo
             echo "## That domain is already used in an existing ingress route:"
-            layer_7_http_proxy_get_routes 2>/dev/null | grep "^${ROUTE_DOMAIN}\W"
+            layer_7_http_proxy_get_routes 2>/dev/null | grep -E "^${ROUTE_DOMAIN}:"
             echo
             continue
         fi
@@ -581,17 +634,30 @@ layer_7_http_proxy_add_ingress_route() {
     do true; done
     echo
     while
-        ask_no_blank "Enter the destination IP address to forward to:" ROUTE_IP_ADDRESS 10.13.16.2
-        if ! validate_ip_address ${ROUTE_IP_ADDRESS}; then
-            echo "Invalid IP address."
+        ask_no_blank "Enter the destination IP address or hostname to forward to:" ROUTE_IP_ADDRESS 10.13.16.2
+        ROUTE_IP_ADDRESS=${ROUTE_IP_ADDRESS#[}
+        ROUTE_IP_ADDRESS=${ROUTE_IP_ADDRESS%]}
+        if [[ "${ROUTE_IP_ADDRESS}" == *:* ]]; then
+            if ! validate_ip_address "${ROUTE_IP_ADDRESS}"; then
+                echo "Invalid IPv6 address."
+                continue
+            fi
+        elif [[ "${ROUTE_IP_ADDRESS}" =~ ^[0-9.]+$ ]]; then
+            if ! validate_ip_address "${ROUTE_IP_ADDRESS}"; then
+                echo "Invalid IP address."
+                continue
+            fi
+        elif [[ ! "${ROUTE_IP_ADDRESS}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
+            echo "Invalid hostname."
             continue
         fi
+        ROUTE_IP_ADDRESS=$(layer_7_http_proxy_format_backend "${ROUTE_IP_ADDRESS}")
         false
     do true; done
     echo
     while
         ask_no_blank "Enter the destination TCP port to forward to:" ROUTE_PORT 8080
-        if ! [[ ${ROUTE_PORT} =~ ^[0-9]+$ ]] ; then
+        if ! [[ ${ROUTE_PORT} =~ ^[0-9]+$ ]] || (( ROUTE_PORT < 1 || ROUTE_PORT > 65535 )); then
             echo "Port is invalid."
             continue
         fi
@@ -603,20 +669,44 @@ layer_7_http_proxy_add_ingress_route() {
         ROUTE_SCHEME=https
     fi
     echo
-    ask "Extra middleware to attach (fully-qualified, e.g. some@file), or blank for none:" ROUTE_MIDDLEWARE ""
-    if [[ -z "${ROUTE_MIDDLEWARE}" ]]; then
-        ROUTE_MIDDLEWARE=-
-    fi
+    while
+        ask "Extra middleware to attach (fully-qualified, e.g. some@file), or blank for none:" ROUTE_MIDDLEWARE ""
+        if [[ -z "${ROUTE_MIDDLEWARE}" ]]; then
+            ROUTE_MIDDLEWARE=-
+            break
+        fi
+        if [[ "${ROUTE_MIDDLEWARE}" == *[,:[:space:]]* ]]; then
+            echo "Middleware must be a single fully-qualified name without commas, colons, or spaces."
+            continue
+        fi
+        break
+    do true; done
     echo
-    ask "Traefik entrypoint to bind this route to, or blank for 'websecure':" ROUTE_ENTRYPOINT ""
-    if [[ -z "${ROUTE_ENTRYPOINT}" ]]; then
-        ROUTE_ENTRYPOINT=-
-    fi
+    while
+        ask "Traefik entrypoint to bind this route to, or blank for 'websecure':" ROUTE_ENTRYPOINT ""
+        if [[ -z "${ROUTE_ENTRYPOINT}" ]]; then
+            ROUTE_ENTRYPOINT=-
+            break
+        fi
+        if [[ ! "${ROUTE_ENTRYPOINT}" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
+            echo "Entrypoint name is invalid."
+            continue
+        fi
+        break
+    do true; done
     echo
-    ask "OIDC group name to gate this route with oauth2-proxy, or blank for no oauth2 (may contain ':' — this is the last field):" ROUTE_OAUTH2_GROUP ""
-    if [[ -z "${ROUTE_OAUTH2_GROUP}" ]]; then
-        ROUTE_OAUTH2_GROUP=-
-    fi
+    while
+        ask "OIDC group name to gate this route with oauth2-proxy, or blank for no oauth2 (may contain ':' — this is the last field):" ROUTE_OAUTH2_GROUP ""
+        if [[ -z "${ROUTE_OAUTH2_GROUP}" ]]; then
+            ROUTE_OAUTH2_GROUP=-
+            break
+        fi
+        if [[ "${ROUTE_OAUTH2_GROUP}" == *[,\"\']* ]]; then
+            echo "OAuth2 group must not contain commas or quotes."
+            continue
+        fi
+        break
+    do true; done
     reconfigure_layer_7_http_proxy_routes "${ENV_FILE}" \
         "${ROUTE_DOMAIN}" "${ROUTE_IP_ADDRESS}" "${ROUTE_PORT}" \
         "${ROUTE_SCHEME}" "${ROUTE_MIDDLEWARE}" "${ROUTE_ENTRYPOINT}" "${ROUTE_OAUTH2_GROUP}"
@@ -638,7 +728,7 @@ layer_7_http_proxy_manage_ingress_routes() {
         local TO_DELETE_TMP=$(mktemp)
         (IFS=$'\n'; echo "${routes[*]}") | sort -u > "${ROUTES_TMP}"
         (IFS=$'\n'; echo "${to_delete[*]}") | sort -u > "${TO_DELETE_TMP}"
-        local ROUTES=$(comm -23 "${ROUTES_TMP}" "${TO_DELETE_TMP}" | sed 's/[ \t]\+/:/g' | tr '\n' ',' | sed 's/,\{1,\}/,/g' | sed 's/^,*//;s/,*$//')
+        local ROUTES=$(comm -23 "${ROUTES_TMP}" "${TO_DELETE_TMP}" | tr '\n' ',' | sed 's/,\{1,\}/,/g' | sed 's/^,*//;s/,*$//')
         ${BIN}/reconfigure ${ENV_FILE} "TRAEFIK_LAYER_7_HTTP_PROXY_ROUTES=${ROUTES}"
     fi
     echo
@@ -686,7 +776,7 @@ layer_7_http_proxy() {
     fi
 }
 
-## Upsert or append a 6-field route in TRAEFIK_LAYER_7_HTTP_PROXY_ROUTES.
+## Upsert or append a 7-field route in TRAEFIK_LAYER_7_HTTP_PROXY_ROUTES.
 ## Matches by domain (the first colon-delimited field), same shape as
 ## reconfigure_layer_X_tcp_udp_proxy_routes but with extra fields
 ## (scheme + middleware + entrypoint + oauth2_group).

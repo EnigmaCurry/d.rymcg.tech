@@ -105,4 +105,15 @@ printf '%s\n' "${custom}" | grep -q 'cookieName: custom_session' \
 
 python3 "${ROOT}/oauth2-proxy/strip-oauth2-cookie-all-apps_test.py"
 
+http_proxy=$(ytt -f "${ROOT}/traefik/config/config-template/layer-7-http-proxy.yml" \
+    --data-value layer_7_http_proxy_enabled=true \
+    --data-value 'layer_7_http_proxy_routes=app.example.com:10.13.16.2:8080:http:-:-:admins,foo.example.org:10.13.16.5:8080:http:-:-:-' \
+    --data-value acme_cert_resolver=production)
+printf '%s\n' "${http_proxy}" | grep -A12 'app-example-com-http-proxy:' | grep -q 'strip-oauth2-cookie@file' \
+    || fail "OAuth2 Layer 7 HTTP proxy router should attach strip-oauth2-cookie@file"
+printf '%s\n' "${http_proxy}" | grep -A12 'foo-example-org-http-proxy:' | grep -q 'strip-oauth2-cookie@file' \
+    || fail "unauthenticated Layer 7 HTTP proxy router should attach strip-oauth2-cookie@file"
+printf '%s\n' "${http_proxy}" | grep -A12 'app-example-com-http-proxy:' | grep -q 'forward-auth@docker' \
+    || fail "OAuth2 Layer 7 HTTP proxy router should keep forward-auth@docker"
+
 echo "ok"

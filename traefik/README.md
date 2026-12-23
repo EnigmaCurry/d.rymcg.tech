@@ -649,6 +649,88 @@ the anchor address (from the metadata service at
 not to the public reserved address. A droplet can only have one
 reserved IPv4, in addition to its primary address.
 
+## Layer 7 HTTP proxy (TLS termination)
+
+Traefik can terminate TLS with its own ACME certificate and forward
+the decrypted HTTP request to a backend on another host. Use this when
+the backend speaks plain HTTP, or HTTPS with a certificate Traefik
+should not have to verify. Because Traefik sees the request at the
+HTTP layer, the route can attach middlewares, including oauth2-proxy
+forward-auth.
+
+This is the third remote-proxy option, next to
+[Layer 7 TLS proxy](#layer-7-tls-proxy-tls-passthrough) (SNI
+passthrough, backend keeps its own certificate, oauth2-proxy cannot
+run) and [Layer 4 TCP/UDP proxy](#layer-4-tcpudp-proxy) (raw port
+forwarding on an unused entrypoint).
+
+Environment variables:
+
+ * `TRAEFIK_LAYER_7_HTTP_PROXY_ENABLED=false` - enable the HTTP proxy routes.
+ * `TRAEFIK_LAYER_7_HTTP_PROXY_ROUTES=` - comma separated
+   `domain:ip_address:port:scheme:middleware:entrypoint:oauth2_group`
+   tuples.
+
+Route fields:
+
+ 1. `domain` - public hostname. Traefik matches `Host()` and
+    TLS-terminates with its ACME certificate for this name. DNS for
+    the record must point at this Traefik instance.
+ 2. `ip_address` - backend address as Traefik reaches it. IPv4, a
+    hostname, or a bracketed IPv6 address such as `[fd00::1]`.
+    Unbracketed IPv6 is rejected because the route format uses `:`.
+ 3. `port` - backend TCP port.
+ 4. `scheme` - `http` (Traefik speaks plain HTTP to the backend) or
+    `https` (backend TLS with `ignorecert@file`, which skips
+    certificate verification). Use `https` only when the backend
+    refuses HTTP.
+ 5. `middleware` - one fully-qualified extra middleware to attach
+    after the oauth2 chain, for example `some-mw@file`. `-` means
+    none.
+ 6. `entrypoint` - Traefik entrypoint name. `-` or blank means
+    `websecure`. A custom entrypoint from
+    `TRAEFIK_CUSTOM_ENTRYPOINTS` can publish the route on a different
+    port.
+ 7. `oauth2_group` - OIDC group name from the identity provider. When
+    this is not `-`, the template injects
+    `<router>-oauth2-errors@file` → `forward-auth@docker` →
+    `<router>-oauth2@file` (group check on `X-Auth-Request-Groups`).
+    The errors middleware redirects browsers to `/oauth2/start?rd={url}`
+    so login returns to the original request URL. `-` leaves the
+    route unauthenticated. This is the last field, so the group name
+    may contain `:`, for example `myorg:admins`.
+
+Every Layer 7 HTTP router also attaches `strip-oauth2-cookie@file`.
+OAuth2 routes already strip `_oauth2_proxy` inside
+`forward-auth@docker`; unprotected routes still need the `@file`
+middleware so a backend cannot see the shared session cookie.
+
+Example:
+
+```bash
+TRAEFIK_LAYER_7_HTTP_PROXY_ENABLED=true
+TRAEFIK_LAYER_7_HTTP_PROXY_ROUTES=app.example.com:10.13.16.2:8080:http:-:-:admins,foo.example.org:[fd00::5]:443:https:-:publicweb:-
+```
+
+`make config` has an interactive menu for these routes under
+Advanced Routing. After changing the variables, run `make install`.
+
+## Layer 4 TCP/UDP proxy
+
+Traefik can forward raw TCP or UDP to another host through a custom
+entrypoint. The public port cannot be 443, because `websecure`
+already owns that listener. oauth2-proxy cannot run on these routes:
+Traefik never decrypts HTTP.
+
+Environment variables:
+
+ * `TRAEFIK_LAYER_4_TCP_UDP_PROXY_ENABLED=false` - enable the Layer 4 routes.
+ * `TRAEFIK_LAYER_4_TCP_UDP_PROXY_ROUTES=` - comma separated
+   `entrypoint:ip_address:port:proxy_protocol` tuples, for example
+   `telnet:10.13.16.2:23:0`. Define the named entrypoint first with
+   `TRAEFIK_CUSTOM_ENTRYPOINTS`. `proxy_protocol` is `0` (off), `1`,
+   or `2`.
+
 ## Wireguard VPN
 
 > [!NOTE]
@@ -826,6 +908,10 @@ Traefik [.env](.env-dist) file :
 | `TRAEFIK_LAYER_7_TLS_PROXY_ENABLED`        | (bool) Enable the Layer 7 TLS passthrough proxy                                  | `true`,`false`                                           |
 | `TRAEFIK_LAYER_7_TLS_PROXY_ROUTES`         | Comma separated `domain:ip:port:proxy_protocol` passthrough routes               | `app.example.com:10.13.16.2:443:2`                       |
 | `TRAEFIK_LAYER_7_TLS_PROXY_ENTRYPOINTS`    | Entrypoints the passthrough routers attach to                                    | `websecure`, `websecure,websecure_alt`                   |
+| `TRAEFIK_LAYER_7_HTTP_PROXY_ENABLED`       | (bool) Enable the Layer 7 HTTP proxy                                             | `true`,`false`                                           |
+| `TRAEFIK_LAYER_7_HTTP_PROXY_ROUTES`        | Comma separated `domain:ip:port:scheme:middleware:entrypoint:oauth2_group` routes | `app.example.com:10.13.16.2:8080:http:-:-:admins`        |
+| `TRAEFIK_LAYER_4_TCP_UDP_PROXY_ENABLED`    | (bool) Enable the Layer 4 TCP/UDP proxy                                          | `true`,`false`                                           |
+| `TRAEFIK_LAYER_4_TCP_UDP_PROXY_ROUTES`     | Comma separated `entrypoint:ip:port:proxy_protocol` Layer 4 routes               | `telnet:10.13.16.2:23:0`                                 |
 | `TRAEFIK_LOG_LEVEL`                        | Traefik log level                                                                | `warn`,`error`,`info`, `debug`                           |
 | `TRAEFIK_MPD_ENTRYPOINT_ENABLED`           | (bool) Enable mpd (unencrypted) entrypoint                                       |                                                          |
 | `TRAEFIK_MPD_ENTRYPOINT_HOST`              | Host ip address to bind mpd entrypoint                                           | `0.0.0.0`                                                |
