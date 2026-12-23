@@ -26,6 +26,7 @@
 #@ oidc_aware_preferred = data.values.oidc_aware_preferred
 #@ well_known_server = data.values.well_known_server
 #@ delegate_host = data.values.delegate_host
+#@ root_redirect_url = data.values.root_redirect_url
 #@ cache_capacity_modifier = data.values.cache_capacity_modifier
 #@ rocksdb_cache_capacity_mb = data.values.rocksdb_cache_capacity_mb
 #@ runtime_gc_muzzy = data.values.runtime_gc_muzzy
@@ -118,6 +119,23 @@ services:
       #@   enabled_middlewares.append("strip-oauth2-cookie@file")
       #@ end
       - "traefik.http.routers.(@= router @).middlewares=(@= ','.join(enabled_middlewares) @)"
+
+      #@ if len(str(root_redirect_url).strip()) > 0:
+      #@ root_redirect_router = "{}-root-redirect".format(router)
+      #@ root_redirect_target = str(root_redirect_url).strip().replace("$", "$$$$")
+      #@ root_redirect_middlewares = enabled_middlewares + [root_redirect_router]
+      #! Optional temporary redirect for the bare root path `/` on
+      #! TUWUNEL_TRAEFIK_HOST only. Priority 1000 wins over the main
+      #! router even when root-domain delegation makes the main rule longer.
+      - "traefik.http.routers.(@= root_redirect_router @).rule=Host(`(@= traefik_host @)`) && Path(`/`)"
+      - "traefik.http.routers.(@= root_redirect_router @).priority=1000"
+      - "traefik.http.routers.(@= root_redirect_router @).entrypoints=(@= traefik_entrypoint @)"
+      - "traefik.http.routers.(@= root_redirect_router @).service=(@= router @)"
+      - "traefik.http.middlewares.(@= root_redirect_router @).redirectregex.regex=^.*$$"
+      - "traefik.http.middlewares.(@= root_redirect_router @).redirectregex.replacement=(@= root_redirect_target @)"
+      - "traefik.http.middlewares.(@= root_redirect_router @).redirectregex.permanent=false"
+      - "traefik.http.routers.(@= root_redirect_router @).middlewares=(@= ','.join(root_redirect_middlewares) @)"
+      #@ end
 
       #! Homepage (portal):
       #! See https://gethomepage.dev/configs/docker/#automatic-service-discovery
