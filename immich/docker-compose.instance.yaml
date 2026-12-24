@@ -272,6 +272,7 @@ services:
 volumes:
   model-cache:
   database:
+  cache:
   #@ if use_external_volume:
   uploads:
     driver: local
