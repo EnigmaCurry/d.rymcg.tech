@@ -875,7 +875,7 @@ gumdrop_quick() {
         if [[ "${GQ_RESERVED_IP}" == true ]]; then
             echo "Creating reserved IP in ${REGION} ..."
             GQ_IP=$(doctl compute reserved-ip create --region "${REGION}" --format IP --no-header | awk '{print $1}')
-            doctl compute reserved-ip-action assign "${GQ_IP}" "${DROPLET_ID}" --wait --no-header > /dev/null
+            doctl compute reserved-ip-action assign "${GQ_IP}" "${DROPLET_ID}" --no-header > /dev/null
         fi
     else
         _gq_step "Using existing droplet '${DROPLET_NAME}'"
