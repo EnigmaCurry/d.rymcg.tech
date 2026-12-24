@@ -2,7 +2,7 @@ services:
   immich:
     image: ${IMMICH_IMAGE:-ghcr.io/immich-app/immich-server:release}
     volumes:
-      - uploads:/usr/src/app/upload
+      - uploads:/data
       - cache:/cache
     environment:
       - TZ=${IMMICH_TIMEZONE:-${DEFAULT_TIMEZONE:-Etc/UTC}}
