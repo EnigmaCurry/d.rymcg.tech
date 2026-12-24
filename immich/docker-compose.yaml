@@ -3,6 +3,7 @@ services:
     image: ${IMMICH_IMAGE:-ghcr.io/immich-app/immich-server:release}
     volumes:
       - uploads:/usr/src/app/upload
+      - cache:/cache
     environment:
       - TZ=${IMMICH_TIMEZONE:-${DEFAULT_TIMEZONE:-Etc/UTC}}
       - IMMICH_TRUSTED_PROXIES=${IMMICH_TRUSTED_PROXIES}
