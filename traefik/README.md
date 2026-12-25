@@ -692,24 +692,29 @@ Route fields:
     `TRAEFIK_CUSTOM_ENTRYPOINTS` can publish the route on a different
     port.
  7. `oauth2_group` - OIDC group name from the identity provider. When
-    this is not `-`, the template injects
-    `<router>-oauth2-errors@file` → `forward-auth@docker` →
-    `<router>-oauth2@file` (group check on `X-Auth-Request-Groups`).
-    The errors middleware redirects browsers to `/oauth2/start?rd={url}`
-    so login returns to the original request URL. `-` leaves the
-    route unauthenticated. This is the last field, so the group name
-    may contain `:`, for example `myorg:admins`.
+    this is a group name, the main router attaches
+    `forward-auth@docker` → `<router>-oauth2@file` (group check on
+    `X-Auth-Request-Groups`). A higher-priority `-browser` router
+    adds `<router>-oauth2-errors@file` so document navigations
+    redirect to `/oauth2/start?rd={url}` and login returns to the
+    original request URL. API clients keep a real 401. An `-options`
+    router lets CORS preflights through without forward-auth. `*`
+    allows any authenticated user and skips the group check, which
+    is useful when the identity provider sends no groups claim. `-`
+    leaves the route unauthenticated. This is the last field, so the
+    group name may contain `:`, for example `myorg:admins`.
 
 Every Layer 7 HTTP router also attaches `strip-oauth2-cookie@file`.
 OAuth2 routes already strip `_oauth2_proxy` inside
 `forward-auth@docker`; unprotected routes still need the `@file`
 middleware so a backend cannot see the shared session cookie.
+TLS is inherited from the entrypoint, matching app routers.
 
 Example:
 
 ```bash
 TRAEFIK_LAYER_7_HTTP_PROXY_ENABLED=true
-TRAEFIK_LAYER_7_HTTP_PROXY_ROUTES=app.example.com:10.13.16.2:8080:http:-:-:admins,foo.example.org:[fd00::5]:443:https:-:publicweb:-
+TRAEFIK_LAYER_7_HTTP_PROXY_ROUTES=app.example.com:10.13.16.2:8080:http:-:-:myorg:admins,foo.example.org:[fd00::5]:443:https:-:publicweb:-
 ```
 
 `make config` has an interactive menu for these routes under
@@ -909,7 +914,7 @@ Traefik [.env](.env-dist) file :
 | `TRAEFIK_LAYER_7_TLS_PROXY_ROUTES`         | Comma separated `domain:ip:port:proxy_protocol` passthrough routes               | `app.example.com:10.13.16.2:443:2`                       |
 | `TRAEFIK_LAYER_7_TLS_PROXY_ENTRYPOINTS`    | Entrypoints the passthrough routers attach to                                    | `websecure`, `websecure,websecure_alt`                   |
 | `TRAEFIK_LAYER_7_HTTP_PROXY_ENABLED`       | (bool) Enable the Layer 7 HTTP proxy                                             | `true`,`false`                                           |
-| `TRAEFIK_LAYER_7_HTTP_PROXY_ROUTES`        | Comma separated `domain:ip:port:scheme:middleware:entrypoint:oauth2_group` routes | `app.example.com:10.13.16.2:8080:http:-:-:admins`        |
+| `TRAEFIK_LAYER_7_HTTP_PROXY_ROUTES`        | Comma separated `domain:ip:port:scheme:middleware:entrypoint:oauth2_group` routes | `app.example.com:10.13.16.2:8080:http:-:-:myorg:admins`  |
 | `TRAEFIK_LAYER_4_TCP_UDP_PROXY_ENABLED`    | (bool) Enable the Layer 4 TCP/UDP proxy                                          | `true`,`false`                                           |
 | `TRAEFIK_LAYER_4_TCP_UDP_PROXY_ROUTES`     | Comma separated `entrypoint:ip:port:proxy_protocol` Layer 4 routes               | `telnet:10.13.16.2:23:0`                                 |
 | `TRAEFIK_LOG_LEVEL`                        | Traefik log level                                                                | `warn`,`error`,`info`, `debug`                           |
