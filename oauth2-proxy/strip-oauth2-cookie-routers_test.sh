@@ -105,4 +105,53 @@ printf '%s\n' "${custom}" | grep -q 'cookieName: custom_session' \
 
 python3 "${ROOT}/oauth2-proxy/strip-oauth2-cookie-all-apps_test.py"
 
+http_proxy=$(ytt -f "${ROOT}/traefik/config/config-template/layer-7-http-proxy.yml" \
+    --data-value layer_7_http_proxy_enabled=true \
+    --data-value 'layer_7_http_proxy_routes=app.example.com:10.13.16.2:8080:http:-:-:admins,foo.example.org:10.13.16.5:8080:http:-:-:-' \
+    --data-value custom_entrypoints= \
+    --data-value acme_cert_resolver=production)
+HTTP_PROXY_RENDER="${http_proxy}" python3 - <<'PY' || fail "Layer 7 HTTP proxy cookie-strip or forward-auth attachment is wrong"
+import os
+import sys
+import yaml
+
+doc = yaml.safe_load(os.environ["HTTP_PROXY_RENDER"]) or {}
+routers = ((doc.get("http") or {}).get("routers") or {})
+if not routers:
+    print("no Layer 7 HTTP proxy routers rendered", file=sys.stderr)
+    raise SystemExit(1)
+
+def middlewares(name):
+    router = routers.get(name) or {}
+    return list(router.get("middlewares") or [])
+
+for name, router in routers.items():
+    mws = list((router or {}).get("middlewares") or [])
+    if "strip-oauth2-cookie@file" not in mws:
+        print(f"{name} is missing strip-oauth2-cookie@file: {mws}", file=sys.stderr)
+        raise SystemExit(1)
+    has_auth = "forward-auth@docker" in mws
+    if name.endswith("-options"):
+        if has_auth:
+            print(f"{name} must not attach forward-auth@docker: {mws}", file=sys.stderr)
+            raise SystemExit(1)
+    elif name.endswith("-browser") or name == "app-example-com-http-proxy":
+        if not has_auth:
+            print(f"{name} should attach forward-auth@docker: {mws}", file=sys.stderr)
+            raise SystemExit(1)
+    elif has_auth:
+        print(f"{name} must not attach forward-auth@docker: {mws}", file=sys.stderr)
+        raise SystemExit(1)
+
+for required in (
+    "app-example-com-http-proxy",
+    "app-example-com-http-proxy-browser",
+    "app-example-com-http-proxy-options",
+    "foo-example-org-http-proxy",
+):
+    if required not in routers:
+        print(f"missing router {required}", file=sys.stderr)
+        raise SystemExit(1)
+PY
+
 echo "ok"
