@@ -690,7 +690,10 @@ Route fields:
  6. `entrypoint` - Traefik entrypoint name. `-` or blank means
     `websecure`. A custom entrypoint from
     `TRAEFIK_CUSTOM_ENTRYPOINTS` can publish the route on a different
-    port.
+    port. That custom entrypoint must set `use_https=true`. A
+    non-HTTPS entrypoint serves the route over plain HTTP, skips
+    header stripping, and breaks OAuth2 login because the session
+    cookie is secure-only.
  7. `oauth2_group` - OIDC group name from the identity provider. When
     this is a group name, the main router attaches
     `forward-auth@docker` → `<router>-oauth2@file` (group check on

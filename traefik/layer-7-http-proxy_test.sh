@@ -24,6 +24,7 @@ render() {
     ytt -f "${TEMPLATE}" \
         --data-value "layer_7_http_proxy_enabled=${enabled}" \
         --data-value "layer_7_http_proxy_routes=${routes}" \
+        --data-value "custom_entrypoints=${CUSTOM_ENTRYPOINTS:-publicweb:0.0.0.0:8443:tcp::true}" \
         --data-value acme_cert_resolver=production
 }
 
@@ -194,6 +195,25 @@ assert_fails "app@example.com:10.13.16.2:8080:http:-:-:-" "domains with @ must b
 assert_fails "app.example.com:10.13.16.2/evil:8080:http:-:-:-" "backend addresses with / must be rejected"
 assert_fails "app.example.com:10.13.16.2:8080:http:foo:bar:websecure:admins" "a colon in middleware must be rejected"
 assert_fails "App.example.com:10.13.16.2:8080:http:-:-:admins,app.example.com:10.13.16.3:8080:http:-:-:-" "duplicate domains must be rejected"
+assert_fails "app.example.com:10.13.16.2:8080:http:some mw@file:websecure:-" "middleware with spaces must be rejected"
+assert_fails "app.example.com:10.13.16.2:8080:http:@:websecure:-" "bare @ middleware must be rejected"
+assert_fails "app.example.com:10.13.16.2:8080:http:@file:websecure:-" "middleware without a name must be rejected"
+assert_fails "app.example.com:10.13.16.2:8080:http:some-mw@:websecure:-" "middleware without a provider must be rejected"
+assert_fails "app.example.com:10.13.16.2:8080:http:some-mw:websecure:-" "middleware without @ must be rejected"
+assert_fails "app.example.com:10.13.16.2:8080:http:-:publicweb-:-" "entrypoint with a trailing dash must be rejected"
+assert_fails "app.example.com:10.13.16.2:8080:http:-:_custom:-" "entrypoint starting with underscore must be rejected"
+assert_fails "app.example.com:10.13.16.2:8080:http:-:web.secure:-" "entrypoint with a dot must be rejected"
+assert_fails "app.example.com:10.13.16.2:8080:http:forward-auth@docker:websecure:admins" "forward-auth@docker extra middleware must be rejected on oauth2 routes"
+assert_fails "app.example.com:[:]:8080:http:-:-:-" "[:] must be rejected"
+assert_fails "app.example.com:[..:..]:8080:http:-:-:-" "[..:..] must be rejected"
+assert_fails "app.example.com:[fd00::1::2]:8080:http:-:-:-" "IPv6 with two :: must be rejected"
+assert_fails "app.example.com:[1:2:3:4:5:6:7:8:9]:8080:http:-:-:-" "IPv6 with more than 8 groups must be rejected"
+assert_fails "a..example.com:10.13.16.2:8080:http:-:-:-" "empty DNS labels must be rejected"
+assert_fails "a.-b.example.com:10.13.16.2:8080:http:-:-:-" "labels starting with a dash must be rejected"
+assert_fails "app.example.com:12345:8080:http:-:-:-" "all-digit backends must be rejected"
+if CUSTOM_ENTRYPOINTS='publicweb:0.0.0.0:8443:tcp::false' render true "foo.example.org:10.13.16.5:8080:http:-:publicweb:-" >/dev/null 2>&1; then
+    fail "non-HTTPS custom entrypoints must be rejected"
+fi
 
 # Wizard helpers. Source after bash -n so a broken setup.sh fails first.
 # shellcheck disable=SC1091
@@ -240,28 +260,105 @@ assert_contains "${listed}" "myorg:admins" "route listing should keep colon grou
 assert_contains "${listed}" "My Org Admins" "route listing should keep spaces in a group"
 assert_contains "${listed}" "[fd00::1]" "route listing should keep bracketed IPv6"
 
-# Delete the first route the same way manage_ingress_routes rewrites the env.
-remaining="foo.example.org:[fd00::1]:8080:http:-:-:My Org Admins"
-"${BIN}/reconfigure" "${ENV_FILE}" "TRAEFIK_LAYER_7_HTTP_PROXY_ROUTES=${remaining}"
-got="$("${BIN}/dotenv" -f "${ENV_FILE}" get TRAEFIK_LAYER_7_HTTP_PROXY_ROUTES)"
-[[ "${got}" == "${remaining}" ]] || fail "deleting a route should keep the remaining colon/IPv6 route"
+# Drive the wizard helpers with stubbed prompts.
+ROOT_DOMAIN=example.com
+ASK_QUEUE=()
+ask_no_blank() {
+    local __var=$2
+    [[ "${#ASK_QUEUE[@]}" -gt 0 ]] || fail "ask_no_blank ran out of stubbed answers"
+    printf -v "${__var}" '%s' "${ASK_QUEUE[0]}"
+    ASK_QUEUE=("${ASK_QUEUE[@]:1}")
+}
+ask() { ask_no_blank "$@"; }
+confirm() { return "${CONFIRM_RC:-1}"; }
+validate_ip_address() {
+    [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ || "$1" == *:* ]]
+}
+wizard() {
+    if [[ "${1:-}" == "select" ]]; then
+        printf '%s\n' "${DELETE_ROUTES[@]}"
+    fi
+}
 
-# Duplicate-domain matching must treat dots as literals and ignore case.
+# Mixed-case upsert must replace the existing host and lowercase the stored domain.
+ENV_FILE="${tmp}/.env-upsert"
+cat > "${ENV_FILE}" <<'EOF'
+TRAEFIK_LAYER_7_HTTP_PROXY_ENABLED=true
+TRAEFIK_LAYER_7_HTTP_PROXY_ROUTES=App.example.com:10.13.16.2:8080:http:-:-:admins, foo.example.org:10.13.16.5:8080:http:-:-:-
+TRAEFIK_CUSTOM_ENTRYPOINTS=publicweb:0.0.0.0:8443:tcp::true
+EOF
+reconfigure_layer_7_http_proxy_routes "${ENV_FILE}" \
+    "APP.example.com" "10.13.16.9" "9090" "http" "-" "-" "admins"
+got="$("${BIN}/dotenv" -f "${ENV_FILE}" get TRAEFIK_LAYER_7_HTTP_PROXY_ROUTES)"
+[[ "${got}" == "app.example.com:10.13.16.9:9090:http:-:-:admins,foo.example.org:10.13.16.5:8080:http:-:-:-" ]] \
+    || fail "mixed-case upsert should replace the existing host and trim spaces: ${got}"
+
+# Spaces after commas must not hide a duplicate from the add wizard.
+ENV_FILE="${tmp}/.env-space"
+cat > "${ENV_FILE}" <<'EOF'
+TRAEFIK_LAYER_7_HTTP_PROXY_ENABLED=true
+TRAEFIK_LAYER_7_HTTP_PROXY_ROUTES=app.example.com:10.13.16.2:8080:http:-:-:admins, foo.example.org:10.13.16.5:8080:http:-:-:-
+TRAEFIK_CUSTOM_ENTRYPOINTS=
+EOF
+ASK_QUEUE=(foo.example.org new.example.com 10.13.16.9 9090 "" "" "")
+CONFIRM_RC=1
+layer_7_http_proxy_add_ingress_route >/dev/null
+got="$("${BIN}/dotenv" -f "${ENV_FILE}" get TRAEFIK_LAYER_7_HTTP_PROXY_ROUTES)"
+[[ "${got}" != *foo.example.org:10.13.16.9:9090* ]] \
+    || fail "add wizard must treat a space-prefixed host as a duplicate: ${got}"
+[[ "${got}" == *"new.example.com:10.13.16.9:9090:http:-:-:-"* ]] \
+    || fail "add wizard should accept a new host after rejecting the duplicate: ${got}"
+
+# Escaped duplicate check: a.b.example.com must not collide with axb.example.com.
 ENV_FILE="${tmp}/.env-dup"
 cat > "${ENV_FILE}" <<'EOF'
 TRAEFIK_LAYER_7_HTTP_PROXY_ENABLED=true
 TRAEFIK_LAYER_7_HTTP_PROXY_ROUTES=axb.example.com:10.13.16.2:8080:http:-:-:-
+TRAEFIK_CUSTOM_ENTRYPOINTS=
 EOF
-ROUTE_DOMAIN_RE=$(regex_escape "a.b.example.com")
-if layer_7_http_proxy_get_routes 2>/dev/null | grep -iE "^${ROUTE_DOMAIN_RE}:" >/dev/null 2>&1; then
-    fail "a.b.example.com must not match existing axb.example.com"
+ASK_QUEUE=(a.b.example.com 10.13.16.3 8081 "" "" "")
+CONFIRM_RC=1
+layer_7_http_proxy_add_ingress_route >/dev/null
+got="$("${BIN}/dotenv" -f "${ENV_FILE}" get TRAEFIK_LAYER_7_HTTP_PROXY_ROUTES)"
+[[ "${got}" == *"a.b.example.com:10.13.16.3:8081:http:-:-:-"* ]] \
+    || fail "escaped duplicate check should allow a.b.example.com beside axb.example.com: ${got}"
+
+# Case-insensitive duplicate: AXB.example.com must be rejected, then a new host accepted.
+ASK_QUEUE=(AXB.example.com other.example.com 10.13.16.4 8082 "" "" "")
+layer_7_http_proxy_add_ingress_route >/dev/null
+got="$("${BIN}/dotenv" -f "${ENV_FILE}" get TRAEFIK_LAYER_7_HTTP_PROXY_ROUTES)"
+[[ "${got}" == *"other.example.com:10.13.16.4:8082:http:-:-:-"* ]] \
+    || fail "duplicate check should ignore case and then accept a new host: ${got}"
+[[ "${got}" != *"axb.example.com:10.13.16.4"* ]] \
+    || fail "case-insensitive duplicate check should not rewrite axb.example.com: ${got}"
+
+# Delete the middle route, then the last remaining route, through manage_ingress_routes.
+ENV_FILE="${tmp}/.env-del"
+cat > "${ENV_FILE}" <<'EOF'
+TRAEFIK_LAYER_7_HTTP_PROXY_ENABLED=true
+TRAEFIK_LAYER_7_HTTP_PROXY_ROUTES=one.example.com:10.13.16.2:8080:http:-:-:-,two.example.com:10.13.16.3:8080:http:-:-:-,three.example.com:10.13.16.4:8080:http:-:-:-
+TRAEFIK_CUSTOM_ENTRYPOINTS=
+EOF
+CONFIRM_RC=0
+DELETE_ROUTES=("two.example.com:10.13.16.3:8080:http:-:-:-")
+layer_7_http_proxy_manage_ingress_routes >/dev/null
+got="$("${BIN}/dotenv" -f "${ENV_FILE}" get TRAEFIK_LAYER_7_HTTP_PROXY_ROUTES)"
+[[ "${got}" == "one.example.com:10.13.16.2:8080:http:-:-:-,three.example.com:10.13.16.4:8080:http:-:-:-" ]] \
+    || fail "deleting the middle route should keep the others: ${got}"
+DELETE_ROUTES=("three.example.com:10.13.16.4:8080:http:-:-:-")
+layer_7_http_proxy_manage_ingress_routes >/dev/null
+got="$("${BIN}/dotenv" -f "${ENV_FILE}" get TRAEFIK_LAYER_7_HTTP_PROXY_ROUTES)"
+[[ "${got}" == "one.example.com:10.13.16.2:8080:http:-:-:-" ]] \
+    || fail "deleting the last route should keep the first: ${got}"
+
+layer_7_http_proxy_valid_middleware "some-mw@file" || fail "some-mw@file should be a valid middleware"
+if layer_7_http_proxy_valid_middleware "some-mw"; then
+    fail "middleware without @ must be rejected by the wizard"
 fi
-ROUTE_DOMAIN_RE=$(regex_escape "axb.example.com")
-layer_7_http_proxy_get_routes 2>/dev/null | grep -iE "^${ROUTE_DOMAIN_RE}:" >/dev/null 2>&1 \
-    || fail "duplicate-domain grep should match the existing host"
-ROUTE_DOMAIN_RE=$(regex_escape "AXB.example.com")
-layer_7_http_proxy_get_routes 2>/dev/null | grep -iE "^${ROUTE_DOMAIN_RE}:" >/dev/null 2>&1 \
-    || fail "duplicate-domain grep should be case-insensitive"
+layer_7_http_proxy_valid_entrypoint "publicweb" || fail "publicweb should be a valid entrypoint"
+if layer_7_http_proxy_valid_entrypoint "publicweb-"; then
+    fail "entrypoint with a trailing dash must be rejected by the wizard"
+fi
 
 grep -q 'TRAEFIK_LAYER_7_HTTP_PROXY_ENABLED' .env-dist \
     || fail ".env-dist must document TRAEFIK_LAYER_7_HTTP_PROXY_ENABLED"

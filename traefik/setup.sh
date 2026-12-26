@@ -554,6 +554,57 @@ layer_7_http_proxy_valid_port() {
     (( 10#${port} <= 65535 ))
 }
 
+layer_7_http_proxy_valid_ident() {
+    [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
+}
+
+layer_7_http_proxy_valid_middleware() {
+    local name=${1%%@*}
+    local provider=${1#*@}
+    [[ "$1" == *@* ]] || return 1
+    [[ "${provider}" != *@* ]] || return 1
+    layer_7_http_proxy_valid_ident "${name}" && layer_7_http_proxy_valid_ident "${provider}"
+}
+
+layer_7_http_proxy_valid_entrypoint() {
+    [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?$ ]]
+}
+
+layer_7_http_proxy_valid_domain() {
+    local domain=$1 label
+    [[ -n "${domain}" && ! "${domain}" =~ ^[0-9]+$ ]] || return 1
+    IFS='.' read -ra labels <<< "${domain}"
+    for label in "${labels[@]}"; do
+        [[ "${label}" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] || return 1
+    done
+}
+
+layer_7_http_proxy_trim() {
+    local value=$1
+    value=${value#"${value%%[![:space:]]*}"}
+    value=${value%"${value##*[![:space:]]}"}
+    printf '%s' "${value}"
+}
+
+layer_7_http_proxy_entrypoint_https() {
+    local name=$1 custom
+    local -a parts entries
+    [[ "${name}" == "websecure" || "${name}" == "-" || -z "${name}" ]] && return 0
+    local customs
+    customs=$(${BIN}/dotenv -f ${ENV_FILE} get TRAEFIK_CUSTOM_ENTRYPOINTS)
+    IFS=',' read -ra entries <<< "${customs}"
+    for custom in "${entries[@]}"; do
+        custom=$(layer_7_http_proxy_trim "${custom}")
+        [[ -z "${custom}" ]] && continue
+        IFS=':' read -ra parts <<< "${custom}"
+        if [[ "${parts[0]}" == "${name}" ]]; then
+            [[ "${parts[5]:-}" == "true" ]]
+            return
+        fi
+    done
+    return 1
+}
+
 layer_7_http_proxy_format_backend() {
     local addr=$1
     if [[ "${addr}" == \[*\] ]]; then
@@ -636,7 +687,7 @@ layer_7_http_proxy_get_routes() {
         return
     fi
     echo "## Configured Layer 7 HTTP Routes:" >&2
-    echo "${ROUTES}" | tr ',' '\n' | sed '/^$/d' | sort -u
+    echo "${ROUTES}" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | sed '/^$/d' | sort -u
 }
 
 layer_7_http_proxy_list_routes() {
@@ -666,11 +717,12 @@ layer_7_http_proxy_add_ingress_route() {
     echo " * Traefik will terminate TLS using its ACME cert; the backend can stay plain HTTP."
     echo " * Use scheme=https only if the backend requires TLS (a self-signed cert is fine —"
     echo "   Traefik uses serversTransports.ignorecert@file to skip cert verification)."
+    echo " * Custom entrypoints for these routes need use_https=true so TLS and header stripping apply."
     echo
     while
         ask_no_blank "Enter the public domain (Host) for the route:" ROUTE_DOMAIN www.${ROOT_DOMAIN}
         ROUTE_DOMAIN=${ROUTE_DOMAIN,,}
-        if [[ ! "${ROUTE_DOMAIN}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
+        if ! layer_7_http_proxy_valid_domain "${ROUTE_DOMAIN}"; then
             echo "Domain is invalid."
             continue
         fi
@@ -704,7 +756,7 @@ layer_7_http_proxy_add_ingress_route() {
                 echo "Invalid IP address."
                 continue
             fi
-        elif [[ ! "${ROUTE_IP_ADDRESS}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
+        elif ! layer_7_http_proxy_valid_domain "${ROUTE_IP_ADDRESS}"; then
             echo "Invalid hostname."
             continue
         fi
@@ -732,8 +784,8 @@ layer_7_http_proxy_add_ingress_route() {
             ROUTE_MIDDLEWARE=-
             break
         fi
-        if [[ "${ROUTE_MIDDLEWARE}" == *[,:[:space:]]* ]]; then
-            echo "Middleware must be a single fully-qualified name without commas, colons, or spaces."
+        if ! layer_7_http_proxy_valid_middleware "${ROUTE_MIDDLEWARE}"; then
+            echo "Middleware must be a fully-qualified name such as some-mw@file."
             continue
         fi
         break
@@ -745,8 +797,12 @@ layer_7_http_proxy_add_ingress_route() {
             ROUTE_ENTRYPOINT=-
             break
         fi
-        if [[ ! "${ROUTE_ENTRYPOINT}" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
+        if ! layer_7_http_proxy_valid_entrypoint "${ROUTE_ENTRYPOINT}"; then
             echo "Entrypoint name is invalid."
+            continue
+        fi
+        if ! layer_7_http_proxy_entrypoint_https "${ROUTE_ENTRYPOINT}"; then
+            echo "Layer 7 HTTP proxy entrypoints must be websecure or a custom entrypoint with use_https=true."
             continue
         fi
         break
@@ -764,6 +820,10 @@ layer_7_http_proxy_add_ingress_route() {
         fi
         break
     do true; done
+    if [[ "${ROUTE_OAUTH2_GROUP}" != "-" && "${ROUTE_MIDDLEWARE}" == "forward-auth@docker" ]]; then
+        echo "forward-auth@docker is already attached when oauth2_group is set."
+        return 1
+    fi
     reconfigure_layer_7_http_proxy_routes "${ENV_FILE}" \
         "${ROUTE_DOMAIN}" "${ROUTE_IP_ADDRESS}" "${ROUTE_PORT}" \
         "${ROUTE_SCHEME}" "${ROUTE_MIDDLEWARE}" "${ROUTE_ENTRYPOINT}" "${ROUTE_OAUTH2_GROUP}"
@@ -863,7 +923,10 @@ reconfigure_layer_7_http_proxy_routes() {
 
     IFS=',' read -ra ROUTE_ARRAY <<< "$ROUTES"
     for ROUTE in "${ROUTE_ARRAY[@]}"; do
+        ROUTE=$(layer_7_http_proxy_trim "${ROUTE}")
+        [[ -z "${ROUTE}" ]] && continue
         local ROUTE_HOST=${ROUTE%%:*}
+        ROUTE_HOST=$(layer_7_http_proxy_trim "${ROUTE_HOST}")
         if [[ "${ROUTE_HOST,,}" == "${ROUTE_DOMAIN}" ]]; then
             UPDATED_ROUTES+="${NEW_ROUTE},"
             ENTRY_FOUND=true

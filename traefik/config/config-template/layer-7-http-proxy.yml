@@ -56,20 +56,85 @@
 #@   fail("layer 7 HTTP proxy route %r: %s" % (route, message))
 #@ end
 
-#@ def valid_hostname(name):
+#@ def valid_ident(name):
 #@   if not len(name):
 #@     return False
 #@   end
-#@   allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-"
+#@   allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+#@   first = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+#@   if first.find(name[0]) < 0:
+#@     return False
+#@   end
 #@   for i in range(len(name)):
 #@     if allowed.find(name[i]) < 0:
 #@       return False
 #@     end
 #@   end
-#@   if name.startswith(".") or name.startswith("-") or name.endswith(".") or name.endswith("-"):
+#@   return True
+#@ end
+
+#@ def valid_label(label):
+#@   if not len(label) or label.startswith("-") or label.endswith("-"):
 #@     return False
 #@   end
+#@   allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
+#@   for i in range(len(label)):
+#@     if allowed.find(label[i]) < 0:
+#@       return False
+#@     end
+#@   end
 #@   return True
+#@ end
+
+#@ def valid_hostname(name):
+#@   if not len(name) or name.isdigit():
+#@     return False
+#@   end
+#@   for label in name.split("."):
+#@     if not valid_label(label):
+#@       return False
+#@     end
+#@   end
+#@   return True
+#@ end
+
+#@ def valid_entrypoint(name):
+#@   if not len(name) or name.startswith("-") or name.endswith("-") or name.startswith("_"):
+#@     return False
+#@   end
+#@   allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+#@   first = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+#@   if first.find(name[0]) < 0:
+#@     return False
+#@   end
+#@   for i in range(len(name)):
+#@     if allowed.find(name[i]) < 0:
+#@       return False
+#@     end
+#@   end
+#@   return True
+#@ end
+
+#@ def valid_middleware(name):
+#@   parts = name.split("@")
+#@   return len(parts) == 2 and valid_ident(parts[0]) and valid_ident(parts[1])
+#@ end
+
+#@ def https_entrypoint(name):
+#@   if name == "websecure":
+#@     return True
+#@   end
+#@   for custom in data.values.custom_entrypoints.split(","):
+#@     custom = custom.strip()
+#@     if not len(custom):
+#@       continue
+#@     end
+#@     parts = custom.split(":")
+#@     if parts[0] == name:
+#@       return len(parts) > 5 and parts[5] == "true"
+#@     end
+#@   end
+#@   return False
 #@ end
 
 #@ def valid_ipv4(name):
@@ -88,17 +153,61 @@
 #@   return True
 #@ end
 
-#@ def valid_ipv6_inner(inner):
-#@   if not len(inner) or inner.find(":") < 0 or inner.find("/") >= 0:
+#@ def valid_hex_group(part):
+#@   if not len(part) or len(part) > 4:
 #@     return False
 #@   end
-#@   allowed = "0123456789abcdefABCDEF:."
-#@   for i in range(len(inner)):
-#@     if allowed.find(inner[i]) < 0:
+#@   allowed = "0123456789abcdefABCDEF"
+#@   for i in range(len(part)):
+#@     if allowed.find(part[i]) < 0:
 #@       return False
 #@     end
 #@   end
 #@   return True
+#@ end
+
+#@ def ipv6_group_count(parts):
+#@   count = 0
+#@   for i in range(len(parts)):
+#@     part = parts[i]
+#@     if not len(part):
+#@       return -1
+#@     end
+#@     if part.find(".") >= 0:
+#@       if i != len(parts) - 1 or not valid_ipv4(part):
+#@         return -1
+#@       end
+#@       count += 2
+#@     elif not valid_hex_group(part):
+#@       return -1
+#@     else:
+#@       count += 1
+#@     end
+#@   end
+#@   return count
+#@ end
+
+#@ def valid_ipv6_inner(inner):
+#@   if not len(inner) or inner.find(":") < 0 or inner.find("/") >= 0:
+#@     return False
+#@   end
+#@   if inner.find(":::") >= 0 or inner.count("::") > 1:
+#@     return False
+#@   end
+#@   compressed = inner.find("::") >= 0
+#@   if compressed:
+#@     sides = inner.split("::")
+#@     left = sides[0].split(":") if len(sides[0]) else []
+#@     right = sides[1].split(":") if len(sides[1]) else []
+#@     if ipv6_group_count(left) < 0 or ipv6_group_count(right) < 0:
+#@       return False
+#@     end
+#@     return ipv6_group_count(left) + ipv6_group_count(right) < 8
+#@   end
+#@   if inner.startswith(":") or inner.endswith(":"):
+#@     return False
+#@   end
+#@   return ipv6_group_count(inner.split(":")) == 8
 #@ end
 
 #@ def router_name_for(domain):
@@ -171,16 +280,22 @@
 #@     fail_route(route, "scheme must be http or https")
 #@   end
 #@   extra_mw = tail[2].strip() if len(tail) > 2 and tail[2].strip() != "-" and len(tail[2].strip()) else ""
-#@   if extra_mw and extra_mw.find("@") < 0:
+#@   if extra_mw and not valid_middleware(extra_mw):
 #@     fail_route(route, "middleware must be a fully-qualified name such as some-mw@file")
 #@   end
 #@   entrypoint = tail[3].strip() if len(tail) > 3 and tail[3].strip() != "-" and len(tail[3].strip()) else "websecure"
-#@   if not valid_hostname(entrypoint.replace("_", "a")):
+#@   if not valid_entrypoint(entrypoint):
 #@     fail_route(route, "entrypoint name is invalid")
+#@   end
+#@   if not https_entrypoint(entrypoint):
+#@     fail_route(route, "entrypoint must be websecure or a custom entrypoint with use_https=true")
 #@   end
 #@   oauth2_group = tail[4].strip() if len(tail) > 4 and tail[4].strip() != "-" and len(tail[4].strip()) else ""
 #@   if oauth2_group.find("\"") >= 0 or oauth2_group.find("'") >= 0:
 #@     fail_route(route, "oauth2_group must not contain quotes")
+#@   end
+#@   if extra_mw == "forward-auth@docker" and len(oauth2_group):
+#@     fail_route(route, "forward-auth@docker is already attached by oauth2_group")
 #@   end
 #@   return {
 #@     "domain": domain,
