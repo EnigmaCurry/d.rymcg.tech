@@ -1,0 +1,25 @@
+## Pin script-wizard from .tools.lock.json and check that choose --default
+## matches option values. 0.1.34 treated a numeric default as a list index,
+## which made bifrost `make key` exit 1 after the TTL prompt.
+
+name: script-wizard
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  choose-default:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned script-wizard
+        run: _scripts/install_script-wizard --yes
+
+      - name: choose --default matches numeric option values
+        run: bash _scripts/tests/script_wizard_choose_default_test.sh
