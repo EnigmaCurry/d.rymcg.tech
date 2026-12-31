@@ -13,8 +13,14 @@ This is a [d.rymcg.tech](https://github.com/EnigmaCurry/d.rymcg.tech) project. I
 make config
 ```
 The [default configuration](.env-dist) disables PHP
-(`NGINX_DOCKER_COMPOSE_PROFILES=` blank), and so by default it is
+(`NGINX_DOCKER_COMPOSE_PROFILES=nginx`), and so by default it is
 essentially just a static file server.
+
+`make config` asks which profiles to enable. When PHP is off, it also
+asks whether this instance should serve a single static site
+(`NGINX_TEMPLATE=default.template.conf`) or many static sites, one
+folder per subdomain (`NGINX_TEMPLATE=multi-site.template.conf`). See
+[Multi-site mode](#multi-site-mode).
 
 The config tool automatically enables or disables the optional
 profiles for PHP and PostgreSQL, based on your preferences. To
@@ -36,9 +42,158 @@ configure them manually, set the variables in the config file
 
  * Set `NGINX_TEMPLATE=php-fpm.template.conf`. This sets the nginx
    template that loads the PHP config.
+ * Set `NGINX_TEMPLATE=multi-site.template.conf` to host many static
+   sites from one instance. `NGINX_TRAEFIK_HOST` is then the base
+   domain. See [Multi-site mode](#multi-site-mode).
  * For production, set `NGINX_DEBUG_MODE=false` and for development mode set
    `NGINX_DEBUG_MODE=true`. This will enable printing error tracebacks in
    the browser.
+
+## Multi-site mode
+
+Multi-site mode lets one nginx instance host any number of static
+websites. Each site is a folder in the nginx files volume and is
+served at the root of its own subdomain:
+
+| Folder in the volume | Public URL |
+| --- | --- |
+| `/app/sites/blog/` | `https://blog.sites.example.com/` |
+| `/app/sites/docs/` | `https://docs.sites.example.com/` |
+
+`blog.sites.example.com/` serves `/app/sites/blog/index.html`. Sites
+are not mounted under a sub-path.
+
+Adding a site is: create a folder named after the site and upload
+files. The new host is live immediately. nginx does not need a reload,
+and you do not need to run `make config`, `make install`, or change
+Traefik. Deleting a site is deleting that folder.
+
+Unknown hosts, missing folders, nested names such as
+`a.b.sites.example.com`, and names outside `[a-z0-9-]+` return 404.
+The Host header is never used as a filesystem path unless it matches
+that name pattern, so it cannot be used for path traversal.
+
+### Setup
+
+1. Run `make config`. Leave the `php-fpm` profile off, choose
+   `multi-site.template.conf`, and set `NGINX_TRAEFIK_HOST` to the
+   base domain (for example `sites.example.com`).
+2. Create the DNS and TLS records described below. Traefik must
+   already be using a DNS-01 challenge (Acme.sh + ACME-DNS, or
+   Traefik builtin ACME with `TRAEFIK_ACME_CHALLENGE=dns`). TLS-ALPN-01
+   cannot issue a wildcard certificate.
+3. Run `make install`.
+
+Traefik routes every one-label subdomain of the base domain to this
+nginx container:
+
+```
+Host(`*.sites.example.com`)
+```
+
+nginx then serves only names matching `[a-z0-9-]+`. The apex
+`sites.example.com` is not served.
+
+### DNS
+
+Create a wildcard record that points every site hostname at this
+server, for example:
+
+```
+*.sites.example.com.   A   123.123.123.123
+```
+
+A wildcard certificate does not cover the apex, and multi-site mode
+does not serve the apex, so an A record for `sites.example.com` is
+optional.
+
+If you use Acme.sh + ACME-DNS, also create the `_acme-challenge`
+CNAME that `make acme-sh-register` prints after you add the
+certificate. See [traefik/README.md](../traefik/README.md).
+
+### Wildcard TLS certificate
+
+d.rymcg.tech applications do not request their own certificates.
+Traefik serves the certificates listed in `TRAEFIK_ACME_CERT_DOMAINS`
+on the entrypoint. Site hostnames are not known in advance, so add a
+wildcard certificate for `*.<base-domain>` (for example
+`*.sites.example.com`) before clients visit a site.
+
+A wildcard for the context root (`*.example.com`) does **not** cover
+`blog.sites.example.com`. The certificate name must be
+`*.sites.example.com`.
+
+Wildcard certificates require a DNS-01 challenge:
+
+ * **Acme.sh + ACME-DNS** (recommended): DNS-01 is the only challenge
+   this method uses, so wildcards work. After adding the cert, run
+   `(Re-)Register acme-dns CNAME records for all certs` and create
+   the printed CNAME.
+ * **Traefik builtin ACME + DNS-01**: set `TRAEFIK_ACME_CHALLENGE=dns`
+   and the DNS provider credentials in the Traefik env file.
+ * **Traefik builtin ACME + TLS-ALPN-01**: this cannot issue
+   wildcards. Switch Traefik to one of the DNS-01 methods above.
+
+In the Traefik directory:
+
+```
+make certs
+```
+
+Create a certificate whose main name (or a SAN) is
+`*.sites.example.com`. Then reinstall Traefik:
+
+```
+make install
+```
+
+Until that certificate is installed, browsers will see Traefik's
+self-signed default certificate for the new hostnames.
+
+### Manage sites over sftp
+
+The files live in the Docker volume `nginx_files` (or
+`nginx_<instance>_files` for a named instance). Mount that volume
+into the [sftp](../sftp) app so an sftp user can create and delete
+site folders.
+
+The sftp account UID must match `NGINX_OWNER_UID` (default `54321`)
+so files the sftp user writes are readable by nginx.
+
+1. Install nginx first so the volume exists (`make install` in this
+   directory).
+2. In the `sftp` directory, set the user UID and mount the volume.
+   Replace `ryan` with the sftp username you want:
+
+```
+make reconfigure var=SFTP_USERS=ryan:54321
+make reconfigure var=SFTP_VOLUMES=nginx_files:ryan:web
+make install
+```
+
+`SFTP_VOLUMES` is a comma-separated list of `volume:user:mount`
+tuples. After install, that user sees the nginx volume at `/web`.
+Site folders go in `/web/sites/<name>/`.
+
+3. Add your SSH key (`make ssh-copy-id user=ryan` in the sftp
+   directory) and connect (`make open` in the sftp directory, or
+   `sftp -P 2223 ryan@<host>`).
+
+Add a site:
+
+```
+sftp> mkdir /web/sites/blog
+sftp> put index.html /web/sites/blog/index.html
+```
+
+Then open `https://blog.sites.example.com/`. No nginx reload is
+required.
+
+Remove a site by deleting its folder (`rm -r /web/sites/blog` from
+sftp, or the equivalent in an sftp client).
+
+Keep directories executable/readable (`755`) and files readable
+(`644`) so nginx can serve them.
 
 ## Install
 
