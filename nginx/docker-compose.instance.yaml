@@ -10,6 +10,7 @@
 #@ instance = data.values.instance
 #@ context = data.values.context
 #@ traefik_host = data.values.traefik_host
+#@ nginx_template = data.values.nginx_template
 #@ traefik_entrypoint = data.values.traefik_entrypoint
 #@ ip_sourcerange = data.values.ip_sourcerange
 #@ enable_http_auth = len(data.values.http_auth.strip()) > 0
@@ -33,7 +34,14 @@ services:
       #@ router = "{}-{}-{}".format(project,instance,service)
 
       #! The host matching router rule:
-      #@ router_rule = "Host(`" + str(traefik_host) + "`)"
+      #! Multi-site mode matches one subdomain label of the base domain.
+      #! Traefik v3 Host(`*.example.com`) is the wildcard form of Host().
+      #! nginx still restricts site names to [a-z0-9-]+.
+      #@ if nginx_template == "multi-site.template.conf":
+      #@   router_rule = "Host(`*." + str(traefik_host) + "`)"
+      #@ else:
+      #@   router_rule = "Host(`" + str(traefik_host) + "`)"
+      #@ end
       - "traefik.http.routers.(@= router @).rule=(@= router_rule @)"
       - "traefik.http.routers.(@= router @).entrypoints=(@= traefik_entrypoint @)"
       #@ enabled_middlewares.append("{}-ipallowlist".format(router))

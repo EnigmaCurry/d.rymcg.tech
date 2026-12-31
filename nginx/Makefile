@@ -8,14 +8,29 @@ config-hook:
 #### reconfigure_ask asks the user a question to set the variable into the .env file, and with a provided default value.
 #### reconfigure sets the value of a variable in the .env file without asking.
 #### reconfigure_htpasswd will configure the HTTP Basic Authentication setting the var name and with a provided default value.
-	@${BIN}/reconfigure_ask ${ENV_FILE} NGINX_TRAEFIK_HOST "Enter the nginx domain name" www${INSTANCE_URL_SUFFIX}.${ROOT_DOMAIN}
 	@${BIN}/reconfigure ${ENV_FILE} NGINX_INSTANCE=$${instance:-default}
 	@echo ""
 #### Choose which docker-compose profiles to enable:
 	@${BIN}/reconfigure_compose_profiles_select ${ENV_FILE} nginx="Base Nginx config (don't unselect this, it is required)" php-fpm="PHP script support + Redis session store" postgres="PostgreSQL database"
 	@echo ""
-#### Set the ngninx template depending on if php-fpm was enabled:
-	@${BIN}/dotenv -f ${ENV_FILE} get NGINX_DOCKER_COMPOSE_PROFILES | sed 's/,/\n/g' | grep php-fpm >/dev/null && ${BIN}/reconfigure ${ENV_FILE} NGINX_TEMPLATE=php-fpm.template.conf || ${BIN}/reconfigure ${ENV_FILE} NGINX_TEMPLATE=default.template.conf
+#### Set the nginx template depending on if php-fpm was enabled:
+	@if ${BIN}/dotenv -f ${ENV_FILE} get NGINX_DOCKER_COMPOSE_PROFILES | sed 's/,/\n/g' | grep php-fpm >/dev/null; then \
+		${BIN}/reconfigure ${ENV_FILE} NGINX_TEMPLATE=php-fpm.template.conf; \
+	else \
+		if [ "$$(${BIN}/dotenv -f ${ENV_FILE} get NGINX_TEMPLATE)" = "php-fpm.template.conf" ]; then \
+			${BIN}/reconfigure ${ENV_FILE} NGINX_TEMPLATE=default.template.conf; \
+		fi; \
+		echo "Single-site serves one hostname from /app/public."; \
+		echo "Multi-site serves /app/sites/<name>/ at <name>.<base-domain>."; \
+		echo; \
+		${BIN}/reconfigure_choose ${ENV_FILE} NGINX_TEMPLATE "Choose the nginx mode" "default.template.conf" "multi-site.template.conf"; \
+	fi
+#### Ask for the public hostname (base domain in multi-site mode):
+	@if [ "$$(${BIN}/dotenv -f ${ENV_FILE} get NGINX_TEMPLATE)" = "multi-site.template.conf" ]; then \
+		${BIN}/reconfigure_ask ${ENV_FILE} NGINX_TRAEFIK_HOST "Enter the multi-site base domain (each site is <name>.<base-domain>)" sites${INSTANCE_URL_SUFFIX}.${ROOT_DOMAIN}; \
+	else \
+		${BIN}/reconfigure_ask ${ENV_FILE} NGINX_TRAEFIK_HOST "Enter the nginx domain name" www${INSTANCE_URL_SUFFIX}.${ROOT_DOMAIN}; \
+	fi
 #### Set the postgres database password if postgres was enabled:
 	@${BIN}/dotenv -f ${ENV_FILE} get NGINX_DOCKER_COMPOSE_PROFILES | sed 's/,/\n/g' | grep postgres >/dev/null && ${BIN}/reconfigure_password ${ENV_FILE} NGINX_POSTGRES_PASSWORD || true
 #### Choose which PHP index file to install:
@@ -42,7 +57,7 @@ override-hook:
 ####                         # (this hardcodes the string into docker-compose.override.yaml)
 ####   name=@VARIABLE_NAME   # sets the template 'name' field to the literal string '${VARIABLE_NAME}'
 ####                         # (used for regular docker-compose expansion of env vars by name.)
-	@${BIN}/docker_compose_override ${ENV_FILE} project=:nginx instance=@NGINX_INSTANCE traefik_host=@NGINX_TRAEFIK_HOST http_auth=NGINX_HTTP_AUTH http_auth_var=@NGINX_HTTP_AUTH ip_sourcerange=@NGINX_IP_SOURCERANGE oauth2=NGINX_OAUTH2 authorized_group=NGINX_OAUTH2_AUTHORIZED_GROUP enable_mtls_auth=NGINX_MTLS_AUTH mtls_authorized_certs=NGINX_MTLS_AUTHORIZED_CERTS traefik_entrypoint=NGINX_TRAEFIK_ENTRYPOINT
+	@${BIN}/docker_compose_override ${ENV_FILE} project=:nginx instance=@NGINX_INSTANCE traefik_host=@NGINX_TRAEFIK_HOST nginx_template=NGINX_TEMPLATE http_auth=NGINX_HTTP_AUTH http_auth_var=@NGINX_HTTP_AUTH ip_sourcerange=@NGINX_IP_SOURCERANGE oauth2=NGINX_OAUTH2 authorized_group=NGINX_OAUTH2_AUTHORIZED_GROUP enable_mtls_auth=NGINX_MTLS_AUTH mtls_authorized_certs=NGINX_MTLS_AUTHORIZED_CERTS traefik_entrypoint=NGINX_TRAEFIK_ENTRYPOINT
 
 .PHONY: shell
 shell:
