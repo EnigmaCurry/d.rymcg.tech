@@ -173,7 +173,8 @@ make install
 
 `SFTP_VOLUMES` is a comma-separated list of `volume:user:mount`
 tuples. After install, that user sees the nginx volume at `/web`.
-Site folders go in `/web/sites/<name>/`.
+Site folders go in `/web/sites/<name>/`. Optional password files go
+in `/web/auth/<name>.htpasswd`.
 
 3. Add your SSH key (`make ssh-copy-id user=ryan` in the sftp
    directory) and connect (`make open` in the sftp directory, or
@@ -195,7 +196,44 @@ sftp, or the equivalent in an sftp client).
 Keep directories executable/readable (`755`) and files readable
 (`644`) so nginx can serve them.
 
+### Optional per-site basic auth
+
+A site is public unless `/app/auth/<name>.htpasswd` exists. Create
+that file to require HTTP basic auth; delete it to make the site
+public again. No nginx reload is needed. The password file lives
+outside the site root, so an `rsync --delete` deploy of the site
+folder cannot wipe it and nginx will never serve it.
+
+Generate a hash on your workstation. The nginx image accepts
+SHA-256, SHA-512, apr1, and bcrypt crypt hashes. `openssl passwd -5`
+writes a SHA-256 hash:
+
+```
+hash=$(openssl passwd -5)
+printf 'alice:%s\n' "$hash" > blog.htpasswd
+```
+
+If you have `htpasswd` from apache2-utils, bcrypt works too:
+
+```
+htpasswd -nbB alice 'a-password' > blog.htpasswd
+```
+
+Upload the file over sftp (the volume is mounted at `/web`):
+
+```
+sftp> mkdir /web/auth
+sftp> put blog.htpasswd /web/auth/blog.htpasswd
+```
+
+`https://blog.sites.example.com/` then returns 401 until the client
+sends a matching username and password. Other sites stay public
+unless they have their own `/web/auth/<name>.htpasswd` file.
+
+The htpasswd file must be readable by nginx (`644`).
+
 ## Install
+
 
 ```
 make install

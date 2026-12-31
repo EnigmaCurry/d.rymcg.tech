@@ -23,7 +23,8 @@ VOLUME /app
 FROM single-site AS default.template.conf
 FROM single-site AS php-fpm.template.conf
 
-# Multi-site only: create /app/sites and install the volume helper.
+# Multi-site only: create /app/sites and /app/auth, and install the
+# volume helper.
 FROM base AS multi-site.template.conf
 ARG HOST
 COPY 40-ensure-sites-dir.sh /docker-entrypoint.d/40-ensure-sites-dir.sh
@@ -35,7 +36,7 @@ RUN chmod +x /docker-entrypoint.d/40-ensure-sites-dir.sh && \
     rm /tmp/default.template
 ARG OWNER_UID=1000
 ARG OWNER_GID=1000
-RUN mkdir -p /app/sites && \
+RUN mkdir -p /app/sites /app/auth && \
     chown -R $OWNER_UID:$OWNER_GID /app
 EXPOSE 80
 WORKDIR /app
