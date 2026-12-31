@@ -1,6 +1,6 @@
 FROM debian:trixie-slim AS sshd
 RUN apt-get update && \
-    apt-get -y install openssh-server ssh-import-id libcap2-bin adduser && \
+    apt-get -y install openssh-server ssh-import-id libcap2-bin adduser e2fsprogs && \
     rm -rf /var/lib/apt/lists/*
 VOLUME /etc/ssh
 VOLUME /data
