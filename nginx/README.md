@@ -234,7 +234,6 @@ The htpasswd file must be readable by nginx (`644`).
 
 ## Install
 
-
 ```
 make install
 ```
