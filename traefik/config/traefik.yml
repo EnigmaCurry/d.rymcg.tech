@@ -129,6 +129,7 @@ entryPoints:
     address: #@ listen_host + ":" + listen_port + "/" + protocol
     #@ if use_https == "true":
     http:
+      aliasHeadersStrategy: delete
       tls:
         #@ if data.values.acme_enabled == "true":
         certResolver: #@ data.values.acme_cert_resolver
